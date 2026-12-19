@@ -2,7 +2,7 @@
 /**
  * Automated playtests: runs each level's scripted `solution` through window.__scope.
  *
- *   npm run build && node scripts/e2e.mjs [levelId…] [--shots] [--headed] [--list]
+ *   npm run build && node scripts/e2e.mjs [levelId…] [--shots] [--headed] [--list] [--dist <dir>] [--out <dir>]
  *
  * Starts `vite preview` on a free port (expects a fresh `npm run build`), opens Chromium
  * (SwiftShader WebGL, 1280×720) at /?test=1 and for every level (default: LEVELS + DEV_LEVELS):
@@ -23,8 +23,19 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const OUT = path.join(ROOT, 'e2e-artifacts');
 const args = process.argv.slice(2);
+/** Value of a `--flag <value>` option (also removes both tokens from `args`). */
+function takeOpt(name) {
+  const i = args.indexOf(name);
+  if (i < 0) return null;
+  const v = args[i + 1];
+  args.splice(i, 2);
+  return v ? path.resolve(v) : null;
+}
+// --dist <dir>: serve a build from another directory (parallel builds: `vite build --outDir <dir>`).
+// --out <dir>: write screenshots/report elsewhere.
+const DIST = takeOpt('--dist') ?? path.join(ROOT, 'dist');
+const OUT = takeOpt('--out') ?? path.join(ROOT, 'e2e-artifacts');
 const SHOTS = args.includes('--shots');
 const HEADED = args.includes('--headed');
 const LIST = args.includes('--list');
@@ -158,8 +169,8 @@ function installRunner() {
 }
 
 async function main() {
-  if (!fs.existsSync(path.join(ROOT, 'dist', 'index.html'))) {
-    console.error('dist/ not found — run `npm run build` first.');
+  if (!fs.existsSync(path.join(DIST, 'index.html'))) {
+    console.error(`${DIST}/index.html not found — run \`npm run build\` first (or vite build --outDir <dir> with --dist <dir>).`);
     process.exit(2);
   }
   fs.mkdirSync(OUT, { recursive: true });
@@ -167,7 +178,7 @@ async function main() {
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   const vite = path.join(ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
-  const server = spawn(process.execPath, [vite, 'preview', '--port', String(port), '--strictPort', '--host', '127.0.0.1', '--bypass-lock'], {
+  const server = spawn(process.execPath, [vite, 'preview', '--outDir', DIST, '--port', String(port), '--strictPort', '--host', '127.0.0.1', '--bypass-lock'], {
     cwd: ROOT,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
