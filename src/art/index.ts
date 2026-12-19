@@ -1,17 +1,46 @@
-// STUB — replaced by the Art owner. Signatures are the contract (see docs/SPEC.md).
+/**
+ * Art module — procedural materials, props, signs and lighting for Scope Creep.
+ * Contract: docs/SPEC.md "Art exports". Everything is procedural (canvas textures + primitives).
+ */
 import * as THREE from 'three';
-import type { LightingPreset, MaterialName, PropKind, SignStyle, Vec2, Vec3 } from '../types';
 
-export interface EnvironmentHandle { sun: THREE.DirectionalLight; update(focus: THREE.Vector3): void; dispose(): void }
+export { applyBoxUVs, defaultUvScale, getMaterial, materialCastsShadow, preloadMaterials } from './materials';
+export { buildPropMesh } from './props';
+export { makeSign } from './signs';
+export { setupEnvironment } from './environment';
+export type { EnvironmentHandle } from './environment';
 
-export function getMaterial(name: MaterialName, opts?: { uvScale?: number }): THREE.Material {
-  void name; void opts; return new THREE.MeshStandardMaterial({ color: 0xcccccc });
-}
-export function applyBoxUVs(geo: THREE.BufferGeometry, size: Vec3, uvScale?: number): void { void geo; void size; void uvScale; }
-export function buildPropMesh(kind: PropKind, label?: string): THREE.Object3D { void kind; void label; return new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5), new THREE.MeshStandardMaterial()); }
-export function makeSign(opts: { text: string; style: SignStyle; size: Vec2 }): THREE.Object3D { return new THREE.Mesh(new THREE.PlaneGeometry(opts.size[0], opts.size[1]), new THREE.MeshBasicMaterial()); }
-export function setupEnvironment(scene: THREE.Scene, renderer: THREE.WebGLRenderer, preset: LightingPreset, quality: 'low' | 'high'): EnvironmentHandle {
-  void renderer; void preset; void quality;
-  const sun = new THREE.DirectionalLight(0xffffff, 2); scene.add(sun, new THREE.HemisphereLight(0xffffff, 0x444444, 1));
-  return { sun, update() {}, dispose() { scene.remove(sun); } };
+const TEXTURE_SLOTS = [
+  'map',
+  'normalMap',
+  'roughnessMap',
+  'metalnessMap',
+  'emissiveMap',
+  'alphaMap',
+  'aoMap',
+  'bumpMap',
+] as const;
+
+/**
+ * Dispose the GPU resources of an object tree EXCEPT cached/shared ones (getMaterial materials,
+ * prop templates' geometry/materials/textures — all flagged `userData.shared`). Use it on level
+ * unload for anything built with makeSign / buildPropMesh / getMaterial. Cloned materials (e.g. the
+ * illusion's clipping clones) are not flagged and are disposed, but their shared textures are kept.
+ */
+export function disposeArtObject(root: THREE.Object3D): void {
+  root.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    if (!mesh.geometry.userData.shared) mesh.geometry.dispose();
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const m of mats) {
+      if (m.userData.shared) continue;
+      const rec = m as unknown as Record<string, unknown>;
+      for (const slot of TEXTURE_SLOTS) {
+        const t = rec[slot] as THREE.Texture | null | undefined;
+        if (t && t.isTexture && !t.userData.shared) t.dispose();
+      }
+      m.dispose();
+    }
+  });
 }

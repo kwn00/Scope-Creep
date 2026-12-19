@@ -1,2 +1,4 @@
 import { startApp } from './app';
-void startApp(document.getElementById('app')!);
+
+const root = document.getElementById('app');
+if (root) void startApp(root);

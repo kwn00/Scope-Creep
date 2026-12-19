@@ -2,11 +2,145 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Scope Creep</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Scope Creep — a forced-perspective puzzle game</title>
+    <meta
+      name="description"
+      content="Pick it up. Look far away. Let go. It's huge now. A first-person forced-perspective puzzle game that runs right in your browser."
+    />
+    <meta name="theme-color" content="#f4f1ea" />
+    <meta name="color-scheme" content="light" />
+    <meta name="application-name" content="Scope Creep" />
+    <meta name="apple-mobile-web-app-title" content="Scope Creep" />
+
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+
+    <!-- Open Graph -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Scope Creep" />
+    <meta property="og:title" content="Scope Creep" />
+    <meta
+      property="og:description"
+      content="Pick it up. Look far away. Let go. It's huge now. A first-person forced-perspective puzzle that runs right in your browser."
+    />
+    <meta property="og:image" content="/og.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="Scope Creep: a giant cardboard box at the far end of an office, framed by a viewfinder crosshair reading ×8.00 · 9,600 kg."
+    />
+
+    <!-- Twitter -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Scope Creep" />
+    <meta
+      name="twitter:description"
+      content="Pick it up. Look far away. Let go. It's huge now. A forced-perspective puzzle that runs in your browser."
+    />
+    <meta name="twitter:image" content="/og.png" />
+
+    <!-- Critical CSS for the pre-JS boot splash. The UI replaces it on mount with an identical overlay. -->
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #f4f1ea;
+      }
+      #sc-boot {
+        position: fixed;
+        inset: 0;
+        z-index: 20;
+        display: grid;
+        place-items: center;
+        background: #f4f1ea;
+        font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
+        font-size: clamp(13px, min(0.5vw + 8px, 1.15vh + 5.5px), 26px);
+        color: #171b26;
+      }
+      #sc-boot .w {
+        display: flex;
+        gap: 0.35em;
+        justify-content: center;
+        margin-bottom: 1.4rem;
+        font: 900 2.4rem/1 'Inter Display', 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
+        letter-spacing: -0.04em;
+      }
+      #sc-boot .w b {
+        color: #ff5a36;
+        font-weight: 900;
+      }
+      #sc-boot .t {
+        position: relative;
+        width: min(22rem, 80vw);
+        height: 6px;
+        border-radius: 999px;
+        background: #e4dfd4;
+        overflow: hidden;
+      }
+      #sc-boot .t i {
+        position: absolute;
+        inset: 0;
+        width: 35%;
+        border-radius: inherit;
+        background: #ff5a36;
+        animation: sc-boot 1.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+      }
+      #sc-boot .m {
+        margin-top: 0.7rem;
+        color: #6b7286;
+        font-size: 0.82rem;
+      }
+      @keyframes sc-boot {
+        from {
+          transform: translateX(-100%);
+        }
+        to {
+          transform: translateX(300%);
+        }
+      }
+      noscript .nojs {
+        position: fixed;
+        inset: 0;
+        z-index: 30;
+        display: grid;
+        place-items: center;
+        padding: 2rem;
+        background: #f4f1ea;
+        color: #171b26;
+        font: 16px/1.5 ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Arial, 'Apple SD Gothic Neo', 'Noto Sans KR', sans-serif;
+        text-align: center;
+      }
+      noscript .nojs strong {
+        display: block;
+        font-size: 28px;
+        letter-spacing: -0.03em;
+        margin-bottom: 8px;
+      }
+    </style>
   </head>
   <body>
     <div id="app"></div>
+    <div id="sc-boot" role="progressbar" aria-label="Loading Scope Creep">
+      <div>
+        <div class="w" aria-hidden="true"><span>SCOPE</span><b>CREEP</b></div>
+        <div class="t"><i></i></div>
+        <div class="m">Loading the office… · 사무실 준비 중…</div>
+      </div>
+    </div>
+    <noscript>
+      <div class="nojs">
+        <div>
+          <strong>Scope Creep</strong>
+          Scope Creep needs JavaScript and WebGL 2 to run. Please enable JavaScript and reload.<br />
+          Scope Creep를 실행하려면 JavaScript와 WebGL 2가 필요해요. JavaScript를 켜고 새로고침해 주세요.
+        </div>
+      </div>
+    </noscript>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

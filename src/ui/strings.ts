@@ -1,0 +1,269 @@
+/**
+ * Every player-facing UI string, bilingual. Resolve with `t(key)` (current language via src/i18n.ts)
+ * or the small formatter helpers below for strings with parameters.
+ */
+import { getLang, tx } from '../i18n';
+import type { Txt } from '../types';
+
+type Pair = { en: string; ko: string };
+
+export const S = {
+  // brand / title
+  brand: { en: 'Parallax & Partners', ko: '패럴랙스 앤 파트너스' },
+  portal: { en: 'Contractor portal', ko: '외주 인력 포털' },
+  logoKo: { en: '', ko: '스코프 크립' },
+  tagline: { en: 'Every task looks small from far away.', ko: '멀리서 보면 모든 일이 작아 보인다.' },
+  pitch: {
+    en: 'Pick it up. Look far away. Let go. It is huge now.',
+    ko: '집어 들고, 멀리 보고, 놓으세요. 이제 그건 거대합니다.',
+  },
+  continue: { en: 'Continue', ko: '이어하기' },
+  start: { en: 'Start', ko: '시작하기' },
+  startSub: { en: 'First day at Parallax & Partners', ko: '패럴랙스 앤 파트너스 첫 출근' },
+  newGame: { en: 'New game', ko: '처음부터' },
+  levelSelect: { en: 'Level select', ko: '레벨 선택' },
+  settings: { en: 'Settings', ko: '설정' },
+  language: { en: 'Language', ko: '언어' },
+  howToPlay: { en: 'How to play', ko: '조작법' },
+  touchNotice: {
+    en: 'Scope Creep is made for a desktop with mouse & keyboard. Touch controls are not supported.',
+    ko: 'Scope Creep는 마우스와 키보드가 있는 데스크톱용 게임이에요. 터치 조작은 지원하지 않아요.',
+  },
+  ticketsDone: { en: 'tickets closed', ko: '개 티켓 완료' },
+  titleMemo: {
+    en: 'Please do not enlarge the CEO’s mug again.',
+    ko: 'CEO 머그컵 좀 그만 키워 주세요.',
+  },
+  fromManagement: { en: '— Management', ko: '— 경영진' },
+
+  // controls
+  kMove: { en: 'Move', ko: '이동' },
+  kLook: { en: 'Look', ko: '시점' },
+  kGrab: { en: 'Grab & drop', ko: '집기 · 놓기' },
+  kGrabShort: { en: 'Grab', ko: '집기' },
+  kDrop: { en: 'Drop', ko: '놓기' },
+  kRotate: { en: 'Rotate', ko: '회전' },
+  kJump: { en: 'Jump', ko: '점프' },
+  kRestart: { en: 'Restart', ko: '재시작' },
+  kPause: { en: 'Pause', ko: '일시정지' },
+  keyMouse: { en: 'Mouse', ko: '마우스' },
+  keyClick: { en: 'Click', ko: '클릭' },
+  keyWheel: { en: 'Wheel', ko: '휠' },
+  keySpace: { en: 'Space', ko: 'Space' },
+  or: { en: 'or', ko: '또는' },
+
+  // level select
+  backlog: { en: 'Backlog', ko: '백로그' },
+  backlogSub: { en: 'Pick a ticket. Management will add more anyway.', ko: '티켓을 고르세요. 어차피 경영진이 더 추가할 거예요.' },
+  statusDone: { en: 'Done', ko: '완료' },
+  statusTodo: { en: 'To do', ko: '할 일' },
+  statusLocked: { en: 'Blocked', ko: '대기' },
+  best: { en: 'Best', ko: '최고 기록' },
+  par: { en: 'Par', ko: '목표' },
+  back: { en: 'Back', ko: '뒤로' },
+  leaderboard: { en: 'Leaderboard', ko: '리더보드' },
+  top10: { en: 'Top 10', ko: '상위 10' },
+  close: { en: 'Close', ko: '닫기' },
+  openTicket: { en: 'Open ticket', ko: '티켓 열기' },
+
+  // leaderboard states
+  lbLoading: { en: 'Fetching the rankings…', ko: '순위를 불러오는 중…' },
+  lbOffline: { en: 'Leaderboard is offline', ko: '리더보드에 연결할 수 없어요' },
+  lbOfflineSub: { en: 'Your times are still saved on this device.', ko: '기록은 이 기기에 그대로 저장돼요.' },
+  lbEmpty: { en: 'No times yet. Be the first.', ko: '아직 기록이 없어요. 첫 주인공이 되어 보세요.' },
+  you: { en: 'You', ko: '나' },
+
+  // intro
+  story: { en: 'Story', ko: '스토리' },
+  inProgress: { en: 'In progress', ko: '진행 중' },
+  objective: { en: 'Objective', ko: '목표' },
+  assignee: { en: 'Assignee', ko: '담당자' },
+  assigneeYou: { en: 'You (contractor)', ko: '나 (외주)' },
+  estimate: { en: 'Estimate', ko: '예상 소요' },
+  priority: { en: 'Priority', ko: '우선순위' },
+  priorityValue: { en: 'Highest', ko: '최우선' },
+  clickToStart: { en: 'Click to start', ko: '클릭해서 시작' },
+  clickToStartSub: { en: 'Mouse is captured while you play · Esc to pause', ko: '플레이 중에는 마우스가 고정돼요 · Esc로 일시정지' },
+
+  // pause
+  paused: { en: 'Paused', ko: '일시정지' },
+  pausedSub: { en: 'Out of office. Back in five.', ko: '잠시 자리 비움. 5분 뒤 복귀.' },
+  resume: { en: 'Resume', ko: '계속하기' },
+  restart: { en: 'Restart level', ko: '레벨 재시작' },
+  quit: { en: 'Quit to title', ko: '타이틀로 나가기' },
+
+  // complete
+  resolved: { en: 'Ticket resolved', ko: '티켓 해결 완료' },
+  stampDone: { en: 'DONE', ko: '완료' },
+  time: { en: 'Time', ko: '기록' },
+  prevBest: { en: 'Previous best', ko: '이전 최고 기록' },
+  firstClear: { en: 'First clear', ko: '첫 클리어' },
+  newBest: { en: 'New best', ko: '신기록' },
+  underPar: { en: 'Under par', ko: '목표 달성' },
+  overPar: { en: 'Over par', ko: '목표 초과' },
+  nameLabel: { en: 'Your name on the leaderboard', ko: '리더보드에 올릴 이름' },
+  namePlaceholder: { en: 'e.g. Intern #4', ko: '예: 4번 인턴' },
+  submit: { en: 'Submit', ko: '등록' },
+  sending: { en: 'Sending…', ko: '보내는 중…' },
+  submitOffline: { en: 'Offline — your time is saved on this device.', ko: '오프라인 — 기록은 이 기기에 저장됐어요.' },
+  submitRejected: { en: 'That name or time was rejected. Try another name.', ko: '이름이나 기록이 거부됐어요. 다른 이름으로 시도해 보세요.' },
+  submitIdle: { en: 'Max 16 characters. Be nice, HR is watching.', ko: '최대 16자. 인사팀이 보고 있어요.' },
+  next: { en: 'Next level', ko: '다음 레벨' },
+  finish: { en: 'Wrap up', ko: '마무리하기' },
+  retry: { en: 'Retry', ko: '다시 하기' },
+  menu: { en: 'Menu', ko: '메뉴' },
+  enterNext: { en: 'Enter', ko: 'Enter' },
+
+  // ending
+  delivered: { en: 'Scope delivered.', ko: '스코프 납품 완료.' },
+  deliveredSub: {
+    en: 'Every ticket closed. Management is thrilled and has already added more.',
+    ko: '모든 티켓을 닫았습니다. 경영진은 무척 기뻐하며 벌써 티켓을 더 추가했어요.',
+  },
+  totalBest: { en: 'Total best time', ko: '최고 기록 합계' },
+  ticketsClosed: { en: 'Tickets closed', ko: '닫은 티켓' },
+  credits: { en: 'Credits', ko: '크레딧' },
+  backToTitle: { en: 'Back to title', ko: '타이틀로' },
+  thanks: { en: 'Thanks for playing.', ko: '플레이해 주셔서 고마워요.' },
+
+  // activity feed (level complete)
+  activity: { en: 'Activity', ko: '활동' },
+  changedStatus: { en: 'changed the status', ko: '상태 변경' },
+  justNow: { en: 'just now', ko: '방금' },
+  management: { en: 'Management', ko: '경영진' },
+
+  // settings
+  sGeneral: { en: 'General', ko: '일반' },
+  settingsSub: { en: 'Changes apply instantly.', ko: '변경 사항은 바로 적용돼요.' },
+  sControls: { en: 'Controls', ko: '조작' },
+  sDisplay: { en: 'Display', ko: '화면' },
+  sAudio: { en: 'Audio', ko: '사운드' },
+  sensitivity: { en: 'Mouse sensitivity', ko: '마우스 감도' },
+  invertY: { en: 'Invert Y axis', ko: '상하 반전' },
+  fov: { en: 'Field of view', ko: '시야각' },
+  quality: { en: 'Graphics quality', ko: '그래픽 품질' },
+  qualityLow: { en: 'Low', ko: '낮음' },
+  qualityHigh: { en: 'High', ko: '높음' },
+  qualityHint: { en: 'Low turns off anti-aliasing and halves shadow detail.', ko: '낮음은 안티에일리어싱을 끄고 그림자 품질을 낮춰요.' },
+  volume: { en: 'Master volume', ko: '전체 볼륨' },
+  music: { en: 'Music', ko: '음악' },
+  showTimer: { en: 'Show timer', ko: '타이머 표시' },
+  on: { en: 'On', ko: '켬' },
+  off: { en: 'Off', ko: '끔' },
+  done: { en: 'Done', ko: '완료' },
+
+  // loading
+  loading: { en: 'Loading the office…', ko: '사무실 준비 중…' },
+
+  // HUD
+  memoFrom: { en: 'Memo · Management', ko: '메모 · 경영진' },
+  timerLabel: { en: 'Time', ko: '시간' },
+  holdLabel: { en: 'Holding', ko: '들고 있음' },
+} satisfies Record<string, Pair>;
+
+export type StringKey = keyof typeof S;
+
+/** Resolve a UI string in the current language. */
+export function t(key: StringKey): string {
+  return tx(S[key]);
+}
+
+/** Loading quips, picked by progress. */
+export const LOADING_QUIPS: readonly Pair[] = [
+  { en: 'Unpacking moving boxes…', ko: '이삿짐 박스 푸는 중…' },
+  { en: 'Calibrating perspective…', ko: '원근감 보정 중…' },
+  { en: 'Inflating story points…', ko: '스토리 포인트 부풀리는 중…' },
+  { en: 'Waking the physics intern…', ko: '물리 엔진 인턴 깨우는 중…' },
+  { en: 'Scheduling a meeting about the meeting…', ko: '회의를 위한 회의 잡는 중…' },
+];
+
+/** Sticky-note quips from Management, one per level (by order). */
+export const MEMO_QUIPS: readonly Pair[] = [
+  { en: 'Don’t overthink it. Overscale it.', ko: '고민하지 말고, 키워 보세요.' },
+  { en: 'Deadlines are closer than they appear.', ko: '마감은 보이는 것보다 가까이 있습니다.' },
+  { en: 'Think outside the box. Then make the box bigger.', ko: '박스 밖에서 생각하세요. 그다음 박스를 키우세요.' },
+  { en: 'If it doesn’t fit, you’re not far enough away.', ko: '안 맞는다면 아직 덜 멀어서 그래요.' },
+  { en: 'Perspective is a resource. Use it.', ko: '관점도 자원입니다. 적극 활용하세요.' },
+  { en: 'Synergy is two boxes on one plate.', ko: '시너지란 발판 하나에 박스 두 개입니다.' },
+  { en: 'Small wins. Big boxes.', ko: '작은 성과, 큰 박스.' },
+  { en: 'Please return all mugs to their original size.', ko: '모든 머그컵은 원래 크기로 반납해 주세요.' },
+  { en: 'We value your growth. Literally.', ko: '우리는 당신의 성장을 중시합니다. 말 그대로요.' },
+  { en: 'Remember: you are only as big as you look.', ko: '기억하세요. 보이는 만큼이 곧 당신의 크기입니다.' },
+];
+
+/** Management's comment on a resolved ticket, one per level (by order). */
+export const DONE_COMMENTS: readonly Pair[] = [
+  { en: 'Great work. Can it be bigger?', ko: '잘했어요. 조금 더 크게 될까요?' },
+  { en: 'Love it. One tiny tweak: double the scope.', ko: '좋네요. 딱 하나만요. 범위를 두 배로.' },
+  { en: 'Per my last memo, please stop resizing the furniture.', ko: '지난 메모에서도 말했지만, 가구 크기 좀 그만 바꾸세요.' },
+  { en: 'Nice. Let’s circle back on this next sprint.', ko: '좋아요. 다음 스프린트에서 다시 얘기하죠.' },
+  { en: 'This is exactly the kind of growth we like to see.', ko: '바로 이런 성장을 원했습니다.' },
+  { en: 'Approved. Also, why is the mug the size of a car?', ko: '승인합니다. 그런데 머그컵이 왜 자동차만 하죠?' },
+  { en: 'Ship it. Then ship more of it.', ko: '출시하세요. 그리고 더 출시하세요.' },
+  { en: 'Good job! I added three more tickets to your backlog.', ko: '수고했어요! 백로그에 티켓 세 개 더 넣어 뒀어요.' },
+];
+
+export function pick(list: readonly Pair[], index: number): string {
+  const n = list.length;
+  return tx(list[((index % n) + n) % n]);
+}
+
+// ───────────────────────────── parameterised strings ─────────────────────────────
+
+export function blockedBy(ticket: string): string {
+  return getLang() === 'ko' ? `선행 티켓: ${ticket}` : `Blocked by ${ticket}`;
+}
+
+export function rankLabel(rank: number): string {
+  return getLang() === 'ko' ? `${rank}위` : `#${rank}`;
+}
+
+export function sentLabel(rank?: number): string {
+  if (getLang() === 'ko') return rank ? `등록 완료 — 현재 ${rank}위` : '등록 완료';
+  return rank ? `Submitted — you’re #${rank}` : 'Submitted';
+}
+
+export function ticketOf(done: number, total: number): string {
+  return getLang() === 'ko' ? `${total}개 중 ${done}개 완료` : `${done} of ${total} tickets closed`;
+}
+
+export function estimateLabel(parSeconds: number | undefined): string {
+  if (!parSeconds || parSeconds <= 0) return getLang() === 'ko' ? '미정' : 'TBD';
+  const ko = getLang() === 'ko';
+  if (parSeconds < 90) {
+    const s = Math.round(parSeconds);
+    return ko ? `약 ${s}초` : `~${s} s`;
+  }
+  const m = Math.round(parSeconds / 60);
+  return ko ? `약 ${m}분` : `~${m} min`;
+}
+
+export function overParBy(text: string): string {
+  return getLang() === 'ko' ? `목표보다 +${text}` : `+${text} over par`;
+}
+
+export function credits(): Array<[string, string]> {
+  const ko = getLang() === 'ko';
+  return ko
+    ? [
+        ['기획 · 감독', '패럴랙스 앤 파트너스 경영진'],
+        ['원근법', '당신의 두 눈'],
+        ['렌더링', 'three.js'],
+        ['물리', 'Rapier'],
+        ['범위 관리', '실패'],
+        ['특별 감사', 'CEO의 머그컵'],
+      ]
+    : [
+        ['Direction', 'Parallax & Partners Management'],
+        ['Perspective', 'Your own two eyes'],
+        ['Rendering', 'three.js'],
+        ['Physics', 'Rapier'],
+        ['Scope management', 'Unsuccessful'],
+        ['Special thanks', 'The CEO’s mug'],
+      ];
+}
+
+/** Resolve a level/engine-provided bilingual text. Re-exported for convenience. */
+export function txt(v: Txt | undefined | null): string {
+  return tx(v);
+}
