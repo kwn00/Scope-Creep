@@ -32,8 +32,15 @@ export const WALL_T = 0.2;
 /** Default doorway size. */
 export const DOOR_W = 1.4;
 export const DOOR_H = 2.4;
-/** Max step rise the player auto-steps (config.STEP_HEIGHT). */
-export const MAX_STEP_RISE = 0.3;
+/**
+ * Max stair riser `stairs()` accepts. This is what the player MEASURABLY climbs, not
+ * config.STEP_HEIGHT (Rapier's autostep "max height" is not the climbable riser height). Measured
+ * (scratch probe, capsule r 0.3): a lone riser is climbed walking up to 0.19 m and from a standstill
+ * up to 0.15 m; a flight of 0.18 m stairs is climbed at walking speed; 0.20 m blocks are never
+ * auto-stepped (levels rely on that). Keep stairs at ≤ 0.18 m (≤ 0.15 m if the player may start
+ * at the foot of the flight from a standstill).
+ */
+export const MAX_STEP_RISE = 0.18;
 
 const r4 = (n: number) => Math.round(n * 1e4) / 1e4;
 
@@ -302,7 +309,7 @@ export interface StairsSpec {
   width: number;
   /** Total height gained. */
   rise: number;
-  /** Number of steps (each rise/steps must be ≤ 0.3 m — throws otherwise). */
+  /** Number of steps (each rise/steps must be ≤ MAX_STEP_RISE = 0.18 m — throws otherwise). */
   steps: number;
   /** Depth of each step (default 0.35). */
   run?: number;
@@ -386,6 +393,10 @@ export interface PitSpec {
  * Floor with a rectangular hole: 4 floor strips around it, shaft walls below the edges, a dark
  * (non-colliding) bottom, and hazard trims along the edges. Use it INSTEAD of a full floor slab
  * (e.g. `room({ ..., floor: false })` + `pit({...})`).
+ *
+ * Colliders are laid out separately from the visible boxes so that every chasm face is ONE collider
+ * from the shaft bottom up to the floor top (a 0.2 m ring around the hole). Stacked colliders on a
+ * vertical face leave internal horizontal edges that a character controller can mistake for ground.
  */
 export function pit(p: PitSpec): SolidDef[] {
   const y = p.y ?? 0;
@@ -394,23 +405,39 @@ export function pit(p: PitSpec): SolidDef[] {
   const fm = p.floor ?? 'carpet';
   const wm = p.walls ?? 'concrete';
   const out: SolidDef[] = [];
+  const wt = 0.2, top = y - 0.2, bot = y - depth;
+  const NC = { collide: false } as const;
+  const INV = { visible: false } as const;
+  // ── visuals (non-colliding)
   const slab = (x0: number, z0: number, x1: number, z1: number) => {
-    if (x1 - x0 > 1e-4 && z1 - z0 > 1e-4) out.push(floor(x0, z0, x1, z1, { y, material: fm }));
+    if (x1 - x0 > 1e-4 && z1 - z0 > 1e-4) out.push({ ...floor(x0, z0, x1, z1, { y, material: fm }), ...NC });
   };
   slab(p.x0, p.z0, p.x1, h.z0);
   slab(p.x0, h.z1, p.x1, p.z1);
   slab(p.x0, h.z0, h.x0, h.z1);
   slab(h.x1, h.z0, p.x1, h.z1);
   // Shaft walls under the slabs (start 0.2 below the floor top so faces don't overlap the slab edge).
-  const wt = 0.2, top = y - 0.2, bot = y - depth;
-  out.push(boxFromTo([h.x0 - wt, bot, h.z0 - wt], [h.x1 + wt, top, h.z0], wm));
-  out.push(boxFromTo([h.x0 - wt, bot, h.z1], [h.x1 + wt, top, h.z1 + wt], wm));
-  out.push(boxFromTo([h.x0 - wt, bot, h.z0], [h.x0, top, h.z1], wm));
-  out.push(boxFromTo([h.x1, bot, h.z0], [h.x1 + wt, top, h.z1], wm));
-  out.push(boxFromTo([h.x0, bot - 0.2, h.z0], [h.x1, bot, h.z1], 'void', { collide: false }));
+  out.push(boxFromTo([h.x0 - wt, bot, h.z0 - wt], [h.x1 + wt, top, h.z0], wm, NC));
+  out.push(boxFromTo([h.x0 - wt, bot, h.z1], [h.x1 + wt, top, h.z1 + wt], wm, NC));
+  out.push(boxFromTo([h.x0 - wt, bot, h.z0], [h.x0, top, h.z1], wm, NC));
+  out.push(boxFromTo([h.x1, bot, h.z0], [h.x1 + wt, top, h.z1], wm, NC));
+  out.push(boxFromTo([h.x0, bot - 0.2, h.z0], [h.x1, bot, h.z1], 'void', NC));
+  // ── colliders (invisible): a wt-wide ring around the hole, full height (one box per face) …
+  out.push(boxFromTo([h.x0 - wt, bot, h.z0 - wt], [h.x1 + wt, y, h.z0], wm, INV));
+  out.push(boxFromTo([h.x0 - wt, bot, h.z1], [h.x1 + wt, y, h.z1 + wt], wm, INV));
+  out.push(boxFromTo([h.x0 - wt, bot, h.z0], [h.x0, y, h.z1], wm, INV));
+  out.push(boxFromTo([h.x1, bot, h.z0], [h.x1 + wt, y, h.z1], wm, INV));
+  // … and the floor outside the ring.
+  const solid = (x0: number, z0: number, x1: number, z1: number) => {
+    if (x1 - x0 > 1e-4 && z1 - z0 > 1e-4) out.push({ ...floor(x0, z0, x1, z1, { y, material: fm }), ...INV });
+  };
+  solid(p.x0, p.z0, p.x1, h.z0 - wt);
+  solid(p.x0, h.z1 + wt, p.x1, p.z1);
+  solid(p.x0, h.z0 - wt, h.x0 - wt, h.z1 + wt);
+  solid(h.x1 + wt, h.z0 - wt, p.x1, h.z1 + wt);
   if (p.trims !== false) {
     const tw = 0.14, ty0 = y, ty1 = y + 0.008;
-    const trim = (a: Vec3, b: Vec3) => out.push(boxFromTo(a, b, 'hazard', { collide: false }));
+    const trim = (a: Vec3, b: Vec3) => out.push(boxFromTo(a, b, 'hazard', NC));
     if (h.z0 > p.z0 + 1e-4) trim([h.x0 - tw, ty0, h.z0 - tw], [h.x1 + tw, ty1, h.z0]);
     if (h.z1 < p.z1 - 1e-4) trim([h.x0 - tw, ty0, h.z1], [h.x1 + tw, ty1, h.z1 + tw]);
     if (h.x0 > p.x0 + 1e-4) trim([h.x0 - tw, ty0, h.z0], [h.x0, ty1, h.z1]);

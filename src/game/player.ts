@@ -26,6 +26,10 @@ const JUMP_BUFFER = 0.1;
 const SNAP_DIST = 0.32;
 const STEP_EVERY = 0.45;
 const PUSH_MAX_MASS = 110;
+/** Contacts whose normal is within MAX_SLOPE_DEG of up count as ground. */
+const COS_MAX_SLOPE = Math.cos(CONFIG.MAX_SLOPE_DEG * DEG);
+/** Distance (m) a stuck sweep is retried from, away from the contacts that stopped it (see sweep()). */
+const UNSTICK = 0.002;
 
 export class Player {
   readonly feet = new THREE.Vector3();
@@ -49,6 +53,9 @@ export class Player {
   private readonly tmpCollision = new RAPIER.CharacterCollision();
   private readonly v = { x: 0, y: 0, z: 0 };
   private readonly v2 = { x: 0, y: 0, z: 0 };
+  /** Movement computed by the last sweep() (scratch). */
+  private readonly mv = { x: 0, y: 0, z: 0 };
+  private readonly unstickN = { x: 0, y: 0, z: 0 };
   private readonly probe = new RAPIER.Cylinder(0.06, CONFIG.PLAYER_RADIUS * 0.9);
 
   constructor(world: RAPIER.World, props: PropSystem, audio: Pick<AudioEngine, 'play'>) {
@@ -63,6 +70,11 @@ export class Player {
     this.capsule = new RAPIER.Capsule(CONFIG.PLAYER_HALF_HEIGHT, CONFIG.PLAYER_RADIUS);
     const kcc = world.createCharacterController(KCC_OFFSET);
     kcc.setUp({ x: 0, y: 1, z: 0 });
+    // Rapier's autostep "max height" is NOT the climbable riser height: with this capsule any value
+    // ≥ 0.22 behaves identically and the player measurably climbs risers up to ≈0.19 m walking
+    // (≈0.15 m from a standstill, flights of 0.18 m stairs); 0.20 m blocks are never auto-stepped.
+    // Levels are tuned around exactly that, so keep it; builders.MAX_STEP_RISE (0.18) is the
+    // designer-facing limit.
     kcc.enableAutostep(CONFIG.STEP_HEIGHT, 0.15, true);
     kcc.disableSnapToGround();
     kcc.setMaxSlopeClimbAngle(CONFIG.MAX_SLOPE_DEG * DEG);
@@ -141,35 +153,39 @@ export class Player {
       jumped = true;
       this.audio.play('jump', { volume: 0.5 });
     } else if (this.grounded) {
-      vel.y = -0.6; // keep in light contact with the ground
+      vel.y = 0; // ground contact is kept by the ground sweep below
     } else {
       vel.y = Math.max(vel.y + CONFIG.GRAVITY * dt, -45);
     }
 
-    const d = this.v2;
-    d.x = vel.x * dt; d.y = vel.y * dt; d.z = vel.z * dt;
-    const kcc = this.kcc;
-    kcc.computeColliderMovement(this.collider, d, FLAGS.EXCLUDE_SENSORS, QUERY.playerMove);
-    const mv = kcc.computedMovement();
-    let mx = mv.x, my = mv.y, mz = mv.z;
-    // While rising (jump), brushing a ledge's edge is not "ground" — otherwise the jump dies there.
-    let grounded = kcc.computedGrounded() && vel.y <= 0.01;
-
-    this.pushProps(wx, wz);
-
-    // Custom snap-to-ground (walking down stairs / off small ledges without hopping).
-    if (!grounded && this.grounded && !jumped && vel.y <= 0) {
-      const c = this.v;
-      c.x = this.feet.x + mx; c.y = this.feet.y + PLAYER_CENTER + my; c.z = this.feet.z + mz;
-      this.collider.setTranslation(c);
-      d.x = 0; d.y = -SNAP_DIST; d.z = 0;
-      kcc.computeColliderMovement(this.collider, d, FLAGS.EXCLUDE_SENSORS, QUERY.playerMove);
-      if (kcc.computedGrounded()) {
-        my += kcc.computedMovement().y;
-        grounded = true;
+    const m = this.mv;
+    let mx: number, my: number, mz: number;
+    let grounded: boolean;
+    if (this.grounded && !jumped) {
+      // Walking. Horizontal sweep and ground contact are two separate sweeps: a sweep that mixes
+      // a small downward component with the walk direction could return ZERO movement (every
+      // iteration re-hit the floor at toi 0), which froze the player on plate pads and thin slabs.
+      if (Math.hypot(vel.x, vel.z) * dt > 1e-6) {
+        this.sweep(0, 0, 0, vel.x * dt, 0, vel.z * dt, false);
+        mx = m.x; my = m.y; mz = m.z;
+        this.pushProps(wx, wz);
+      } else {
+        mx = 0; my = 0; mz = 0;
       }
-      c.x = this.feet.x; c.y = this.feet.y + PLAYER_CENTER; c.z = this.feet.z;
-      this.collider.setTranslation(c);
+      // Ground sweep from the new position: stick to the ground, follow sinking pads, walk down
+      // stairs / off small ledges without hopping (custom snap — Rapier's built-in snap tunnels).
+      // Only its vertical part is applied (as before the split): sliding off a step's edge during the
+      // snap must not shove the player back down the stairs.
+      grounded = this.sweep(mx, my, mz, 0, -SNAP_DIST, 0, true);
+      if (grounded) my += m.y;
+    } else {
+      // Airborne (or taking off): one combined sweep. Grounded only on a walkable surface (never on
+      // near-vertical seams between stacked boxes), and never while rising — brushing a ledge's
+      // edge mid-jump is not "ground".
+      const ground = this.sweep(0, 0, 0, vel.x * dt, vel.y * dt, vel.z * dt, false);
+      mx = m.x; my = m.y; mz = m.z;
+      grounded = vel.y <= 0.01 && ground;
+      this.pushProps(wx, wz);
     }
 
     // Bumped a ceiling (only an obstacle ABOVE us — sliding along a wall must not kill a jump).
@@ -203,6 +219,89 @@ export class Player {
     this.feet.y += my;
     this.feet.z += mz;
     this.syncBody(false);
+  }
+
+  /**
+   * One character-controller sweep of the capsule from feet + (fx, fy, fz) by (dx, dy, dz); the
+   * resulting movement goes to `this.mv`. Returns whether the sweep touched walkable ground.
+   *
+   * Rapier's controller keeps a small skin (offset) between the capsule and obstacles. When the
+   * capsule ends up numerically inside that skin (riding a moving pad, sliding along a kinematic
+   * door) every sweep iteration re-hits the surface at toi 0 even when moving parallel to it, and
+   * the sweep returns ~zero movement. If a sweep is stopped only by such contacts (surfaces the
+   * motion doesn't push into, or floors under a horizontal move), it is retried once from 2 mm
+   * further out along their normals. With `ground`, the retry is only needed when no walkable
+   * ground was reached (being stopped by the floor is the point of a ground sweep).
+   */
+  private sweep(fx: number, fy: number, fz: number, dx: number, dy: number, dz: number, ground: boolean): boolean {
+    const c = this.v, d = this.v2, kcc = this.kcc, out = this.mv;
+    const bx = this.feet.x, by = this.feet.y + PLAYER_CENTER, bz = this.feet.z;
+    const shifted = fx !== 0 || fy !== 0 || fz !== 0;
+    if (shifted) {
+      c.x = bx + fx; c.y = by + fy; c.z = bz + fz;
+      this.collider.setTranslation(c);
+    }
+    d.x = dx; d.y = dy; d.z = dz;
+    kcc.computeColliderMovement(this.collider, d, FLAGS.EXCLUDE_SENSORS, QUERY.playerMove);
+    let mv = kcc.computedMovement();
+    out.x = mv.x; out.y = mv.y; out.z = mv.z;
+    let onGround = this.touchedGround();
+    const want = Math.hypot(dx, dy, dz);
+    const stuck = ground ? !onGround && Math.hypot(mv.x, mv.y, mv.z) < 1e-4 : Math.hypot(mv.x, mv.y, mv.z) < want * 0.25;
+    if (stuck && want > 1e-6) {
+      const n = this.unstickDir(dx / want, dy / want, dz / want);
+      if (n) {
+        c.x = bx + fx + n.x * UNSTICK; c.y = by + fy + n.y * UNSTICK; c.z = bz + fz + n.z * UNSTICK;
+        this.collider.setTranslation(c);
+        kcc.computeColliderMovement(this.collider, d, FLAGS.EXCLUDE_SENSORS, QUERY.playerMove);
+        mv = kcc.computedMovement();
+        out.x = mv.x + n.x * UNSTICK; out.y = mv.y + n.y * UNSTICK; out.z = mv.z + n.z * UNSTICK;
+        onGround = this.touchedGround();
+        shiftedRestore(this.collider, c, bx, by, bz);
+        return onGround;
+      }
+    }
+    if (shifted) shiftedRestore(this.collider, c, bx, by, bz);
+    return onGround;
+  }
+
+  /**
+   * If every contact of the last sweep is one the motion (unit dir) doesn't push into — or a floor
+   * under a horizontal move — the unit sum of their normals (the way out of the skin); else null.
+   */
+  private unstickDir(ux: number, uy: number, uz: number): { x: number; y: number; z: number } | null {
+    const n = this.kcc.numComputedCollisions();
+    if (n === 0) return null;
+    const o = this.unstickN;
+    o.x = 0; o.y = 0; o.z = 0;
+    const horizontal = Math.abs(uy) < 1e-6;
+    for (let i = 0; i < n; i++) {
+      const c = this.kcc.computedCollision(i, this.tmpCollision);
+      if (!c) return null;
+      const nn = c.normal1;
+      const into = nn.x * ux + nn.y * uy + nn.z * uz;
+      if (into < -0.2 && !(horizontal && nn.y >= COS_MAX_SLOPE)) return null;
+      o.x += nn.x; o.y += nn.y; o.z += nn.z;
+    }
+    const l = Math.hypot(o.x, o.y, o.z);
+    if (l < 1e-6) return null;
+    o.x /= l; o.y /= l; o.z /= l;
+    return o;
+  }
+
+  /**
+   * True if the last controller sweep touched a walkable surface: a contact whose obstacle normal
+   * (normal1 — it points from the obstacle toward the character) is within MAX_SLOPE_DEG of up.
+   * Rapier's own computedGrounded() also accepts near-vertical normals (edges between coplanar
+   * stacked boxes, chasm faces, prop stacks), which allowed mid-air re-jumps and wall climbing.
+   */
+  private touchedGround(): boolean {
+    const n = this.kcc.numComputedCollisions();
+    for (let i = 0; i < n; i++) {
+      const c = this.kcc.computedCollision(i, this.tmpCollision);
+      if (c && c.normal1.y >= COS_MAX_SLOPE) return true;
+    }
+    return false;
   }
 
   private hitCeiling(): boolean {
@@ -337,4 +436,9 @@ function moveToward(v: THREE.Vector3, tx: number, tz: number, maxDelta: number):
     v.x += (dx / l) * maxDelta;
     v.z += (dz / l) * maxDelta;
   }
+}
+
+function shiftedRestore(collider: RAPIER.Collider, c: { x: number; y: number; z: number }, x: number, y: number, z: number): void {
+  c.x = x; c.y = y; c.z = z;
+  collider.setTranslation(c);
 }

@@ -110,26 +110,48 @@ export function setV(out: THREE.Vector3, v: XYZ): THREE.Vector3 {
 /**
  * Dispose GPU resources owned by an object tree. Resources flagged `userData.shared` (cached art
  * materials / geometries / textures) are left alone. Disposing is always safe in three.js — a
- * disposed resource is simply re-uploaded if it is used again.
+ * disposed resource is simply re-uploaded if it is used again. With `releaseCanvases` (only for
+ * trees whose textures are known to be unique to them, e.g. signs) canvas-backed textures also
+ * get their canvas freed for good (see releaseTexture).
  */
-export function disposeObject(root: THREE.Object3D): void {
+export function disposeObject(root: THREE.Object3D, releaseCanvases = false): void {
   root.traverse((o) => {
     const mesh = o as THREE.Mesh;
     if (mesh.geometry && !mesh.geometry.userData?.shared) mesh.geometry.dispose();
     const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
     if (!mat) return;
     const list = Array.isArray(mat) ? mat : [mat];
-    for (const m of list) disposeMaterial(m);
+    for (const m of list) disposeMaterial(m, releaseCanvases);
   });
 }
 
-export function disposeMaterial(m: THREE.Material): void {
+export function disposeMaterial(m: THREE.Material, releaseCanvases = false): void {
   if (m.userData?.shared) return;
   for (const key of Object.keys(m)) {
     const v = (m as unknown as Record<string, unknown>)[key];
-    if (v instanceof THREE.Texture && !v.userData?.shared) v.dispose();
+    if (v instanceof THREE.Texture && !v.userData?.shared) {
+      if (releaseCanvases) releaseTexture(v);
+      else v.dispose();
+    }
   }
   m.dispose();
+}
+
+/**
+ * Dispose a texture that will never be used again and shrink its canvas (if canvas-backed) to 0×0:
+ * a canvas' pixel buffer otherwise lives until the DOM node is garbage-collected, and back-to-back
+ * level loads (restart spam, automated runs) piled up tens of MB of sign / readout canvases per
+ * level until the tab crashed. Never call it on a texture something else may still use (prop
+ * template textures are shared even when not flagged).
+ */
+export function releaseTexture(t: THREE.Texture): void {
+  if (t.userData?.shared) return;
+  t.dispose();
+  const img = t.image as unknown;
+  if (typeof HTMLCanvasElement !== 'undefined' && img instanceof HTMLCanvasElement) {
+    img.width = 0;
+    img.height = 0;
+  }
 }
 
 /** Tracks resources created by the engine for one level so they can be released on unload. */
@@ -140,7 +162,13 @@ export class DisposeBin {
     return item;
   }
   dispose(): void {
-    for (const it of this.items) it.dispose();
+    // Textures registered here are the level's own (readout / decal canvases): free them for good.
+    // Materials are disposed WITHOUT their maps — cloned materials (illusion fragments) share the
+    // prop templates' textures.
+    for (const it of this.items) {
+      if (it instanceof THREE.Texture) releaseTexture(it);
+      else it.dispose();
+    }
     this.items.length = 0;
   }
 }

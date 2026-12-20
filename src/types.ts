@@ -314,6 +314,8 @@ export interface UIController {
   setCrosshair(state: CrosshairState): void;
   setHoldInfo(info: { scale: number; massKg: number } | null): void;
   toast(text: Txt, opts?: { ms?: number; kind?: 'hint' | 'memo' | 'warn' | 'good' }): void;
+  /** Dismiss every visible toast (level load / restart / next level). Optional (additive). */
+  clearToasts?(): void;
   // leaderboard panel (on level complete / leaderboard screen)
   setLeaderboard(levelId: string, rows: LeaderboardRow[] | 'loading' | 'offline'): void;
   setSubmitState(state: 'idle' | 'sending' | 'sent' | 'offline' | 'rejected', rank?: number): void;

@@ -35,6 +35,8 @@ export interface GrabHooks {
 
 const PICKUP_TWEEN = 0.14; // seconds: prop glides from its resting pose onto the crosshair
 const HYSTERESIS = 0.004;  // relative t change ignored between steps (kills flicker)
+/** Closest a held prop's centre is ever shown to the eye (display only, never droppable there). */
+const HARD_MIN_T = 0.12;
 
 const MSG_STANDING: Txt = { en: 'You can’t lift something you’re standing on.', ko: '밟고 서 있는 물건은 들 수 없어요.' };
 const MSG_FIXED: Txt = { en: 'That one is bolted down. Facilities insisted.', ko: '이건 바닥에 고정돼 있어요. 시설팀이 고집했대요.' };
@@ -50,6 +52,9 @@ export class GrabSystem {
   t = 0;
   /** Whether the current placement is collision-free (false ⇒ can't drop here). */
   placementFree = true;
+  /** Last search: first crosshair hit distance and smallest droppable distance. */
+  private hitT = Infinity;
+  private dropT = 0;
 
   private readonly world: RAPIER.World;
   private readonly props: PropSystem;
@@ -168,7 +173,10 @@ export class GrabSystem {
     quatFromYaw(camYaw + this.relYaw, this.qr);
     const prev = this.t;
     let t = this.search(eye, dir);
-    if (this.placementFree && prev > 0 && Math.abs(t - prev) < prev * HYSTERESIS && this.isFree(eye, dir, prev)) t = prev;
+    if (
+      this.placementFree && prev > 0 && Math.abs(t - prev) < prev * HYSTERESIS &&
+      prev >= this.dropT && prev < this.hitT && this.isFree(eye, dir, prev)
+    ) t = prev;
     this.t = t;
     prop.curPos.copy(eye).addScaledVector(dir, t);
     prop.curQuat.set(this.qr.x, this.qr.y, this.qr.z, this.qr.w);
@@ -198,40 +206,65 @@ export class GrabSystem {
     return this.world.intersectionWithShape(p, this.qr, shape, FLAGS.EXCLUDE_SENSORS, QUERY.hold, undefined, this.held!.body) === null;
   }
 
-  /** Largest collision-free hold distance along the ray (with skin). Sets placementFree. */
+  /**
+   * Largest collision-free hold distance along the ray (with skin). Sets placementFree.
+   *
+   * Invariant: the held prop's centre is never beyond the first thing the crosshair ray hits (T),
+   * so it can never be carried — or dropped — through a wall, glass pane, door or field. When T is
+   * closer than the smallest droppable distance tDrop = max(MIN_HOLD_DIST, MIN_SCALE / k) (pressed
+   * against a wall, or a shrunk prop), the prop is still shown on the crosshair at a free spot in
+   * front of the hit — same apparent size, just smaller than MIN_SCALE — but it can't be dropped
+   * there (placementFree = false ⇒ "no room").
+   */
   private search(eye: THREE.Vector3, dir: THREE.Vector3): number {
     const k = this.k;
     const hit = this.castRay(eye, dir, CONFIG.MAX_HOLD_DIST);
     const T = hit ? hit.timeOfImpact : CONFIG.MAX_HOLD_DIST;
-    const tMin = Math.max(CONFIG.MIN_HOLD_DIST, CONFIG.MIN_SCALE / k);
+    const tDrop = Math.max(CONFIG.MIN_HOLD_DIST, CONFIG.MIN_SCALE / k);
     const tMax = Math.min(T, CONFIG.MAX_SCALE / k);
-    if (tMax <= tMin) {
-      this.placementFree = this.isFree(eye, dir, tMin);
-      return tMin;
-    }
-    if (this.isFree(eye, dir, tMax)) {
-      this.placementFree = true;
-      return tMax * CONFIG.HOLD_SKIN;
-    }
-    const n = CONFIG.HOLD_SEARCH_STEPS;
-    const logRatio = Math.log(tMin / tMax);
-    let prev = tMax;
-    for (let i = 1; i <= n; i++) {
-      const ti = tMax * Math.exp((logRatio * i) / n);
-      if (this.isFree(eye, dir, ti)) {
-        let lo = ti;
-        let hi = prev;
-        for (let j = 0; j < CONFIG.HOLD_REFINE_STEPS; j++) {
-          const mid = (lo + hi) * 0.5;
-          if (this.isFree(eye, dir, mid)) lo = mid; else hi = mid;
-        }
+    this.hitT = T;
+    this.dropT = tDrop;
+    if (tMax > tDrop) {
+      if (this.isFree(eye, dir, tMax)) {
         this.placementFree = true;
-        return Math.max(tMin, lo * CONFIG.HOLD_SKIN);
+        return tMax * CONFIG.HOLD_SKIN;
+      }
+      const t = this.march(eye, dir, tMax, tDrop);
+      if (t > 0) {
+        this.placementFree = true;
+        return Math.max(tDrop, t * CONFIG.HOLD_SKIN);
+      }
+    }
+    // Nothing droppable: show it at the farthest free spot in front of the hit (display only).
+    this.placementFree = false;
+    const hi = Math.min(tMax, tDrop);
+    if (hi <= HARD_MIN_T) return hi * CONFIG.HOLD_SKIN;
+    const t = this.march(eye, dir, hi, HARD_MIN_T);
+    return t > 0 ? t * CONFIG.HOLD_SKIN : hi * CONFIG.HOLD_SKIN;
+  }
+
+  /**
+   * March t geometrically from hi down to lo; on the first free sample, bisect against the previous
+   * blocked one. Returns the largest free t found (before skin), or -1 if none.
+   */
+  private march(eye: THREE.Vector3, dir: THREE.Vector3, hi: number, lo: number): number {
+    const n = CONFIG.HOLD_SEARCH_STEPS;
+    const logRatio = Math.log(lo / hi);
+    let prev = hi;
+    for (let i = 1; i <= n; i++) {
+      const ti = hi * Math.exp((logRatio * i) / n);
+      if (this.isFree(eye, dir, ti)) {
+        let a = ti;
+        let b = prev;
+        for (let j = 0; j < CONFIG.HOLD_REFINE_STEPS; j++) {
+          const mid = (a + b) * 0.5;
+          if (this.isFree(eye, dir, mid)) a = mid; else b = mid;
+        }
+        return a;
       }
       prev = ti;
     }
-    this.placementFree = false;
-    return tMin;
+    return -1;
   }
 
   /**

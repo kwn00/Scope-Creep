@@ -10,6 +10,11 @@ import { RAPIER, FLAGS, QUERY, IDENTITY_ROT } from '../physics';
 import { PLAYER_CENTER } from '../player';
 import { Phase, type ElementCtx, type GameElement } from './types';
 
+/** Emitter / receiver housing depth along the beam (m). */
+const HOUSING_DEPTH = 0.18;
+/** How far a wall-buried housing is pulled out of the wall (matches levels' 6 cm proud mounts). */
+const HOUSING_PROUD = 0.06;
+
 export class BeamElement implements GameElement {
   readonly phase = Phase.Produce;
   readonly def: BeamDef;
@@ -27,6 +32,7 @@ export class BeamElement implements GameElement {
   private readonly glowMat: THREE.MeshBasicMaterial;
   private hitDist: number;
   private first = true;
+  private readonly ends: { housing: THREE.Mesh; lens: THREE.Mesh; p: THREE.Vector3; facing: THREE.Vector3 }[] = [];
 
   constructor(ctx: ElementCtx, def: BeamDef) {
     this.ctx = ctx;
@@ -77,7 +83,7 @@ export class BeamElement implements GameElement {
     for (const [p, sign] of [[this.from, 1], [to, -1]] as const) {
       const h = new THREE.Mesh(housingGeo, getMaterial('metal'));
       const facing = this.dir.clone().multiplyScalar(sign);
-      h.position.copy(p).addScaledVector(facing, -0.09);
+      h.position.copy(p).addScaledVector(facing, -HOUSING_DEPTH / 2);
       look.lookAt(new THREE.Vector3(), facing, Math.abs(facing.y) > 0.99 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0));
       h.quaternion.setFromRotationMatrix(look);
       h.castShadow = true;
@@ -89,9 +95,40 @@ export class BeamElement implements GameElement {
       // CircleGeometry faces +Z; lookAt matrix maps +Z toward -facing, so flip.
       lens.rotateY(Math.PI);
       g.add(lens);
+      this.ends.push({ housing: h, lens, p: p.clone(), facing });
     }
     ctx.root.add(g);
   }
+
+  /**
+   * After the first world step (colliders are queryable): an end whose housing would be completely
+   * buried in a wall (endpoint ON the wall surface, solid all the way behind it) gets its housing
+   * and lens pulled out so HOUSING_PROUD of it shows. Ends designed with clearance (sc106: 6 cm
+   * proud on a mounting plate) or mounted on a thin post (housing wraps the post) are untouched.
+   */
+  prime(): void {
+    const q = this.probePt;
+    for (const e of this.ends) {
+      const at = (back: number) => {
+        q.x = e.p.x - e.facing.x * back; q.y = e.p.y - e.facing.y * back; q.z = e.p.z - e.facing.z * back;
+        return q;
+      };
+      // One fixed collider must contain the whole housing's length behind the endpoint.
+      this.hitCollider = null;
+      this.ctx.world.intersectionsWithPoint(at(0.01), this.onPoint, FLAGS.ONLY_FIXED | FLAGS.EXCLUDE_SENSORS);
+      const wall = this.hitCollider as RAPIER.Collider | null;
+      if (!wall || !wall.containsPoint(at(HOUSING_DEPTH - 0.01))) continue;
+      e.housing.position.addScaledVector(e.facing, HOUSING_PROUD);
+      e.lens.position.addScaledVector(e.facing, HOUSING_PROUD);
+    }
+  }
+
+  private hitCollider: RAPIER.Collider | null = null;
+  private readonly probePt = { x: 0, y: 0, z: 0 };
+  private readonly onPoint = (c: RAPIER.Collider): boolean => {
+    this.hitCollider = c;
+    return false;
+  };
 
   update(): void {
     const maxToi = Math.max(0, this.length - 0.04);

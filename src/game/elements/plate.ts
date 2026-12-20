@@ -8,13 +8,24 @@ import { applyBoxUVs, getMaterial } from '../../art';
 import type { PlateDef } from '../../types';
 import { RAPIER, FLAGS, GROUPS, QUERY, IDENTITY_ROT, halfExtentY } from '../physics';
 import { clamp, yawToward } from '../util';
+import type { Prop } from '../props';
+import type { ColliderSpec } from '../../catalog';
 import { Phase, type ElementCtx, type GameElement } from './types';
 
 const SLAB = 0.06;
 const SINK = 0.02;
 const RIM_H = SLAB - SINK - 0.012;
 const SENSOR_H = 1.2;
-const DEBOUNCE_STEPS = 3;
+/** Steps a new on/off state must persist before the plate switches (≈0.15 s). */
+const DEBOUNCE_STEPS = 9;
+/** A prop counts only while its vertical speed is below this (m/s), i.e. at rest. */
+const REST_VY = 0.3;
+/** A prop rests on the pad if its bottom is within [padTop − PAD_BELOW, padTop + PAD_ABOVE]. */
+const PAD_BELOW = 0.03;
+/** (generous above: levels may lay a 12 cm static cover over a pad; props resting on it count.) */
+const PAD_ABOVE = 0.09;
+/** Stacked: bottom within this of a counted prop's top. */
+const STACK_TOL = 0.05;
 
 const COL_OFF = new THREE.Color('#ff4a3d');
 const COL_ON = new THREE.Color('#38e07b');
@@ -37,6 +48,8 @@ export class PlateElement implements GameElement {
   private readonly sensorPos: { x: number; y: number; z: number };
   private readonly next = { x: 0, y: 0, z: 0 };
   private sink = 0;
+  /** Pad body is kinematic (moving) rather than fixed. */
+  private moving = false;
   private pending = false;
   private pendingSteps = 0;
   private glow = 0;
@@ -55,8 +68,11 @@ export class PlateElement implements GameElement {
     const [px, py, pz] = def.pos;
     this.floorY = py;
 
-    // Physics: kinematic pad so resting props ride down when it sinks.
-    this.body = ctx.world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(px, py + SLAB / 2, pz));
+    // Physics: the pad is a fixed body at rest and becomes kinematic only while it sinks / rises (so
+    // resting props ride along). The character controller treats every kinematic contact as a moving
+    // platform and matches its normal velocity, which keeps re-zeroing the controller's separation
+    // nudge — a player standing on a kinematic pad could get frozen in place.
+    this.body = ctx.world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(px, py + SLAB / 2, pz));
     ctx.world.createCollider(RAPIER.ColliderDesc.cuboid(sx / 2, SLAB / 2, sz / 2).setFriction(0.9).setCollisionGroups(GROUPS.world), this.body);
     this.sensor = new RAPIER.Cuboid(sx / 2, SENSOR_H / 2, sz / 2);
     this.sensorPos = { x: px, y: py + SLAB + SENSOR_H / 2, z: pz };
@@ -122,24 +138,76 @@ export class PlateElement implements GameElement {
     this.drawReadout(true);
   }
 
-  private acc = 0;
+  // Props overlapping the sensor this step (scratch, reused).
+  private readonly cand: Prop[] = [];
+  private readonly candBottom: number[] = [];
+  private readonly candTop: number[] = [];
+  private readonly candR: number[] = [];
+  private readonly candOn: boolean[] = [];
   private readonly onSensor = (col: RAPIER.Collider): boolean => {
     const prop = this.ctx.props.byCollider(col);
     if (!prop || prop.held) return true;
     const cy = prop.curPos.y;
     if (cy <= this.floorY + SLAB - this.sink) return true;
-    const bottom = cy - halfExtentY(prop.spec.collider, prop.scale, prop.curQuat);
-    // Props standing on the floor beside the plate (but overlapping its volume) don't count.
-    if (bottom < this.floorY + SLAB - SINK - 0.025) return true;
-    this.acc += prop.mass;
+    // Only props at rest count: falling / tumbling / bouncing props are ignored (a heavy prop
+    // dropping past the plate's edge used to latch doors).
+    if (!prop.body.isSleeping() && Math.abs(prop.body.linvel().y) > REST_VY) return true;
+    const he = halfExtentY(prop.spec.collider, prop.scale, prop.curQuat);
+    this.cand.push(prop);
+    this.candBottom.push(cy - he);
+    this.candTop.push(cy + he);
+    this.candR.push(horizontalRadius(prop.spec.collider, prop.scale));
+    this.candOn.push(false);
     return true;
   };
 
+  /**
+   * Mass resting on the pad: props at rest whose bottom sits on the pad top (within a few cm — a
+   * static cover slab over the pad counts as the pad) with their centre over the pad, plus props
+   * stacked on those (bottom on a counted prop's top, centre over it). Props on the floor beside the
+   * plate, falling through the sensor or teetering on its edge don't count.
+   */
+  private restingMass(): number {
+    const cand = this.cand, bot = this.candBottom, top = this.candTop, rad = this.candR, on = this.candOn;
+    cand.length = 0; bot.length = 0; top.length = 0; rad.length = 0; on.length = 0;
+    this.ctx.world.intersectionsWithShape(this.sensorPos, IDENTITY_ROT, this.sensor, this.onSensor, FLAGS.EXCLUDE_SENSORS, QUERY.sensorProps);
+    const padTop = this.floorY + SLAB - this.sink;
+    const [px, , pz] = this.def.pos;
+    let total = 0;
+    for (let i = 0; i < cand.length; i++) {
+      // Its centre of mass must be over the pad: a prop teetering on the pad's edge with its
+      // centre outside is not carried by the pad (it tips off onto the floor).
+      const c = cand[i].curPos;
+      if (Math.abs(c.x - px) > this.sx / 2 || Math.abs(c.z - pz) > this.sz / 2) continue;
+      if (bot[i] >= padTop - PAD_BELOW && bot[i] <= padTop + PAD_ABOVE) {
+        on[i] = true;
+        total += cand[i].mass;
+      }
+    }
+    for (let changed = true; changed;) {
+      changed = false;
+      for (let i = 0; i < cand.length; i++) {
+        if (on[i]) continue;
+        const pi = cand[i].curPos;
+        for (let j = 0; j < cand.length; j++) {
+          if (!on[j] || Math.abs(bot[i] - top[j]) > STACK_TOL) continue;
+          const pj = cand[j].curPos;
+          // centre of mass over the supporting prop (bounding radius)
+          if (Math.hypot(pi.x - pj.x, pi.z - pj.z) >= rad[j]) continue;
+          on[i] = true;
+          total += cand[i].mass;
+          changed = true;
+          break;
+        }
+      }
+    }
+    cand.length = 0; // don't keep props alive past the step
+    return total;
+  }
+
   update(dt: number): void {
     const d = this.def;
-    this.acc = 0;
-    this.ctx.world.intersectionsWithShape(this.sensorPos, IDENTITY_ROT, this.sensor, this.onSensor, FLAGS.EXCLUDE_SENSORS, QUERY.sensorProps);
-    let total = this.acc;
+    let total = this.restingMass();
 
     if (d.acceptsPlayer) {
       const f = this.ctx.player.feet;
@@ -170,11 +238,24 @@ export class PlateElement implements GameElement {
     // Sink the pad (kinematic ⇒ props ride along).
     const target = this.active ? SINK : 0;
     const rate = SINK / 0.12;
-    this.sink = this.sink < target ? Math.min(target, this.sink + rate * dt) : Math.max(target, this.sink - rate * dt);
-    this.next.x = d.pos[0];
-    this.next.y = this.floorY + SLAB / 2 - this.sink;
-    this.next.z = d.pos[2];
-    this.body.setNextKinematicTranslation(this.next);
+    const sink = this.sink < target ? Math.min(target, this.sink + rate * dt) : Math.max(target, this.sink - rate * dt);
+    // Only drive the kinematic pad while it actually moves (a pad "moved" to the same spot every
+    // step is a moving platform with zero velocity as far as the character controller cares).
+    if (sink !== this.sink) {
+      if (!this.moving) {
+        this.body.setBodyType(RAPIER.RigidBodyType.KinematicPositionBased, true);
+        this.moving = true;
+      }
+      this.sink = sink;
+      this.next.x = d.pos[0];
+      this.next.y = this.floorY + SLAB / 2 - sink;
+      this.next.z = d.pos[2];
+      this.body.setNextKinematicTranslation(this.next);
+    } else if (this.moving) {
+      // Arrived (the last kinematic target was reached in the world step that just ran).
+      this.body.setBodyType(RAPIER.RigidBodyType.Fixed, true);
+      this.moving = false;
+    }
     // Rim colour eases with simulation time (so deterministic stepping shows the right state too).
     this.glow += ((this.active ? 1 : 0) - this.glow) * clamp(dt * 10, 0, 1);
   }
@@ -216,5 +297,14 @@ export class PlateElement implements GameElement {
     }
     c.fillText(text, w / 2, h / 2 + 4);
     this.tex.needsUpdate = true;
+  }
+}
+
+/** Upper bound of a prop's horizontal extent from its centre (any orientation). */
+function horizontalRadius(spec: ColliderSpec, scale: number): number {
+  switch (spec.shape) {
+    case 'box': return scale * Math.hypot(spec.half[0], spec.half[1], spec.half[2]);
+    case 'ball': return scale * spec.radius;
+    case 'cylinder': return scale * Math.hypot(spec.halfHeight, spec.radius);
   }
 }

@@ -243,6 +243,7 @@ export class Game {
     this.crosshair = null;
     this.input.reset();
     this.ui.setHoldInfo(null);
+    this.ui.clearToasts?.(); // hints / warnings from the previous run don't carry over
     this.audio.setScaling(0, 1);
     // One step so every collider is visible to scene queries and props settle into contact.
     props.beforeStep();

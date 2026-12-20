@@ -318,10 +318,47 @@ export function speckle(
   ctx.restore();
 }
 
-/** Whether `ctx.letterSpacing` is supported (Chromium ≥ 99, Safari ≥ 17). */
+type SpacedCtx = CanvasRenderingContext2D & { letterSpacing?: string };
+
+/**
+ * Set canvas letter spacing in px (Chromium ≥ 99, Safari ≥ 17; a no-op where `ctx.letterSpacing` is
+ * unsupported). measureText() includes the spacing, so measure AFTER setting it — fitText's
+ * `tracking` option does this for you.
+ */
 export function setLetterSpacing(ctx: CanvasRenderingContext2D, px: number): void {
-  const c = ctx as CanvasRenderingContext2D & { letterSpacing?: string };
+  const c = ctx as SpacedCtx;
   if ('letterSpacing' in c) c.letterSpacing = `${px}px`;
+}
+
+/** Current canvas letter spacing in px (0 when unset/unsupported). */
+export function getLetterSpacing(ctx: CanvasRenderingContext2D): number {
+  const v = parseFloat((ctx as SpacedCtx).letterSpacing ?? '');
+  return Number.isFinite(v) ? v : 0;
+}
+
+/**
+ * Spacing the browser appends AFTER the last glyph of a run (Chromium counts it in measureText and in
+ * text alignment, so centred spaced text sits left by half of it). 0 without letter spacing.
+ */
+function trailingSpacing(ctx: CanvasRenderingContext2D): number {
+  const c = ctx as SpacedCtx;
+  const cur = c.letterSpacing;
+  if (!cur || parseFloat(cur) === 0) return 0;
+  const spaced = ctx.measureText('i').width;
+  c.letterSpacing = '0px';
+  const plain = ctx.measureText('i').width;
+  c.letterSpacing = cur;
+  return spaced - plain;
+}
+
+/**
+ * Width a line of text occupies at the current ctx font + letter spacing: the advance width, or the
+ * ink extent where glyphs overhang their advance (bold/italic edges).
+ */
+export function textWidth(ctx: CanvasRenderingContext2D, s: string): number {
+  const m = ctx.measureText(s);
+  const ink = (m.actualBoundingBoxLeft ?? 0) + (m.actualBoundingBoxRight ?? 0);
+  return Math.max(m.width, Number.isFinite(ink) ? ink : 0);
 }
 
 // ───────────────────────────── text layout ─────────────────────────────
@@ -329,6 +366,10 @@ export interface FitResult {
   lines: string[];
   px: number;
   lineHeight: number;
+  /** Letter spacing (px) the lines were measured with — left set on ctx by fitText. */
+  spacing: number;
+  /** false ⇒ nothing fitted at ≥ minPx, so the text was shrunk further (still inside the box). */
+  ok: boolean;
 }
 
 /**
@@ -337,7 +378,7 @@ export interface FitResult {
  */
 export function wrapText(ctx: CanvasRenderingContext2D, text: string, maxW: number, breakWords = true): string[] {
   const out: string[] = [];
-  const width = (s: string): number => ctx.measureText(s).width;
+  const width = (s: string): number => textWidth(ctx, s);
   for (const para of text.split('\n')) {
     const tokens = para.split(/(\s+)/).filter((w) => w.length > 0);
     let line = '';
@@ -376,6 +417,11 @@ export function wrapText(ctx: CanvasRenderingContext2D, text: string, maxW: numb
 /**
  * Find the largest font size (≤ maxPx) at which `text` wraps into a box of maxW × maxH.
  * `font(px)` returns the CSS font string for a given pixel size.
+ * `tracking` = letter spacing in em (fraction of the font size); it is applied while measuring, so
+ * spaced text fits too. Without it, whatever letter spacing ctx already has is measured as-is.
+ * On return ctx.font (and letter spacing) are set for the result — reset spacing after drawing.
+ * The result always fits the box: if nothing fits at ≥ minPx within maxLines, the text is shrunk
+ * below minPx and/or allowed more lines than maxLines (`ok: false`) rather than overflowing.
  */
 export function fitText(
   ctx: CanvasRenderingContext2D,
@@ -383,28 +429,34 @@ export function fitText(
   maxW: number,
   maxH: number,
   font: (px: number) => string,
-  opts: { maxPx?: number; minPx?: number; lineHeight?: number; maxLines?: number } = {},
+  opts: { maxPx?: number; minPx?: number; lineHeight?: number; maxLines?: number; tracking?: number } = {},
 ): FitResult {
   const lh = opts.lineHeight ?? 1.18;
   const minPx = opts.minPx ?? 6;
-  const attempt = (px: number, breakWords: boolean): FitResult | null => {
+  const tracking = opts.tracking;
+  const apply = (px: number): void => {
     ctx.font = font(px);
+    if (tracking !== undefined) setLetterSpacing(ctx, px * tracking);
+  };
+  // ok = the strict pass (≥ minPx, ≤ maxLines); the fallback pass only has to fit the box
+  const attempt = (px: number, breakWords: boolean, ok: boolean): FitResult | null => {
+    apply(px);
     const lines = wrapText(ctx, text, maxW, breakWords);
     let widest = 0;
-    for (const l of lines) widest = Math.max(widest, ctx.measureText(l).width);
-    const ok = lines.length * px * lh <= maxH + 0.5 && widest <= maxW + 0.5 && (!opts.maxLines || lines.length <= opts.maxLines);
-    return ok ? { lines, px, lineHeight: px * lh } : null;
+    for (const l of lines) widest = Math.max(widest, textWidth(ctx, l));
+    const capOk = !ok || !opts.maxLines || lines.length <= opts.maxLines;
+    const fits = lines.length * px * lh <= maxH + 0.5 && widest <= maxW + 0.5 && capOk;
+    return fits ? { lines, px, lineHeight: px * lh, spacing: getLetterSpacing(ctx), ok } : null;
   };
-  const search = (breakWords: boolean): FitResult | null => {
-    let lo = minPx;
-    let hi = Math.max(lo, opts.maxPx ?? maxH);
-    let best = attempt(lo, breakWords);
+  const search = (lo: number, hiPx: number, breakWords: boolean, ok: boolean): FitResult | null => {
+    let hi = Math.max(lo, hiPx);
+    let best = attempt(lo, breakWords, ok);
     if (!best) return null; // even the smallest size overflows
-    const top = attempt(hi, breakWords);
+    const top = attempt(hi, breakWords, ok);
     if (top) return top;
     for (let iter = 0; iter < 14 && hi - lo > 0.5; iter++) {
       const mid = (lo + hi) / 2;
-      const r = attempt(mid, breakWords);
+      const r = attempt(mid, breakWords, ok);
       if (r) {
         best = r;
         lo = mid;
@@ -412,13 +464,18 @@ export function fitText(
     }
     return best;
   };
-  // prefer shrinking the font over splitting words; only hard-break when nothing else fits
-  let best = search(false) ?? search(true);
+  const hiPx = opts.maxPx ?? maxH;
+  // prefer shrinking the font over splitting words; only hard-break when nothing else fits; never
+  // overflow: last resort ignores minPx/maxLines (tiny text beats spilling off the sign)
+  let best =
+    search(minPx, hiPx, false, true) ??
+    search(minPx, hiPx, true, true) ??
+    search(0.5, hiPx, true, false);
   if (!best) {
-    ctx.font = font(minPx);
-    best = { lines: wrapText(ctx, text, maxW, true), px: minPx, lineHeight: minPx * lh };
+    apply(0.5);
+    best = { lines: wrapText(ctx, text, maxW, true), px: 0.5, lineHeight: 0.5 * lh, spacing: getLetterSpacing(ctx), ok: false };
   }
-  ctx.font = font(best.px);
+  apply(best.px);
   return best;
 }
 
@@ -433,11 +490,14 @@ export function drawLines(
 ): void {
   ctx.textAlign = align;
   ctx.textBaseline = 'middle';
+  // letter spacing trails the last glyph: shift so the visible ink is centred / flush right
+  const trail = trailingSpacing(ctx);
+  const dx = align === 'center' ? trail / 2 : align === 'right' || align === 'end' ? trail : 0;
   const total = fit.lines.length * fit.lineHeight;
   let y = cy - total / 2 + fit.lineHeight / 2;
   for (const line of fit.lines) {
-    if (stroke) ctx.strokeText(line, x, y);
-    else ctx.fillText(line, x, y);
+    if (stroke) ctx.strokeText(line, x + dx, y);
+    else ctx.fillText(line, x + dx, y);
     y += fit.lineHeight;
   }
 }

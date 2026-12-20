@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { box, doorFor, floor, pit, platform, prop, ramp, room, stairs, wall, wallSign, exitAt, facing, type RoomSpec } from '../src/levels/builders';
+import { MAX_STEP_RISE, box, doorFor, floor, pit, platform, prop, ramp, room, stairs, wall, wallSign, exitAt, facing, type RoomSpec } from '../src/levels/builders';
 import { propHalfHeight } from '../src/catalog';
 import type { SolidDef, Vec3 } from '../src/types';
 
@@ -64,10 +64,13 @@ describe('builders', () => {
 
   it('stairs respect the step height and rise to the top', () => {
     expect(() => stairs({ x: 0, z: 0, dir: 'n', width: 2, rise: 1.2, steps: 3 })).toThrow();
-    const s = stairs({ x: 0, z: 0, dir: 'n', width: 2, rise: 1.2, steps: 6, run: 0.4 });
-    expect(s).toHaveLength(6);
+    // 0.2 m risers are never auto-stepped by the player: rejected (MAX_STEP_RISE = 0.18).
+    expect(() => stairs({ x: 0, z: 0, dir: 'n', width: 2, rise: 1.2, steps: 6 })).toThrow();
+    expect(MAX_STEP_RISE).toBeLessThanOrEqual(0.18);
+    const s = stairs({ x: 0, z: 0, dir: 'n', width: 2, rise: 1.2, steps: 8, run: 0.4 });
+    expect(s).toHaveLength(8);
     expect(Math.max(...s.map((b) => aabb(b).max[1]))).toBeCloseTo(1.2);
-    expect(Math.min(...s.map((b) => aabb(b).min[2]))).toBeCloseTo(-2.4);
+    expect(Math.min(...s.map((b) => aabb(b).min[2]))).toBeCloseTo(-3.2);
   });
 
   it('pit leaves the hole free of colliding geometry', () => {
@@ -75,6 +78,35 @@ describe('builders', () => {
     const parts = pit({ x0: -4, z0: -6, x1: 4, z1: 2, hole }).filter((p) => p.collide !== false);
     const column = { min: [-0.99, -7.9, -2.99] as Vec3, max: [0.99, 5, -1.01] as Vec3 };
     expect(parts.filter((p) => overlaps(aabb(p), column))).toEqual([]);
+  });
+
+  it('pit: each chasm face is ONE collider from the shaft bottom up to the floor top', () => {
+    const hole = { x0: -1, z0: -3, x1: 1, z1: -1 };
+    const parts = pit({ x0: -4, z0: -6, x1: 4, z1: 2, hole, depth: 8 }).filter((p) => p.collide !== false);
+    const faces = [
+      { axis: 0, at: hole.x0, side: 'max', span: [hole.z0, hole.z1], other: 2 },
+      { axis: 0, at: hole.x1, side: 'min', span: [hole.z0, hole.z1], other: 2 },
+      { axis: 2, at: hole.z0, side: 'max', span: [hole.x0, hole.x1], other: 0 },
+      { axis: 2, at: hole.z1, side: 'min', span: [hole.x0, hole.x1], other: 0 },
+    ] as const;
+    for (const f of faces) {
+      // colliders whose face lies in the chasm wall plane and covers part of the hole edge
+      const onFace = parts.filter((p) => {
+        const b = aabb(p);
+        const plane = f.side === 'max' ? b.max[f.axis] : b.min[f.axis];
+        return Math.abs(plane - f.at) < 1e-6 && b.max[f.other] > f.span[0] + 1e-6 && b.min[f.other] < f.span[1] - 1e-6 && b.max[1] > -8 + 1e-6;
+      });
+      expect(onFace, `face ${f.axis}@${f.at}`).toHaveLength(1);
+      const b = aabb(onFace[0]);
+      expect(b.min[1]).toBeCloseTo(-8);
+      expect(b.max[1]).toBeCloseTo(0);
+      expect(b.min[f.other]).toBeLessThanOrEqual(f.span[0] + 1e-6);
+      expect(b.max[f.other]).toBeGreaterThanOrEqual(f.span[1] - 1e-6);
+    }
+    // The floor around the hole is still fully covered by colliders with their top at y = 0.
+    const tops = parts.filter((p) => Math.abs(aabb(p).max[1]) < 1e-6);
+    const area = tops.reduce((a, p) => a + p.size[0] * p.size[2], 0);
+    expect(area).toBeCloseTo(8 * 8 - 2 * 2);
   });
 
   it('ramp top surface passes through the mid height', () => {

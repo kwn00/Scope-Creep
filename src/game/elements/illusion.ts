@@ -135,6 +135,7 @@ export class IllusionElement implements GameElement {
       const src = mesh.material;
       const cloneMat = (m: THREE.Material): THREE.Material => {
         const cm = m.clone();
+        delete cm.userData.shared; // Material.copy copies userData: this clone is ours to dispose
         cm.clippingPlanes = planes;
         cm.clipShadows = true;
         cm.side = THREE.DoubleSide;

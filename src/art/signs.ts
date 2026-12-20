@@ -14,6 +14,7 @@ import {
   ACCENTS,
   type Canvas2D,
   drawLines,
+  type FitResult,
   fbm,
   fitText,
   FONT_HAND,
@@ -28,6 +29,7 @@ import {
   rng,
   roundRect,
   setLetterSpacing,
+  textWidth,
   toTexture,
 } from './util';
 
@@ -183,7 +185,9 @@ function drawMemo(c: Canvas2D, p: Parsed, seed: number): void {
   const r = rng(seed);
   const paper = (p.accent && MEMO_PAPER[p.accent]) || '#ffe873';
   const m = Math.min(w, h) * 0.07; // margin for rotation + shadow
-  const angle = (r() - 0.5) * 0.07;
+  // slight tilt, limited so the far corners of long/tall notes stay inside the margin
+  const maxTilt = Math.atan2(m * 0.8, Math.max(w, h) / 2);
+  const angle = Math.max(-maxTilt, Math.min(maxTilt, (r() - 0.5) * 0.07));
   ctx.save();
   ctx.translate(w / 2, h / 2);
   ctx.rotate(angle);
@@ -282,30 +286,34 @@ function drawPoster(c: Canvas2D, p: Parsed, seed: number): void {
   const titleH = body ? avail * 0.52 : avail * 0.85;
   ctx.fillStyle = '#ffffff';
   const caps = /^[\x20-\x7e]*$/.test(title) ? title.toUpperCase() : title;
-  setLetterSpacing(ctx, Math.min(w, h) * 0.012);
   const tfit = fitText(ctx, caps, imgW * 0.96, titleH, (px) => `600 ${px}px ${FONT_SERIF}`, {
     maxPx: h * 0.11,
     lineHeight: 1.08,
     maxLines: 3,
+    tracking: 0.1,
   });
   drawLines(ctx, tfit, w / 2, textTop + titleH / 2);
   setLetterSpacing(ctx, 0);
   if (body) {
     ctx.fillStyle = 'rgba(232,232,236,0.85)';
     const bfit = fitText(ctx, body, imgW * 0.9, avail - titleH - m * 0.2, (px) => `400 ${px}px ${FONT_SANS}`, {
-      maxPx: h * 0.045,
+      maxPx: Math.min(h * 0.045, w * 0.07),
       lineHeight: 1.3,
     });
     drawLines(ctx, bfit, w / 2, textTop + titleH + m * 0.2 + (avail - titleH - m * 0.2) / 2);
   }
-  // tiny corporate footer
+  // tiny corporate footer in the bottom margin (dropped when the margin is too small to hold it)
   ctx.fillStyle = accent;
   ctx.globalAlpha = 0.8;
-  ctx.font = `700 ${Math.max(8, Math.min(w, h) * 0.022)}px ${FONT_SANS}`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  setLetterSpacing(ctx, Math.min(w, h) * 0.008);
-  ctx.fillText('PARALLAX & PARTNERS', w / 2, h - m * 0.45);
+  const s = Math.min(w, h);
+  const ffit = fitText(ctx, 'PARALLAX & PARTNERS', imgW, m * 0.8, (px) => `700 ${px}px ${FONT_SANS}`, {
+    maxPx: Math.min(Math.max(8, s * 0.022), m * 0.7),
+    minPx: 4,
+    lineHeight: 1,
+    maxLines: 1,
+    tracking: 0.36,
+  });
+  if (ffit.ok) drawLines(ctx, ffit, w / 2, h - m * 0.45);
   setLetterSpacing(ctx, 0);
   ctx.globalAlpha = 1;
 }
@@ -480,10 +488,14 @@ function drawTicket(c: Canvas2D, p: Parsed, seed: number): void {
   ctx.closePath();
   ctx.fill();
   ctx.fillStyle = '#5e6c84';
-  ctx.font = `700 ${rowH * 0.62}px ${FONT_MONO}`;
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(key, left + rowH * 1.05, top + rowH * 0.42);
+  const keyX = left + rowH * 1.05;
+  const kfit = fitText(ctx, key, right - rowH * 1.0 - keyX, rowH * 0.8, (px) => `700 ${px}px ${FONT_MONO}`, {
+    maxPx: rowH * 0.62,
+    minPx: 3,
+    lineHeight: 1,
+    maxLines: 1,
+  });
+  drawLines(ctx, kfit, keyX, top + rowH * 0.42, 'left');
   ctx.beginPath();
   ctx.arc(right - rowH * 0.45, top + rowH * 0.4, rowH * 0.45, 0, TAU);
   ctx.fillStyle = PALETTE.coral;
@@ -510,8 +522,14 @@ function drawTicket(c: Canvas2D, p: Parsed, seed: number): void {
   // footer: status pill, priority, story points
   const fy = bottom - rowH * 0.5;
   const status = done ? tx({ en: 'DONE', ko: '완료' }) : tx({ en: 'IN PROGRESS', ko: '진행 중' });
-  ctx.font = `800 ${rowH * 0.42}px ${FONT_SANS}`;
-  const sw = ctx.measureText(status).width + rowH * 0.6;
+  // pill + chevrons (≈1.05 rowH) + points bubble (0.95 rowH) must share the footer row
+  fitText(ctx, status, Math.max(1, right - left - rowH * 2.75), rowH * 0.6, (px) => `800 ${px}px ${FONT_SANS}`, {
+    maxPx: rowH * 0.42,
+    minPx: 3,
+    lineHeight: 1,
+    maxLines: 1,
+  });
+  const sw = textWidth(ctx, status) + rowH * 0.6;
   ctx.fillStyle = done ? '#e3fcef' : '#deebff';
   roundRect(ctx, left, fy - rowH * 0.38, sw, rowH * 0.76, rowH * 0.15);
   ctx.fill();
@@ -562,39 +580,49 @@ function drawArrowSign(c: Canvas2D, p: Parsed): void {
   ctx.stroke();
   const ang = p.arrow ?? 0;
   const hasText = p.text.trim().length > 0;
-  const wide = w >= h;
-  // arrow box: left/right side for horizontal-ish arrows on wide signs, top for tall signs
+  // arrow box: left/right of the text on wide signs, above it on tall ones
   const pointsLeft = Math.cos(ang) < -0.3;
-  let ax: number;
-  let ay: number;
-  let asz: number;
-  let tx0: number;
-  let ty0: number;
-  let tw: number;
-  let th: number;
-  if (!hasText) {
-    ax = w / 2;
-    ay = h / 2;
-    asz = s * 0.7;
-    tx0 = ty0 = tw = th = 0;
-  } else if (wide) {
-    asz = Math.min(h * 0.62, w * 0.3);
+  interface ArrowLayout { ax: number; ay: number; asz: number; tx0: number; ty0: number; tw: number; th: number; side: boolean }
+  const sideBySide = (): ArrowLayout => {
+    const asz = Math.min(h * 0.62, w * 0.3);
     const margin = s * 0.16;
-    ax = pointsLeft ? margin + asz / 2 : w - margin - asz / 2;
-    ay = h / 2 - s * 0.005;
-    tx0 = pointsLeft ? margin + asz + s * 0.12 : margin;
-    tw = w - margin * 2 - asz - s * 0.12;
-    ty0 = s * 0.14;
-    th = h - s * 0.3;
+    const tw = Math.max(1, w - margin * 2 - asz - s * 0.12);
+    return {
+      asz,
+      ax: pointsLeft ? margin + asz / 2 : w - margin - asz / 2,
+      ay: h / 2 - s * 0.005,
+      tx0: pointsLeft ? margin + asz + s * 0.12 : margin,
+      tw,
+      ty0: s * 0.14,
+      th: Math.max(1, h - s * 0.3),
+      side: true,
+    };
+  };
+  const stacked = (): ArrowLayout => {
+    const asz = Math.min(w * 0.6, h * 0.4);
+    const ay = s * 0.14 + asz / 2;
+    const ty0 = ay + asz / 2 + s * 0.08;
+    return { asz, ax: w / 2, ay, tx0: s * 0.14, tw: Math.max(1, w - s * 0.28), ty0, th: Math.max(1, h - ty0 - s * 0.16), side: false };
+  };
+  const textFont = (px: number): string => `800 ${px}px ${FONT_SANS}`;
+  const fitIn = (l: ArrowLayout): FitResult => fitText(ctx, p.text, l.tw, l.th, textFont, { maxPx: l.th * 0.75, lineHeight: 1.12 });
+  let lay: ArrowLayout;
+  let fit: FitResult | null = null;
+  if (!hasText) {
+    lay = { ax: w / 2, ay: h / 2, asz: s * 0.7, tx0: 0, ty0: 0, tw: 0, th: 0, side: false };
+  } else if (w >= h * 2) {
+    lay = sideBySide();
+  } else if (w < h) {
+    lay = stacked();
   } else {
-    asz = Math.min(w * 0.6, h * 0.4);
-    ax = w / 2;
-    ay = s * 0.14 + asz / 2;
-    tx0 = s * 0.14;
-    tw = w - s * 0.28;
-    ty0 = ay + asz / 2 + s * 0.08;
-    th = h - ty0 - s * 0.16;
+    // in between: whichever layout lets the text be bigger
+    const a = sideBySide();
+    const b = stacked();
+    const fa = fitIn(a);
+    const fb = fitIn(b);
+    [lay, fit] = fb.px > fa.px * 1.1 ? [b, fb] : [a, fa];
   }
+  const { ax, ay, asz, tx0, ty0, tw, th } = lay;
   // arrow glyph (drawn pointing right, rotated)
   ctx.save();
   ctx.translate(ax, ay);
@@ -614,7 +642,9 @@ function drawArrowSign(c: Canvas2D, p: Parsed): void {
   ctx.restore();
   if (hasText) {
     ctx.fillStyle = '#ffffff';
-    const fit = fitText(ctx, p.text, tw, th, (px) => `800 ${px}px ${FONT_SANS}`, { maxPx: th * 0.75, lineHeight: 1.12 });
+    fit ??= fitIn(lay);
+    ctx.font = textFont(fit.px);
+    const wide = lay.side;
     const alignLeft = wide && pointsLeft;
     drawLines(ctx, fit, wide ? (alignLeft ? tx0 : tx0 + tw) : tx0 + tw / 2, ty0 + th / 2, wide ? (alignLeft ? 'left' : 'right') : 'center');
   }
@@ -670,10 +700,19 @@ function drawLabel(c: Canvas2D, p: Parsed, seed: number): void {
     ctx.lineTo(sx + sr * 0.6, sy + sr * 0.2);
     ctx.stroke();
   }
-  // engraved text: dark fill with a light lower-right lip
-  const textW = w - (w > h * 2.2 ? inset * 2 + sr * 2 : inset * 1.2);
-  const fit = fitText(ctx, p.text, textW, h * 0.66, (px) => `700 ${px}px ${FONT_SANS}`, { maxPx: h * 0.5, lineHeight: 1.12 });
-  setLetterSpacing(ctx, fit.px * 0.06);
+  // engraved text (letter-spaced 0.06 em — included in the fit), clear of the bevel and screw heads
+  const font = (px: number): string => `700 ${px}px ${FONT_SANS}`;
+  const fitOpts = { maxPx: h * 0.5, lineHeight: 1.12, tracking: 0.06 };
+  const gap = s * 0.05;
+  const clearX = inset + sr + gap; // inner edge of the screw columns
+  let fit = fitText(ctx, p.text, w - clearX * 2, Math.min(h * 0.66, h - (bv + gap) * 2), font, fitOpts);
+  if (screws.length === 4) {
+    // corner screws also leave a full-width band between the screw rows: use it if text gets bigger
+    const band = fitText(ctx, p.text, w - (bv + gap) * 2, h - clearX * 2, font, fitOpts);
+    if (band.px > fit.px) fit = band;
+    ctx.font = font(fit.px);
+    setLetterSpacing(ctx, fit.spacing);
+  }
   ctx.save();
   ctx.translate(Math.max(1, fit.px * 0.035), Math.max(1, fit.px * 0.035));
   ctx.fillStyle = 'rgba(255,255,255,0.65)';
@@ -719,10 +758,12 @@ function drawNeon(c: Canvas2D, p: Parsed, seed: number): void {
     ctx.fill();
   }
   const pad = s * 0.17;
-  const fit = fitText(ctx, p.text, w - pad * 2, h - pad * 2, (px) => `700 ${px}px ${FONT_ROUND}`, {
-    maxPx: h * 0.62,
-    lineHeight: 1.15,
-  });
+  const neonFont = (px: number): string => `700 ${px}px ${FONT_ROUND}`;
+  const neonOpts = { maxPx: h * 0.62, lineHeight: 1.15 };
+  // the bloom stroke reaches ≈0.0825 em past the glyph outline: refit with that room (it can only shrink)
+  let fit = fitText(ctx, p.text, w - pad * 2, h - pad * 2, neonFont, neonOpts);
+  const glow = Math.max(2.2, fit.px * 0.0825) * 2;
+  fit = fitText(ctx, p.text, Math.max(1, w - pad * 2 - glow), Math.max(1, h - pad * 2 - glow), neonFont, neonOpts);
   const lw = Math.max(2, fit.px * 0.075);
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';

@@ -224,6 +224,10 @@ class ScopeUI {
     this.toasts.show(text, opts);
   }
 
+  clearToasts(): void {
+    this.toasts.clear();
+  }
+
   // ───────────────────────────── leaderboard ─────────────────────────────
 
   setLeaderboard(levelId: string, rows: LeaderboardRow[] | 'loading' | 'offline'): void {
@@ -363,6 +367,7 @@ export function createUI(): UIController {
     setCrosshair: (s) => ui.setCrosshair(s),
     setHoldInfo: (i) => ui.setHoldInfo(i),
     toast: (text, opts) => ui.toast(text, opts),
+    clearToasts: () => ui.clearToasts(),
     setLeaderboard: (id, rows) => ui.setLeaderboard(id, rows),
     setSubmitState: (state, rank) => ui.setSubmitState(state, rank),
     setLoading: (p) => ui.setLoading(p),

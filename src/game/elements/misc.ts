@@ -22,7 +22,7 @@ export class SignElement implements GameElement {
   private build(): void {
     if (this.obj) {
       this.ctx.root.remove(this.obj);
-      disposeObject(this.obj);
+      disposeObject(this.obj, true); // sign textures are unique to the sign
     }
     const d = this.def;
     const o = makeSign({ text: tx(d.text), style: d.style ?? 'memo', size: d.size });
@@ -37,7 +37,7 @@ export class SignElement implements GameElement {
   }
 
   dispose(): void {
-    if (this.obj) disposeObject(this.obj);
+    if (this.obj) disposeObject(this.obj, true);
   }
 }
 

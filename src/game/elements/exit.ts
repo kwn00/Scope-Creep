@@ -112,7 +112,7 @@ export class ExitElement implements GameElement {
   private buildSign(): void {
     if (this.sign) {
       this.group.remove(this.sign);
-      disposeObject(this.sign);
+      disposeObject(this.sign, true);
     }
     const [sx, sy, sz] = this.size;
     const sign = makeSign({ text: 'NEXT SPRINT', style: 'neon', size: [Math.min(sx, 1.6) * 0.92, HEADER * 0.78] });
@@ -155,6 +155,6 @@ export class ExitElement implements GameElement {
   }
 
   dispose(): void {
-    if (this.sign) disposeObject(this.sign);
+    if (this.sign) disposeObject(this.sign, true);
   }
 }

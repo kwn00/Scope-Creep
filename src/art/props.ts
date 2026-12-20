@@ -1,6 +1,7 @@
 /**
  * Stylised low-poly prop meshes. Every mesh is built so that at scale 1 its bounds match the
- * collider in src/catalog.ts with the origin at the collider centre (the mug handle may poke out).
+ * collider in src/catalog.ts with the origin at the collider centre (the mug handle and the duck's
+ * beak / tail tip may poke out a little).
  * Templates are cached per (kind, label[, lang]) and cloned per call (geometry/material shared).
  */
 import * as THREE from 'three';
@@ -149,13 +150,17 @@ function buildCrate(g: THREE.Group, label: string): void {
   ctx.globalAlpha = 0.82;
   ctx.fillStyle = ink;
   ctx.strokeStyle = ink;
-  ctx.font = `700 ${C * 0.045}px ${FONT_SANS}`;
-  setLetterSpacing(ctx, C * 0.012);
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'top';
-  ctx.fillText('PARALLAX & PARTNERS', C * 0.09, C * 0.08);
+  // spaced-out sender line, fitted so it stops short of the "this way up" arrows
+  const arrowX = C * 0.85;
+  const sender = fitText(ctx, 'PARALLAX & PARTNERS', arrowX - C * 0.055 - C * 0.035 - C * 0.09, C * 0.06, (px) => `700 ${px}px ${FONT_SANS}`, {
+    maxPx: C * 0.045,
+    lineHeight: 1,
+    maxLines: 1,
+    tracking: 0.27,
+  });
+  drawLines(ctx, sender, C * 0.09, C * 0.1025, 'left');
   setLetterSpacing(ctx, 0);
-  upArrows(ctx, C * 0.82, C * 0.12, C * 0.11, ink);
+  upArrows(ctx, arrowX, C * 0.12, C * 0.11, ink);
   ctx.lineWidth = C * 0.014;
   roundRect(ctx, C * 0.09, C * 0.3, C * 0.82, C * 0.4, C * 0.02);
   ctx.stroke();
@@ -256,12 +261,15 @@ function buildMvp(g: THREE.Group, label: string | undefined): void {
   drawLines(ctx, fit, C * 0.5, C * 0.48);
   ctx.shadowColor = 'transparent';
   const sub = tx({ en: 'MINIMUM VIABLE PRODUCT', ko: '최소 기능 제품' });
-  ctx.font = `800 ${C * 0.052}px ${FONT_SANS}`;
-  setLetterSpacing(ctx, C * 0.01);
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
   ctx.globalAlpha = 0.9;
-  ctx.fillText(sub, C * 0.5, C * 0.77);
+  // letter-spaced subtitle, fitted inside the white border
+  const subFit = fitText(ctx, sub, C * 0.74, C * 0.09, (px) => `800 ${px}px ${FONT_SANS}`, {
+    maxPx: C * 0.052,
+    lineHeight: 1,
+    maxLines: 1,
+    tracking: 0.19,
+  });
+  drawLines(ctx, subFit, C * 0.5, C * 0.77);
   setLetterSpacing(ctx, 0);
   star(ctx, C * 0.5, C * 0.19, C * 0.06, '#ffffff');
   ctx.restore();
@@ -447,26 +455,74 @@ function buildBall(g: THREE.Group): void {
 }
 
 // ───────────────────────────── rubber duck ─────────────────────────────
+/**
+ * Pull every vertex of `geo` that lies beyond an ellipsoidal shell (centre `c`, radii `r` scaled by
+ * `k`) back onto it, so an add-on part hugs a rounded body instead of sticking out of it; then keep
+ * it within `maxR` of the origin (the collider ball).
+ */
+function hugShell(geo: THREE.BufferGeometry, c: THREE.Vector3, r: THREE.Vector3, k: number, maxR: number): THREE.BufferGeometry {
+  const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+  const v = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i).sub(c);
+    const e = Math.hypot(v.x / r.x, v.y / r.y, v.z / r.z);
+    if (e > k) v.multiplyScalar(k / e);
+    v.add(c);
+    if (v.length() > maxR) v.setLength(maxR);
+    pos.setXYZ(i, v.x, v.y, v.z);
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * A chubby, big-headed bath duck that fills its r = 0.1 ball collider: the round body sits on the
+ * ball's bottom (−0.1, so it touches the floor), the head crowns it (|centre| + radius ≈ 0.1, top
+ * at ≈ +0.1) and only the beak and tail tip poke a little past the ball — so at building scale a
+ * player standing on top of the ball stands ON the duck instead of hovering over it.
+ */
 function buildDuck(g: THREE.Group): void {
   const parts: THREE.BufferGeometry[] = [];
   const yellow = '#ffd23a';
-  parts.push(tint(ellipsoid([0.064, 0.048, 0.078], [0, -0.042, -0.004], 24, 16), yellow));
-  parts.push(tint(ellipsoid([0.04, 0.04, 0.04], [0, 0.03, 0.03], 22, 16), yellow));
+  const deep = '#f5b623';
+  // body: round, resting on the ball's bottom, lower diagonals just inside the ball
+  const bodyC = new THREE.Vector3(0, -0.02, 0);
+  const bodyR = new THREE.Vector3(0.093, 0.08, 0.095);
+  parts.push(tint(ellipsoid([bodyR.x, bodyR.y, bodyR.z], [bodyC.x, bodyC.y, bodyC.z], 40, 28), yellow));
+  // head: big and round, crowning the ball, a touch forward
+  const HR = 0.071;
+  const hc = new THREE.Vector3(0, 0.03, 0.004);
+  parts.push(tint(ellipsoid([HR, HR, HR], [hc.x, hc.y, hc.z], 36, 28), yellow));
+  /** Point on the head surface in direction (x, y, z), pushed in by `inset`. */
+  const onHead = (x: number, y: number, z: number, inset = 0): THREE.Vector3 =>
+    new THREE.Vector3(x, y, z).normalize().multiplyScalar(HR - inset).add(hc);
   for (const s of [-1, 1]) {
-    const wing = ellipsoid([0.013, 0.028, 0.044], [0, 0, 0], 12, 10);
-    wing.rotateX(-0.35);
-    wing.translate(s * 0.057, -0.032, -0.014);
-    parts.push(tint(wing, '#f5b623'));
-    parts.push(tint(ellipsoid([0.0075, 0.0075, 0.0075], [s * 0.024, 0.043, 0.058], 10, 8), '#1d1b20'));
-    parts.push(tint(ellipsoid([0.0024, 0.0024, 0.0024], [s * 0.0262, 0.0465, 0.0642], 6, 5), '#ffffff'));
+    // wings: teardrops pressed onto the flanks, tips swept up toward the tail
+    const wing = ellipsoid([0.03, 0.03, 0.052], [0, 0, 0], 20, 14);
+    wing.rotateX(0.38);
+    wing.rotateY(s * 0.1);
+    wing.translate(s * 0.07, -0.006, -0.018);
+    parts.push(tint(hugShell(wing, bodyC, bodyR, 1.1, 0.1005), deep));
+    // eyes with a catch-light, and rosy cheeks
+    const eye = onHead(s * 0.38, 0.3, 0.88, 0.004);
+    parts.push(tint(ellipsoid([0.0098, 0.011, 0.0098], [eye.x, eye.y, eye.z], 12, 10), '#1d1b20'));
+    const glint = onHead(s * 0.35, 0.38, 0.86, -0.0048);
+    parts.push(tint(ellipsoid([0.0031, 0.0031, 0.0031], [glint.x + s * 0.0015, glint.y, glint.z], 6, 5), '#ffffff'));
+    const cheek = onHead(s * 0.66, 0.02, 0.75, 0.0028);
+    const blush = ellipsoid([0.012, 0.008, 0.004], [0, 0, 0], 12, 8);
+    blush.lookAt(new THREE.Vector3(cheek.x - hc.x, cheek.y - hc.y, cheek.z - hc.z));
+    blush.translate(cheek.x, cheek.y, cheek.z);
+    parts.push(tint(blush, '#ff9f8a'));
   }
-  // beak: upper + lower mandible
-  parts.push(tint(ellipsoid([0.023, 0.0075, 0.021], [0, 0.025, 0.069], 16, 10), '#ff8a1f'));
-  parts.push(tint(ellipsoid([0.018, 0.005, 0.016], [0, 0.016, 0.066], 12, 8), '#f07510'));
-  // perky tail
-  const tail = new THREE.ConeGeometry(0.022, 0.045, 12);
-  tail.rotateX(-0.85);
-  tail.translate(0, -0.012, -0.07);
+  // beak: upper + lower mandible (tip ≈ 0.105 from the centre — the one real protrusion)
+  parts.push(tint(ellipsoid([0.029, 0.0105, 0.024], [0, 0.021, 0.077], 18, 12), '#ff8a1f'));
+  parts.push(tint(ellipsoid([0.022, 0.007, 0.018], [0, 0.0105, 0.073], 14, 10), '#f07510'));
+  // perky upturned tail filling the back between head and rump
+  const tail = new THREE.ConeGeometry(0.036, 0.068, 18);
+  tail.scale(0.85, 1, 1);
+  tail.rotateX(-0.62);
+  tail.translate(0, 0.034, -0.068);
   parts.push(tint(tail, yellow));
   const geo = merge(parts);
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.32, metalness: 0 });
@@ -728,7 +784,8 @@ function buildCone(g: THREE.Group): void {
   const band = (y0: number, y1: number): THREE.BufferGeometry =>
     tint(new THREE.CylinderGeometry(rAt(y1) + 0.0014, rAt(y0) + 0.0014, y1 - y0, 32, 1, true).translate(0, (y0 + y1) / 2, 0), '#f6f6f2');
   const parts = [
-    tint(new THREE.CylinderGeometry(0.124, 0.13, 0.028, 8).rotateY(Math.PI / 8).translate(0, -0.186, 0), '#2a2d32'),
+    // 16-sided rubber base: flats at r ≈ 0.129, corners at 0.1315 — hugging the r = 0.13 collider
+    tint(new THREE.CylinderGeometry(0.1255, 0.1315, 0.028, 16).rotateY(Math.PI / 16).translate(0, -0.186, 0), '#2a2d32'),
     tint(new THREE.CylinderGeometry(rt, rb, yt - yb, 32).translate(0, (yb + yt) / 2, 0), '#ff6a1c'),
     band(0.02, 0.095),
     band(-0.075, -0.035),

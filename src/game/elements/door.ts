@@ -40,7 +40,10 @@ export class DoorElement implements GameElement, DoorState {
   private readonly probe: RAPIER.Cuboid;
   private readonly probePos = { x: 0, y: 0, z: 0 };
   private colliderOn = true;
-  private lastVisH = -1;
+  /** Visible height the collider currently has (it is created full height, i.e. closed). */
+  private lastVisH: number;
+  /** Body is kinematic (panel moving) rather than fixed. */
+  private moving = false;
 
   constructor(ctx: ElementCtx, def: DoorDef) {
     this.ctx = ctx;
@@ -54,14 +57,17 @@ export class DoorElement implements GameElement, DoorState {
     const { width: w, height: h } = def;
     const [x, y, z] = def.pos;
 
+    // Fixed while idle, kinematic only while the panel moves: the character controller treats any
+    // kinematic contact as a moving platform, which can pin a player sliding along a closed door.
     this.body = ctx.world.createRigidBody(
-      RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(x, y + h / 2, z).setRotation(this.rot),
+      RAPIER.RigidBodyDesc.fixed().setTranslation(x, y + h / 2, z).setRotation(this.rot),
     );
     this.collider = ctx.world.createCollider(
       RAPIER.ColliderDesc.cuboid(w / 2, h / 2, THICK / 2).setFriction(0.6).setCollisionGroups(GROUPS.world),
       this.body,
     );
     this.probe = new RAPIER.Cuboid(w / 2 - 0.02, h / 2, THICK / 2 + 0.04);
+    this.lastVisH = Math.max(0.0001, h);
 
     // Visuals (local frame: bottom-centre of the doorway, panel in the XY plane)
     const g = new THREE.Group();
@@ -155,11 +161,19 @@ export class DoorElement implements GameElement, DoorState {
     }
     if (!fullyOpen && visH !== this.lastVisH) {
       this.lastVisH = visH;
+      if (!this.moving) {
+        this.body.setBodyType(RAPIER.RigidBodyType.KinematicPositionBased, true);
+        this.moving = true;
+      }
       this.collider.setHalfExtents({ x: d.width / 2, y: visH / 2, z: THICK / 2 });
       this.next.x = d.pos[0];
       this.next.y = d.pos[1] + d.height - visH / 2;
       this.next.z = d.pos[2];
       this.body.setNextKinematicTranslation(this.next);
+    } else if (this.moving) {
+      // Arrived (the last kinematic target was applied by the world step that just ran).
+      this.body.setBodyType(RAPIER.RigidBodyType.Fixed, true);
+      this.moving = false;
     }
   }
 
