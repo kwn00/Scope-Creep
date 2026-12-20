@@ -5,8 +5,8 @@
  * shaft on the rooftop deck:
  *
  *   RECEPTION  Security theater (beams): the gate opens while the LOW laser is clear and the HIGH
- *              laser (4.2 m — out of reach even jumping off the box) is broken. The only box sits in
- *              the low laser: lift it out and grow it to > 4.2 m under the high one (latching gate).
+ *              laser (4.6 m — out of reach even jumping off the box) is broken. The only box sits in
+ *              the low laser: lift it out and grow it to > 4.6 m under the high one (latching gate).
  *   ATRIUM     "Decorative" escalator up to the mezzanine (L1, 4.5 m).
  *   L1         Illusion: from the eye marker the floating shards assemble into the Big Ruler, which
  *              lands on a workbench on the upper walk (L2). Climb: L2 is 2.1 m above L1; the STRETCH
@@ -23,10 +23,13 @@
  *              close (grab ratio ×6+), grow it again — into a 9–12 m, 70–180 t duck. The Board signs
  *              off; the elevator shaft opens. Whoa.
  *
- * Cheese closed: the high beam is 4.2 m up and nothing climbable is near it (box + jump + body peaks at
- * ~4.0 m); reception is closed except through the gate; the chasm is bottomless and 4.5 m (a running
- * jump lands ~2 m short; a cube wide enough to span it is far too tall to walk on) and the deck roofs
- * over L2, so no stack on L2 can turn into a launch pad; invisible props-only curtains stop props being
+ * Cheese closed: the high beam is 4.6 m up and nothing climbable is near it (measured: the tallest box
+ * the player can climb is ≈1.40 m, and standing on it a jump puts the top of the head at ≈4.35 m — at
+ * the old 4.2 m that opened the gate); reception is closed except through the gate; the chasm is
+ * bottomless and 4.5 m (a running jump from the floor lands short) and a low edge beam over it (2.7 m
+ * of headroom) caps every jump arc, so no box or stack on L2 can turn into a launch pad (measured
+ * without it: a ≈1.1 m box at the edge, e.g. the STRETCH GOAL box pulled up from L2's lip, cleared the
+ * chasm and skipped the ruler entirely); invisible props-only curtains stop props being
  * thrown up onto L2 (where they could end up out of reach) and keep a ruler from coming to rest on L3's
  * edge unless it actually bridges the gap (otherwise it tips into the chasm and respawns on its bench);
  * the War Room and the ramp enclosure are sealed glass up to the deck soffit; the rooftop zone keeps
@@ -50,6 +53,8 @@ const DECK_EDGE = -32;   // the deck roofs over L2, the chasm and L3 (so nothing
 const CHASM = { z0: -40.5, z1: -36 };
 const BOTTOM = -8;      // visual bottom of the chasm (killY above it)
 const BACKSTOP = 0.35;  // props-only strip on L3's edge (see below)
+/** Headroom under the edge beam over the chasm: walkable on a bridge, too low for a jump to carry. */
+const CHASM_HEAD = 2.7;
 
 /** Reception (start): a tall lobby whose north wall is glass, so the whole climb is on show. */
 const RC_H = 9;
@@ -65,7 +70,7 @@ const RC: RoomSpec = {
 const GATE = RC.doors![0];
 
 // reception lasers
-const HIGH_Y = 4.2;
+const HIGH_Y = 4.6;
 const HIGH_Z = -7.5;
 const LOW_Y = 0.3;
 const LOW_Z = -3.6;
@@ -204,6 +209,10 @@ const solids: SolidDef[] = [
   boxFromTo([-AX, BOTTOM - 0.2, CHASM.z0], [AX, BOTTOM, CHASM.z1], 'void', { collide: false }),
   box([-10.5, (BOTTOM + DECK_SOFFIT) / 2, -39.4], [0.7, DECK_SOFFIT - BOTTOM, 0.7], 'concrete'),
   box([10.5, (BOTTOM + DECK_SOFFIT) / 2, -39.4], [0.7, DECK_SOFFIT - BOTTOM, 0.7], 'concrete'),
+  // the deck's edge beam spans the chasm, 2.7 m over L2/L3: you walk across a bridge under it, but a
+  // jump can't carry over 4.5 m with that little headroom (and a launch box under it only lowers the
+  // arc; a box behind it can't be jumped from without hitting its face).
+  boxFromTo([-AX, L2 + CHASM_HEAD, CHASM.z0], [AX, DECK_SOFFIT, CHASM.z1], 'concrete'),
 
   // ── L3 north terrace (under the deck)
   boxFromTo([-AX, BOTTOM, -50], [AX, L3 - 0.05, CHASM.z0], 'concrete'),
@@ -277,6 +286,13 @@ const elements: ElementDef[] = [
 
   // rooftop: scope freeze zone, the board, the elevator
   { type: 'field', id: 'f-stair', pos: [(HOLE.x0 + HOLE.x1) / 2, DECK, (HOLE.z0 + HOLE.z1) / 2], size: [HOLE.x1 - HOLE.x0, 0.12, HOLE.z1 - HOLE.z0] },
+  // L3's edge, on the backstop line (up to the edge beam): the bridge can't be carried off onto L3. A
+  // ruler taken off the chasm (e.g. into the war room) stranded anyone who later fell back to the
+  // start — the beam over the chasm leaves no other way across.
+  {
+    type: 'field', id: 'f-l3edge',
+    pos: [0, L3 + (0.02 + CHASM_HEAD) / 2, CHASM.z0 - BACKSTOP - 0.025], size: [2 * AX, CHASM_HEAD - 0.02, 0.05],
+  },
   plate('p-board', 'board', 0, -44, 50000, { y: DAIS, size: [BOARD.x1 - BOARD.x0, BOARD.z1 - BOARD.z0] }),
   doorInWall([SHAFT.x0, SHAFT.z0], [SHAFT.x0, SHAFT.z1], SHAFT_DOOR, { id: 'd-board', requires: ['board'], latch: true, y: DECK }),
   exitAt(9.6, -44, 'w', DECK),
@@ -290,7 +306,8 @@ const elements: ElementDef[] = [
     en: '[red]SECURITY THEATER\nThe gate opens while the LOW laser\nis CLEAR and the HIGH laser is BROKEN.\n(The high one is for very tall intruders.)',
     ko: '[red]보안 연극\n낮은 레이저는 비어 있고\n높은 레이저는 끊겨 있으면 게이트가 열립니다.\n(높은 건 아주 키 큰 침입자용이래요.)',
   }, 'memo'),
-  wallSign(RC, 'w', -8.0, 4.6, [2.4, 3.2], { en: 'VISION\nLook up. Way up.', ko: '비전\n위를 보세요. 훨씬 더 위를.' }, 'poster'),
+  // (north of the high laser's emitter at z −7.5, so the laser doesn't come out of the poster)
+  wallSign(RC, 'w', -9.8, 4.6, [2.4, 3.2], { en: 'VISION\nLook up. Way up.', ko: '비전\n위를 보세요. 훨씬 더 위를.' }, 'poster'),
   wallSign(RC, 'e', -1.9, 3.6, [4.6, 0.9], { en: '[coral]PARALLAX & PARTNERS', ko: '[coral]패럴랙스 앤 파트너스' }, 'neon'),
   { type: 'sign', pos: [8.6, 0.6, -2.62], rotY: 0, size: [2.0, 0.36], text: { en: 'RECEPTION', ko: '안내 데스크' }, style: 'label' },
   wallSign(RC, 's', 0, 3.2, [3.2, 0.7], {
@@ -400,14 +417,16 @@ export const solution: SolveStep[] = [
   { op: 'expect', signal: 'high', value: false },
   { op: 'expect', signal: 'low', value: false },
 
-  // ── Reception: lift the box out of the low laser and grow it under the high one.
-  { op: 'walkTo', to: [-1.8, -2.3], tol: 0.1 },
+  // ── Reception: lift the box out of the low laser and grow it under the high one (a ≈5 m box standing
+  //    on the floor under the high laser; pressed against the north glass it would block the gate).
+  { op: 'walkTo', to: [-1.8, -2.75], tol: 0.08 },
   { op: 'lookAt', target: crate.pos },
   { op: 'grab', expect: 'crate' },
   { op: 'walkTo', to: [0, -0.8], tol: 0.1 },
-  { op: 'lookAt', target: [0, 2.2, -8.5] },
+  { op: 'lookAt', target: [0, 2.5, -7.5] },
   { op: 'wait', steps: 2 },
-  { op: 'expect', heldScaleMin: 8.5 },
+  { op: 'expect', heldScaleMin: 9.5 },
+  { op: 'expect', heldScaleMax: 10.8 },
   { op: 'expect', signal: 'low', value: true },
   { op: 'shot', name: '02-box-held-far' },
   { op: 'drop' },

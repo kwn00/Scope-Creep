@@ -16,7 +16,10 @@
  * a player leaning over the lip (eye inside the slab) can't grab the ground box from above and carry
  * it up. So the ground-floor box can never end up stranded on a ledge (it's always there to climb
  * the mezzanine again after a fall), and closet props can't be lost up on the balcony. Static set dressing is kept ≥ 3.5 m away from both ledge faces
- * so nothing but enlarged props can serve as a step.
+ * so nothing but enlarged props can serve as a step, and nothing static on the mezzanine stands higher
+ * than ~0.5 m (knee-high bar, pot-only plants). A taller ledge there is a free first step (or a
+ * "save point" to re-grab and re-place the one box from): with the old 1.05 m bar counter, ONE box
+ * enlarged to ×4.7 and turned 45° next to it was within a running jump of the balcony.
  */
 import type { LevelDef, SolidDef, SolveStep, Vec3 } from '../types';
 import { box, boxFromTo, doorInWall, exitAt, plate, platform, prop, room, wall, wallSign, type Opening, type RoomSpec } from './builders';
@@ -32,6 +35,10 @@ const BAL_F = BAL + 0.02;
 const BAL_Z = -11.4;      // balcony front edge (it spans z ∈ [-14, -11.4])
 /** How far the props-only guard over the mezzanine edge reaches out over the ground floor. */
 const EDGE_GUARD = 1.2;
+/** THE BAR's counter top above the mezzanine floor — knee-high on purpose (see the header). */
+const BAR_H = 0.5;
+/** Under-counter fridge butted against the bar's east end (bar top spans x ≤ 6.48). */
+const FRIDGE_X = 6.48 + 0.3;
 
 const HALL: RoomSpec = {
   x0: -8, z0: -14, x1: 8, z1: 6, height: H, omit: ['w'], floor: 'wood',
@@ -50,11 +57,13 @@ const BADGE: [number, number] = [-6.6, -8.25];
 
 const NC = { collide: false } as const;
 
-function plant(x: number, z: number, s = 1, y = 0): SolidDef[] {
+/** Potted plant. `solidFoliage: false` ⇒ only the pot collides (the tiered foliage is a ladder). */
+function plant(x: number, z: number, s = 1, y = 0, solidFoliage = true): SolidDef[] {
+  const leaf = solidFoliage ? undefined : NC;
   return [
     box([x, y + 0.22 * s, z], [0.46 * s, 0.44 * s, 0.46 * s], 'concrete'),
-    box([x, y + 0.78 * s, z], [0.62 * s, 0.7 * s, 0.62 * s], 'grass', { rot: [0, 45, 0] }),
-    box([x, y + 1.12 * s, z], [0.42 * s, 0.46 * s, 0.42 * s], 'grass', { rot: [0, 20, 0] }),
+    box([x, y + 0.78 * s, z], [0.62 * s, 0.7 * s, 0.62 * s], 'grass', { rot: [0, 45, 0], ...leaf }),
+    box([x, y + 1.12 * s, z], [0.42 * s, 0.46 * s, 0.42 * s], 'grass', { rot: [0, 20, 0], ...leaf }),
   ];
 }
 
@@ -86,10 +95,10 @@ function tallWindow(face: number, inward: 1 | -1, z: number, w: number, y0: numb
 }
 
 /**
- * ENGINE WORKAROUND — a 12 cm static glass top over a pressure plate. The player's character
- * controller stalls on a plate's kinematic pad (see report); standing on this static cover instead
- * avoids it. Props resting on the cover still count (their bottom is above the plate top), and the
- * plate's rim glow and readout stay visible through the glass.
+ * A 12 cm static glass top over a pressure plate. Originally an engine workaround (the player used to
+ * stall on a plate's kinematic pad; fixed in the engine since — pads are fixed bodies at rest); kept
+ * because it reads fine. Props resting on the cover still count (the plate accepts a prop bottom up
+ * to 9 cm above its pad), and the plate's rim glow and readout stay visible through the glass.
  */
 function plateCover(x: number, z: number, sx: number, sz: number, y = 0): SolidDef {
   return box([x, y + 0.06, z], [sx + 0.06, 0.12, sz + 0.06], 'glass');
@@ -123,9 +132,10 @@ export const level: LevelDef = {
     box([-7.99, 0.05, -4], [0.02, 0.1, 19.9], 'trim', NC),
 
     // ── Mezzanine ──
-    // The face of each ledge is ONE box (no horizontal seams): the character controller treats a
-    // seam on a vertical face as ground at the jump apex (double jump — see report). The carpet deck
-    // starts 0.3 m behind the edge for the same reason; the edge strip is a hazard-striped nosing.
+    // The face of each ledge is ONE box (no horizontal seams): the character controller used to treat
+    // a seam on a vertical face as ground at the jump apex (double jump; fixed in the engine since,
+    // kept as defence in depth). The carpet deck starts 0.3 m behind the edge for the same reason;
+    // the edge strip is a hazard-striped nosing.
     platform(-8, -14, 8, MEZ_Z, MEZ, { material: 'wallAccent' }),
     boxFromTo([-8, MEZ, -14], [8, MEZ_F, MEZ_Z - 0.3], 'carpet'),
     box([0, MEZ + 0.004, MEZ_Z - 0.15], [16, 0.008, 0.3], 'hazard', NC),
@@ -190,14 +200,20 @@ export const level: LevelDef = {
     box([-1.25, 1.2, 5.97], [0.08, 2.5, 0.06], 'metal', NC),
     box([1.25, 1.2, 5.97], [0.08, 2.5, 0.06], 'metal', NC),
 
-    // ── Mezzanine lounge: "THE BAR" along the front edge — ≥ 5 m from the balcony face, so no
-    //    static furniture can serve as a step towards it.
-    box([4.6, MEZ_F + 0.5, -5.75], [3.6, 1.0, 0.6], 'wallAccent'),
-    box([4.6, MEZ_F + 1.025, -5.75], [3.76, 0.05, 0.74], 'wood'),
-    box([7.45, MEZ_F + 0.5, -5.8], [0.9, 1.0, 0.7], 'metal'),
-    box([7.45, MEZ_F + 1.2, -5.85], [0.5, 0.4, 0.4], 'trim'),
-    ...plant(-7.35, -5.6, 0.9, MEZ_F),
-    ...plant(1.9, -5.6, 0.9, MEZ_F),
+    // ── Mezzanine lounge: "THE BAR" along the front edge — knee-high ("Raised annually (by 1 cm)").
+    //    Nothing static up here may stand taller than ~0.5 m: the old 1.05 m counter (and a stepped
+    //    cabinet / tiered plant) was a free first step, and from it ONE box ×4.7 turned 45° reached a
+    //    running jump of the balcony, skipping the two-prop staircase. A raised (1.65 m) bar or a
+    //    tall fridge is no better: one box as a step gets you up there, and from that ledge the same
+    //    box can be re-grabbed and re-placed as the high step. Plants here collide only as 0.4 m pots.
+    box([4.6, MEZ_F + BAR_H / 2 - 0.025, -5.75], [3.6, BAR_H - 0.05, 0.6], 'wallAccent'),
+    box([4.6, MEZ_F + BAR_H - 0.025, -5.75], [3.76, 0.05, 0.74], 'wood'),
+    box([FRIDGE_X, MEZ_F + 0.24, -5.8], [0.6, 0.48, 0.6], 'metal'),
+    box([FRIDGE_X, MEZ_F + 0.24, -6.103], [0.48, 0.36, 0.006], 'lightPanel', NC),
+    box([FRIDGE_X, MEZ_F + 0.24, -6.115], [0.54, 0.42, 0.02], 'glass', NC),
+    box([FRIDGE_X, MEZ_F + 0.24, -6.108], [0.48, 0.02, 0.012], 'metal', NC),
+    ...plant(-7.35, -5.6, 0.9, MEZ_F, false),
+    ...plant(1.9, -5.6, 0.9, MEZ_F, false),
     ...tallWindow(8, -1, -9.0, 2.0, MEZ_F + 0.8, 5.6),
     // Hanging rods for the bar's neon.
     box([3.7, (MEZ_F + 2.61 + H) / 2, -5.42], [0.02, H - MEZ_F - 2.61, 0.02], 'metal', NC),
@@ -234,7 +250,7 @@ export const level: LevelDef = {
     }, style: 'memo' },
     { type: 'sign', pos: [-7.98, MEZ + 2.85, -8.25], rotY: 90, size: [1.3, 0.3], text: { en: 'SUPPLIES', ko: '비품실' }, style: 'label' },
     { type: 'sign', pos: [4.6, MEZ_F + 2.3, -5.4], rotY: 0, size: [2.2, 0.62], text: { en: '[amber]THE BAR', ko: '[amber]THE BAR' }, style: 'neon' },
-    { type: 'sign', pos: [4.6, MEZ_F + 1.8, -5.4], rotY: 0, size: [2.0, 0.32], text: { en: 'Raised annually.', ko: '매년 높아집니다.' }, style: 'label' },
+    { type: 'sign', pos: [4.6, MEZ_F + 1.8, -5.4], rotY: 0, size: [2.0, 0.32], text: { en: 'Raised annually (by 1 cm).', ko: '매년 1cm씩 높아집니다.' }, style: 'label' },
     { type: 'sign', pos: [2.9, MEZ + 1.65, BAL_Z + 0.025], rotY: 0, size: [2.2, 1.4], text: {
       en: 'EXECUTIVE LEVEL\n3.4 m up.\nOne box won’t do.\nBuild a staircase\nout of deliverables.',
       ko: '임원층\n3.4m 위.\n상자 하나로는 부족합니다.\n산출물로 계단을\n쌓아 올리세요.',

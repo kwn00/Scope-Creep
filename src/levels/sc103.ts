@@ -268,7 +268,9 @@ export const level: LevelDef = {
   solids,
   props: [archive, mvp],
   elements: [
-    plate('scale', 'freight', PLATE_POS[0], PLATE_POS[2], 110, { maxMass: 180, size: [2.4, 2.4] }),
+    // 110–180 kg as READ: the readout and the HUD round to whole kg, so the bounds sit on the rounding
+    // edges (109.5 shows "110", 180.49 shows "180") — the light is green exactly when the number is.
+    plate('scale', 'freight', PLATE_POS[0], PLATE_POS[2], 109.5, { maxMass: 180.49, size: [2.4, 2.4] }),
     doorFor(B, B.doors![1], { id: 'freightDoor', requires: ['freight'], latch: true }),
     exitAt(9.4, -10.4, 'w'),
 

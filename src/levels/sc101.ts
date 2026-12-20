@@ -123,10 +123,10 @@ function windowOn(r: RoomSpec, side: 'n' | 's' | 'e' | 'w', at: number, width: n
 }
 
 /**
- * ENGINE WORKAROUND — a 12 cm static glass top over a pressure plate. The player's character
- * controller stalls on a plate's kinematic pad (see report); standing on this static cover instead
- * avoids it. Props resting on the cover still count (their bottom is above the plate top), and the
- * plate's rim glow and readout stay visible through the glass.
+ * A 12 cm static glass top over a pressure plate. Originally an engine workaround (the player used to
+ * stall on a plate's kinematic pad; fixed in the engine since — pads are fixed bodies at rest); kept
+ * because it reads fine. Props resting on the cover still count (the plate accepts a prop bottom up
+ * to 9 cm above its pad), and the plate's rim glow and readout stay visible through the glass.
  */
 function plateCover(x: number, z: number, sx: number, sz: number): SolidDef {
   return box([x, 0.06, z], [sx + 0.06, 0.12, sz + 0.06], 'glass');
@@ -292,7 +292,9 @@ export const level: LevelDef = {
   props: [kit, crate, mug],
   elements: [
     // ── Reception ──
-    plate('p1', 'signedIn', P1[0], P1[1], 1, { size: [1.6, 1.6] }),
+    // 0.5 kg, shown as "1 kg": the readout rounds to whole kg, so with a 1 kg threshold a kit shrunk to
+    // ×0.46–0.57 read "1 / 1 kg" and stayed red. Now the plate is green exactly when it reads ≥ 1.
+    plate('p1', 'signedIn', P1[0], P1[1], 0.5, { size: [1.6, 1.6] }),
     doorFor(B, B.doors![0], { id: 'd1', requires: ['signedIn'], latch: true }),
     { type: 'sign', pos: [6.98, 2.35, 3.3], rotY: -90, size: [3.0, 0.62], text: { en: '[teal]PARALLAX & PARTNERS', ko: '[teal]패럴랙스 앤 파트너스' }, style: 'neon' },
     wallSign(A, 'n', 3.9, 1.7, [1.3, 1.0], {

@@ -4,20 +4,26 @@
  * Idea: a ruler enlarged by looking across a chasm becomes a bridge — but only if it points the
  * right way. The held prop turns with you; the wheel / Q / F rotate it 15° per notch.
  *
- *   Workshop (spawn)   The only ruler lies on a workbench tucked between two cabinets, so you can only
- *                      pick it up broadside. Face the 5 m "descoped" floor and it's crosswise: rotate it
- *                      lengthwise (6 notches), look at the far landing and let go → bridge.
+ *   Workshop (spawn)   The ruler lies on a workbench tucked between two cabinets (a shelf above it), so
+ *                      you can only pick it up broadside. Face the 5 m "descoped" floor and it's
+ *                      crosswise: rotate it lengthwise (6 notches), look at the far landing, let go → bridge.
  *   Landing            Twist: the exit is through a side door, across a second, wider chasm running the
  *                      other way — and the budget is "one (1) ruler per contractor". Pick your bridge up
  *                      behind you, carry it through the doorway and bridge the cable trench eastward.
  *
  * Cheese closed: gaps are 5 m and 6 m (run-up jump + coyote time tops out well short, probed); both
- * pits span wall to wall, and their faces are lined with flat invisible colliders (see pitLiners —
- * without them you could wall-hug and re-jump across either gap); the trench is only reachable
+ * pits span wall to wall (wall-hug re-jumps fall: probed after the engine's grounded fix; the old
+ * pitLiners workaround is kept, harmless); the trench is only reachable
  * through a 1.8 m doorway in line with it, so a single giant ruler can't be laid diagonally from the
  * workshop to the far side (jambs block it); the bench niche prevents an end-on (pre-aligned)
- * pickup. Losing the ruler in a pit respawns it on the bench; falling in respawns you in the
- * workshop, so a lost ruler never strands you (signposted on the landing and in the trench).
+ * pickup, and the shelf over the bench stops you standing on it to pick it up end-on from above.
+ * (A pick-up from the niche's corner still leaves the ruler only ~30–45° off lengthwise, which can
+ * bridge without rotating — probed; accepted: it still has to point roughly the right way.)
+ * Softlocks: losing the ruler in a pit respawns it on the bench; falling in respawns you in the
+ * workshop (signposted on the landing and in the trench). A ruler let go crosswise at the near edge
+ * lands flat on the far floor, out of reach for good — so a spare waits in the LOST & FOUND cubby
+ * under the bench (same niche: broadside pick-up only). Strand ruler 1 on the landing: bridge with
+ * the spare. Strand it past the trench: jump in (back to the workshop), bridge with the spare, reuse it.
  */
 import type { LevelDef, MaterialName, SolidDef, SolveStep, Vec3 } from '../types';
 import { box, exitAt, pit, prop, room, wallSign, type RoomSpec } from './builders';
@@ -87,6 +93,8 @@ function pipe(a: number, b: number, fixed: number, y: number, alongX: boolean, d
  * crossed with no ruler). One flat box per face, standing 12 cm proud of the visible wall, hides
  * those edges. Side faces run up to the ceiling (no edge within reach); lip faces stop flush with the
  * floor top (the lip is the only edge left, as on any floor).
+ * Now redundant: pit() builds each face as one collider and the player is only grounded on
+ * walkable normals (wall-hug re-jump probed again: falls). Kept — it only narrows the gaps by 12 cm.
  */
 const LINER = 0.12; // > the controller's ground-prediction distance (offset + 0.05 m), or it still "sees" the edges
 const LINER_BOT = -9.5;
@@ -123,6 +131,19 @@ const BENCH_TOP = 0.95;
 const MAT_T = 0.008;
 const RULER_Y = BENCH_TOP + MAT_T;
 const ruler = prop('ruler', 'plank', -3.5, -4.0, { y: RULER_Y, rotY: 90 });
+/** Top of the bench's lower shelf (the LOST & FOUND cubby under the bench top) and of its front lip. */
+const CUBBY_FLOOR = 0.265;
+const CUBBY_LIP = 0.5;
+/**
+ * Spare ruler in the LOST & FOUND cubby, in the same niche (so it too can only be picked up broadside).
+ * It exists because a ruler can be stranded out of reach on the far side of a gap — let go of it
+ * crosswise at the near edge and it lands flat on the landing, 6 m away (probed: that's the most
+ * natural first mistake) — and props only come back by themselves when they fall into a pit.
+ */
+const spare = prop('spare', 'plank', -3.55, -4.0, { y: CUBBY_FLOOR, rotY: 90 });
+/** Shelf over the bench: too little headroom to stand on the bench (from up there the ruler could be
+ * picked up end-on, i.e. already pointing the right way, skipping the rotation lesson — probed). */
+const SHELF_Y = 1.96;
 
 // ───────────────────────────── level ─────────────────────────────
 
@@ -138,17 +159,27 @@ const solids: SolidDef[] = [
   // ── Workshop: workbench in a niche between two steel cabinets (pick-up is broadside only).
   deco([-3.55, 0.93, -4.0], [0.8, 0.04, 2.6], 'wood'),
   ...[-5.2, -2.8].flatMap((z) => [-3.85, -3.25].map((x) => deco([x, 0.455, z], [0.06, 0.91, 0.06], 'metal'))),
-  deco([-3.55, 0.25, -4.0], [0.7, 0.03, 2.4], 'wood'),
-  block(-4, -5.3, -3.15, -2.7, RULER_Y),
+  deco([-3.55, CUBBY_FLOOR - 0.015, -4.0], [0.7, 0.03, 2.4], 'wood'),
+  // Collision: lower shelf (cubby floor) and bench top; the cubby between them is open to the east only.
+  block(-4, -5.3, -3.15, -2.7, CUBBY_FLOOR),
+  block(-4, -5.3, -3.15, -2.7, RULER_Y - 0.91, 0.91),
+  // Cubby lip (carries the LOST & FOUND label): hides the spare from across the room (it reads as
+  // "one ruler" from spawn), but it is in plain view and in reach from in front of the bench.
+  box([-3.17, (CUBBY_FLOOR + CUBBY_LIP) / 2, -4.0], [0.03, CUBBY_LIP - CUBBY_FLOOR, 2.6], 'wood'),
   // Cutting mat under the ruler: a wooden ruler on a wooden bench was nearly invisible from spawn.
   box([-3.5, BENCH_TOP + MAT_T / 2, -4.0], [0.6, MAT_T, 1.7], 'blueprint', { collide: false, uvScale: 2.5 }),
-  deco([-3.98, 1.75, -4.0], [0.03, 1.2, 2.4], 'cork'),
+  // Shelf over the bench (colliding), overhanging the bench front so nobody can perch on its edge.
+  box([-3.5, SHELF_Y + 0.02, -4.0], [1.0, 0.04, 2.6], 'wood'),
+  ...[-5.15, -2.85].map((z) => deco([-3.9, SHELF_Y - 0.1, z], [0.18, 0.18, 0.03], 'metal')),
+  box([-3.7, SHELF_Y + 0.17, -4.75], [0.32, 0.26, 0.36], 'cardboard'),
+  box([-3.75, SHELF_Y + 0.13, -3.3], [0.2, 0.18, 0.2], 'wallAccent'),
+  deco([-3.98, 1.51, -4.0], [0.03, 0.78, 2.4], 'cork'),
   // Tool silhouettes on the pegboard.
-  deco([-3.96, 1.85, -4.7], [0.02, 0.6, 0.06], 'trim'),
-  deco([-3.96, 2.1, -4.7], [0.02, 0.1, 0.22], 'trim'),
-  deco([-3.96, 1.75, -4.2], [0.02, 0.5, 0.05], 'hazard'),
-  deco([-3.96, 1.8, -3.5], [0.02, 0.06, 0.5], 'metal'),
-  deco([-3.96, 1.7, -3.0], [0.02, 0.45, 0.12], 'wallAccent'),
+  deco([-3.96, 1.55, -4.7], [0.02, 0.6, 0.06], 'trim'),
+  deco([-3.96, 1.8, -4.7], [0.02, 0.1, 0.22], 'trim'),
+  deco([-3.96, 1.45, -4.2], [0.02, 0.5, 0.05], 'hazard'),
+  deco([-3.96, 1.5, -3.5], [0.02, 0.06, 0.5], 'metal'),
+  deco([-3.96, 1.4, -3.0], [0.02, 0.45, 0.12], 'wallAccent'),
   ...steelCabinet(-4, -6.1, -3.2, -5.3, 2.3, 1),
   ...steelCabinet(-4, -2.7, -3.2, -1.9, 2.3, 1),
   // Toolbox and a mop bucket by the east wall, shelving with spare parts.
@@ -212,11 +243,13 @@ export const level: LevelDef = {
   lighting: 'basement',
   parSeconds: 60,
   solids,
-  props: [ruler],
+  props: [ruler, spare],
   elements: [
     exitAt(16.6, -16, 'w'),
 
     // ── Workshop signage.
+    // On the lip of the cubby that holds the spare.
+    { type: 'sign', pos: [-3.14, (CUBBY_FLOOR + CUBBY_LIP) / 2, -4.0], rotY: 90, size: [1.0, 0.18], style: 'label', text: { en: 'LOST & FOUND', ko: '분실물 보관함' } },
     wallSign(H, 's', -1.6, 2.0, [1.6, 1.1], {
       en: 'FROM: Facilities\nPer Q3 cost-cutting, the floor\nhas been descoped.\nPlease bridge the gap\nbetween departments.',
       ko: '발신: 시설관리팀\n3분기 비용 절감에 따라\n바닥이 범위에서 제외되었습니다.\n부서 간 간극은\n각자 메워 주세요.',

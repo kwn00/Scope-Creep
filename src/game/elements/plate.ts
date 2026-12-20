@@ -15,7 +15,9 @@ import { Phase, type ElementCtx, type GameElement } from './types';
 const SLAB = 0.06;
 const SINK = 0.02;
 const RIM_H = SLAB - SINK - 0.012;
-const SENSOR_H = 1.2;
+// Tall column: stacks count however high they go (the stack rule below filters out anything that
+// isn't actually resting on the pad or on a counted prop, e.g. props on a shelf above the plate).
+const SENSOR_H = 40;
 /** Steps a new on/off state must persist before the plate switches (≈0.15 s). */
 const DEBOUNCE_STEPS = 9;
 /** A prop counts only while its vertical speed is below this (m/s), i.e. at rest. */
@@ -271,13 +273,20 @@ export class PlateElement implements GameElement {
 
   private drawReadout(force: boolean): void {
     const d = this.def;
-    const t = Math.round(this.total);
+    // Whole-kg display that never contradicts the plate's state: below the minimum round down, above
+    // the maximum round up, inside the window clamp to the displayed bounds (no red "400 / 400 kg").
+    const lo = Math.ceil(d.minMass - 1e-6);
+    const hi = d.maxMass !== undefined ? Math.floor(d.maxMass + 1e-6) : Infinity;
+    const raw = this.total;
+    const t = raw < d.minMass ? Math.min(Math.floor(raw), lo - 1 < 0 ? 0 : lo - 1)
+      : d.maxMass !== undefined && raw > d.maxMass ? Math.max(Math.ceil(raw), hi + 1)
+      : Math.min(Math.max(Math.round(raw), lo), hi);
     if (!force && t === this.shownTotal && this.active === this.shownActive) return;
     this.shownTotal = t;
     this.shownActive = this.active;
     const text = d.maxMass !== undefined
-      ? `${t} kg (${Math.round(d.minMass)}–${Math.round(d.maxMass)})`
-      : `${t} / ${Math.round(d.minMass)} kg`;
+      ? `${t} kg (${lo}–${hi})`
+      : `${t} / ${lo} kg`;
     const c = this.canvas.getContext('2d');
     if (!c) return;
     const w = this.canvas.width, h = this.canvas.height;

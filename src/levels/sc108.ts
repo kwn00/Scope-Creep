@@ -86,8 +86,12 @@ const B: RoomSpec = {
   ],
 };
 /**
- * The scope gap (pit across the whole room). 5.4 m: no jump crosses it — not even a running jump
- * off a 2.2 m stack of enlarged props (≈4.8 m incl. edge catches).
+ * The scope gap (pit across the whole room). 5.4 m: a running jump from the floor lands ≈1 m short.
+ * Measured (regression probe): a running jump off a ≈1.2 m box cantilevered out over the edge, or off
+ * a die + box stack at the edge, DOES make it (the far slot's lowered corner catches the player).
+ * Hence the near glass line below (to the ceiling, one 2.6 m-high doorway with a scope barrier): no
+ * prop can stand or overhang at the edge, and a launch from a stack behind the glass is capped by the
+ * doorway's head.
  */
 const GAP = { x0: -8, z0: -25.0, x1: 8, z1: -19.6 };
 /**
@@ -101,6 +105,13 @@ const LOUNGE_Z = -26.1;
 const VEST_HW = 1.1;
 const VEST_H = 2.6;
 const VEST_FIELD_Y0 = 0.02;
+/**
+ * Near glass line (boardroom side of the gap), mirroring the far one: floor to ceiling, with one
+ * doorway where the bridge lands; the doorway carries a scope barrier from just above the bridge's
+ * top, so props can't be stacked in it or cantilevered out over the edge, nor carried across.
+ */
+const NEAR_Z = GAP.z1 + 0.1;
+const NEAR_HW = 0.8;
 /** Brand photographer's platform (SE corner): 1.8 m — too high to jump, fine from a ~1 m box. */
 const PLAT = { x0: 6.6, z0: -16.0, x1: 8.0, z1: -14.2, top: 1.8 };
 
@@ -153,10 +164,13 @@ function gapFloor(): SolidDef[] {
 const assets = prop('assets', 'crate', 2.4, -16.6, { rotY: -10, label: { en: 'BRAND ASSETS', ko: '브랜드 자산' } });
 const die = prop('die', 'die', -1.2, -15.4, { rotY: 20 });
 
-// glass balustrade on the near edge of the gap (opening where the bridge lands)
-const balustrade = (x0: number, x1: number): SolidDef[] => [
-  boxFromTo([x0, 0, GAP.z1 + 0.08], [x1, 1.0, GAP.z1 + 0.12], 'glass'),
-  boxFromTo([x0, 1.0, GAP.z1 + 0.05], [x1, 1.06, GAP.z1 + 0.15], 'wood'),
+// near glass line (see NEAR_Z): full-height glass, one doorway, mullions, a handrail (decor)
+const nearGlass = (): SolidDef[] => [
+  ...wall([-8, NEAR_Z], [8, NEAR_Z], { height: HB, material: 'glass', thickness: 0.04, openings: [{ at: 0, width: 2 * NEAR_HW, height: VEST_H }] }),
+  ...[-6.5, -4.5, -2.5, -NEAR_HW, NEAR_HW, 2.5, 4.5, 6.5].map((x) => box([x, HB / 2, NEAR_Z], [0.06, HB, 0.07], 'metal', NC)),
+  box([0, VEST_H + 0.03, NEAR_Z], [2 * NEAR_HW, 0.06, 0.07], 'metal', NC),
+  boxFromTo([-8, 1.0, NEAR_Z + 0.02], [-NEAR_HW - 0.03, 1.06, NEAR_Z + 0.1], 'wood', NC),
+  boxFromTo([NEAR_HW + 0.03, 1.0, NEAR_Z + 0.02], [8, 1.06, NEAR_Z + 0.1], 'wood', NC),
 ];
 
 const solids: SolidDef[] = [
@@ -191,7 +205,7 @@ const solids: SolidDef[] = [
   ...gapFloor(),
   skyZ(-8.5, -17.0, 4.2, 2.6, 4.2), skyZ(-8.5, -28.6, 3.6, 2.6, 4.2),
   skyX(-4.6, -31.5, 3.8, 2.5, 4.0), skyX(4.6, -31.5, 3.8, 2.5, 4.0),
-  ...balustrade(-8, -0.8), ...balustrade(0.8, 8),
+  ...nearGlass(),
   // lounge glass line + vestibule (front opening 2.6 m tall, glass transom above), mullions
   ...wall([-8, GLASS_Z], [8, GLASS_Z], { height: HB, material: 'glass', thickness: 0.04, openings: [{ at: 0, width: 2 * VEST_HW, height: 2.6 }] }),
   ...wall([-VEST_HW, GLASS_Z], [-VEST_HW, LOUNGE_Z], { height: HB, material: 'glass', thickness: 0.04 }),
@@ -263,6 +277,10 @@ export const level: LevelDef = {
     {
       type: 'field', id: 'vestibule',
       pos: [0, (VEST_FIELD_Y0 + VEST_H) / 2, GLASS_Z], size: [2 * VEST_HW, VEST_H - VEST_FIELD_Y0, 0.1],
+    },
+    {
+      type: 'field', id: 'gapgate',
+      pos: [0, (VEST_FIELD_Y0 + VEST_H) / 2, NEAR_Z], size: [2 * NEAR_HW, VEST_H - VEST_FIELD_Y0, 0.1],
     },
     { type: 'sign', pos: [7.98 - 0.02, 3.95, -15.1], rotY: -90, size: [1.7, 0.85], text: { en: '↓ BEST ANGLE IN THE BUILDING', ko: '↓ 이 건물 최고의 각도' }, style: 'arrow' },
     { type: 'sign', pos: [6.58, 1.1, -15.1], rotY: -90, size: [1.1, 0.5], text: { en: 'PHOTOGRAPHY ONLY\nNo climbing (unless\nyou bring a box)', ko: '촬영 전용\n올라가지 마세요\n(상자가 있으면 예외)' }, style: 'memo' },

@@ -23,8 +23,9 @@
  * bigger in there); nothing can get above the glass ceiling (sealed); the table and the counter are
  * solid blocks (nothing gets lost underneath); plates are far apart, so one prop never counts twice;
  * the player never counts on a plate. The room is closed, so no prop can be lost. The Sales plate
- * sits on a 0.35 m stage so nobody strolls across it (engine quirk: walking onto a plate's pad can
- * pin the player until they jump).
+ * sits on a 0.35 m stage (it used to keep players off the pad while pads could pin them — fixed in
+ * the engine; walking on it is fine now). Plates count only props at rest with their centre over the
+ * pad: a deliverable sitting half in the safe mouth / on the counter's rim reads 0 kg on the readout.
  */
 import type { LevelDef, SolidDef, SolveStep, Vec3 } from '../types';
 import { box, boxFromTo, doorFor, exitAt, plate, prop, room, wallSign, type RoomSpec } from './builders';
@@ -57,7 +58,7 @@ const BAY: RoomSpec = {
   wallBySide: { n: 'wallAccent' },
   windows: [{ side: 'n', at: 0, width: 4.0, height: 2.3, sill: 0.4 }],
 };
-/** The bay floor is a 0.35 m stage (above step height: nobody strolls onto the plate by accident). */
+/** The bay floor is a 0.35 m stage (above step height; the glass ceiling is measured from it). */
 const STAGE = 0.35;
 /** 3.0 m of clearance above the stage. */
 const GLASS_CEIL = STAGE + 3.0;

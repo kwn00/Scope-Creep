@@ -9,6 +9,9 @@
  *                climb (≈1.25 m), so "stand on the cabinet and hop" doesn't cut it. Enlarge the filing
  *                cabinet until it stands taller than the beam (≈4.6×) and drop it under the line —
  *                or just hold it up there: a carried prop blocks the beam too, and the door latches.
+ *                The rack rows run under the beam, so cable trays above them (TRAY_Y) leave no
+ *                headroom to stand on a rack, and the cooling units are low: otherwise a scale-1
+ *                cabinet was a step stool onto the racks and one hop up there blocked the beam.
  *   Height check The exit wants the TOP laser blocked AND the BOTTOM laser clear. The obvious move
  *                from the server hall (a giant cabinet in the beams) blocks both. You need something
  *                high that doesn't touch the floor: put a box on top of the mainframe (the bottom
@@ -72,7 +75,17 @@ function plant(x: number, z: number, h = 1.3): SolidDef[] {
   return [box([x, 0.25, z], [0.5, 0.5, 0.5], 'trim'), box([x, 0.5 + (h - 0.5) / 2, z], [0.62, h - 0.5, 0.62], 'grass')];
 }
 
-/** Server rack row (long axis z) with glowing status strips on both long faces. */
+/**
+ * Overhead cable tray (colliding) above every rack row. Its underside leaves 1.3 m of headroom over
+ * the 2.2 m rack tops, so nobody can stand on a rack: without it, a scale-1 cabinet parked by the
+ * cooling units was a step stool (cabinet → cooling unit → rack top), and a hop on a rack under the
+ * firewall line blocked the 4.5 m beam with no enlarging at all (probed). As wide as the rack, so you
+ * can't perch on a rack's edge beside it either; its own top (3.56 m) is out of reach of any
+ * scale-1 stack in this room.
+ */
+const TRAY_Y = 3.5;
+
+/** Server rack row (long axis z) with glowing status strips on both long faces, cable tray above. */
 function rackRow(x: number, z0: number, z1: number, h = 2.2): SolidDef[] {
   const len = z1 - z0, cz = (z0 + z1) / 2;
   const out: SolidDef[] = [box([x, h / 2, cz], [0.9, h, len], 'metal')];
@@ -81,7 +94,14 @@ function rackRow(x: number, z0: number, z1: number, h = 2.2): SolidDef[] {
       out.push(box([x + side * 0.455, y, cz], [0.012, 0.05, len - 0.4], 'blueprint', { collide: false }));
     }
   }
-  out.push(box([x, h + 0.02, cz], [0.5, 0.04, len], 'trim', { collide: false })); // cable tray lid
+  out.push(box([x, h + 0.02, cz], [0.5, 0.04, len], 'trim', { collide: false })); // rack lid
+  out.push(box([x, TRAY_Y + 0.03, cz], [0.9, 0.06, len + 0.2], 'metal'));      // cable tray
+  out.push(box([x, TRAY_Y + 0.08, cz], [0.6, 0.04, len], 'trim', { collide: false })); // cables
+  for (const zz of [z0 + 0.6, cz, z1 - 0.6]) {
+    for (const side of [-1, 1]) {
+      out.push(box([x + side * 0.42, (TRAY_Y + 0.06 + HS) / 2, zz], [0.03, HS - TRAY_Y - 0.06, 0.03], 'metal', { collide: false }));
+    }
+  }
   return out;
 }
 
@@ -172,8 +192,9 @@ export const level: LevelDef = {
     ...rackRow(-4.4, -22.0, -12.6),
     ...rackRow(-1.8, -22.0, -12.6),
     ...rackRow(0.8, -22.0, -12.6),
-    boxFromTo([-5.9, 0, -23.9], [-2.6, 2.0, -23.0], 'metal'),        // cooling units
-    boxFromTo([-5.9, 2.0, -23.9], [-2.6, 2.06, -23.0], 'trim', { collide: false }),
+    // cooling units: 1.1 m (at 2.0 m a scale-1 cabinet parked on one was a step up onto the cable trays)
+    boxFromTo([-5.9, 0, -23.9], [-2.6, 1.1, -23.0], 'metal'),
+    boxFromTo([-5.9, 1.1, -23.9], [-2.6, 1.16, -23.0], 'trim', { collide: false }),
     boxFromTo([6.2, 0, -23.9], [9.9, 0.9, -23.2], 'metal'),          // UPS cabinets
     ...mount(-6.0, FW_Y, ZF, 1), ...mount(10.0, FW_Y, ZF, -1),
     // ── Height check (vestibule)
