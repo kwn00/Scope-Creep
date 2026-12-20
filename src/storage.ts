@@ -50,7 +50,7 @@ export function sanitizeSettings(raw: unknown): Settings {
     sensitivity: num(r.sensitivity, 0.2, 3, d.sensitivity),
     invertY: bool(r.invertY, d.invertY),
     fov: num(r.fov, 60, 100, d.fov),
-    quality: r.quality === 'low' || r.quality === 'high' ? r.quality : d.quality,
+    quality: r.quality === 'low' || r.quality === 'medium' || r.quality === 'high' || r.quality === 'ultra' ? r.quality : d.quality,
     masterVolume: num(r.masterVolume, 0, 1, d.masterVolume),
     music: bool(r.music, d.music),
     showTimer: bool(r.showTimer, d.showTimer),

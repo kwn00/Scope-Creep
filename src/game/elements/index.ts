@@ -6,6 +6,7 @@ import { ExitElement } from './exit';
 import { FieldElement } from './field';
 import { IllusionElement } from './illusion';
 import { HintElement, LightElement, SignElement } from './misc';
+import { DecorElement } from './decor';
 import type { ElementCtx, GameElement } from './types';
 
 export { SignalBus, Phase } from './types';
@@ -23,5 +24,6 @@ export function createElement(ctx: ElementCtx, def: ElementDef, level: LevelDef)
     case 'hint': return new HintElement(ctx, def);
     case 'light': return new LightElement(ctx, def);
     case 'illusion': return new IllusionElement(ctx, def);
+    case 'decor': return new DecorElement(ctx, def);
   }
 }

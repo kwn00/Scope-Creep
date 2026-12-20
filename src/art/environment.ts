@@ -5,8 +5,8 @@
  */
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import type { LightingPreset } from '../types';
-import { setSkyMode } from './materials';
+import type { LightingPreset, Quality } from '../types';
+import { setSkyMode } from './exterior';
 
 export interface EnvironmentHandle {
   sun: THREE.DirectionalLight;
@@ -114,10 +114,10 @@ export function setupEnvironment(
   scene: THREE.Scene,
   renderer: THREE.WebGLRenderer,
   preset: LightingPreset,
-  quality: 'low' | 'high',
+  quality: Quality,
 ): EnvironmentHandle {
   const P = PRESETS[preset] ?? PRESETS.office;
-  const high = quality === 'high';
+  const high = quality !== 'low';
 
   // renderer
   renderer.toneMapping = THREE.ACESFilmicToneMapping;

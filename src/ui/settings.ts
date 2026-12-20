@@ -2,7 +2,7 @@
  * Settings modal (usable from title, level select and pause). Every change is applied immediately
  * through `onChange(next)`; there is no "apply" step. Escape / backdrop / Done close it.
  */
-import type { Lang, Settings } from '../types';
+import type { Lang, Quality, Settings } from '../types';
 import { h, isolateKeys, svg } from './dom';
 import { ICON } from './icons';
 import { t, type StringKey } from './strings';
@@ -117,9 +117,11 @@ export class SettingsModal {
           this.row(t('fov'), this.slider('fov', s.fov, 60, 100, 1, (v) => `${Math.round(v)}°`, (v) => this.set('fov', v))),
           this.row(
             t('quality'),
-            this.segmented<'low' | 'high'>('quality', s.quality, [
+            this.segmented<Quality>('quality', s.quality, [
               ['low', t('qualityLow')],
+              ['medium', t('qualityMedium')],
               ['high', t('qualityHigh')],
+              ['ultra', t('qualityUltra')],
             ], (v) => this.set('quality', v)),
             t('qualityHint'),
           ),

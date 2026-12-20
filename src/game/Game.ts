@@ -9,7 +9,7 @@
 import * as THREE from 'three';
 import { CONFIG } from '../config';
 import { setupEnvironment, type EnvironmentHandle } from '../art';
-import type { AudioEngine, CrosshairState, LevelDef, Settings, Txt, UIController, Vec3 } from '../types';
+import type { AudioEngine, CrosshairState, LevelDef, Quality, Settings, Txt, UIController, Vec3 } from '../types';
 import { RAPIER } from './physics';
 import { Input, type Actions, type MoveInput } from './input';
 import { Player } from './player';
@@ -18,6 +18,8 @@ import { GrabSystem, type GrabResult } from './grab';
 import { buildStaticWorld, type StaticWorld } from './staticWorld';
 import { createElement, DoorElement, Phase, SignalBus, type ElementCtx, type GameElement } from './elements';
 import { DEG, DisposeBin, clamp, forwardFromYawPitch } from './util';
+import { buildExterior, type ExteriorHandle } from '../art/exterior';
+import { buildDetail, type DetailHandle } from './detail';
 
 export type GameMode = 'idle' | 'attract' | 'playing' | 'paused' | 'complete';
 
@@ -54,6 +56,8 @@ interface LevelRuntime {
   elements: GameElement[];
   doors: DoorElement[];
   env: EnvironmentHandle;
+  exterior: ExteriorHandle;
+  detail: DetailHandle;
   killY: number;
 }
 
@@ -137,9 +141,9 @@ export class Game {
     }
   }
 
-  private createRenderer(quality: 'low' | 'high'): THREE.WebGLRenderer {
+  private createRenderer(quality: Quality): THREE.WebGLRenderer {
     const r = new THREE.WebGLRenderer({
-      antialias: quality === 'high',
+      antialias: quality !== 'low',
       powerPreference: 'high-performance',
       stencil: false,
       preserveDrawingBuffer: this.testMode,
@@ -149,7 +153,7 @@ export class Game {
     r.shadowMap.enabled = true;
     r.shadowMap.type = THREE.PCFShadowMap; // PCFSoftShadowMap was folded into PCF in r18x
     r.localClippingEnabled = true;
-    r.setPixelRatio(Math.min(window.devicePixelRatio || 1, quality === 'high' ? 2 : 1));
+    r.setPixelRatio(Math.min(window.devicePixelRatio || 1, quality === 'low' ? 1 : 2));
     const c = r.domElement;
     c.style.display = 'block';
     c.style.width = '100%';
@@ -226,11 +230,17 @@ export class Game {
     // Stable sort by phase: producers → consumers → triggers → static.
     const ordered = elements.map((e, i) => ({ e, i })).sort((a, b) => a.e.phase - b.e.phase || a.i - b.i).map((x) => x.e);
     const env = setupEnvironment(this.scene, this.renderer, def.lighting ?? 'office', this.settings.quality);
+    // Visual-only layers: automatic architectural detail and the world outside the windows.
+    const detail = buildDetail(def, this.settings.quality);
+    root.add(detail.group);
+    const exterior = buildExterior(this.scene, this.renderer, def.lighting ?? 'office', stat.bounds, this.settings.quality);
 
     this.rt = Object.assign(rtPartial, {
       elements: ordered,
       doors: ordered.filter((e): e is DoorElement => e instanceof DoorElement),
       env,
+      exterior,
+      detail,
       killY: def.killY ?? -20,
     });
 
@@ -271,6 +281,8 @@ export class Game {
     rt.props.dispose();
     rt.player.dispose();
     rt.stat.dispose();
+    rt.detail.dispose();
+    rt.exterior.dispose();
     rt.env.dispose();
     rt.bin.dispose();
     this.scene.remove(rt.root);
@@ -464,6 +476,7 @@ export class Game {
     rt.grab.render(eye, dir, yaw, alpha);
     for (const el of rt.elements) el.render?.(frameDt, this.renderClock);
     rt.env.update(rt.player.feet);
+    rt.exterior.update(this.camera, frameDt);
     if (this.mode === 'playing') {
       this.updateCrosshair(eye, dir);
       this.ui.setTimer(this.time);

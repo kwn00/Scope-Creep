@@ -98,7 +98,7 @@ export interface PropDef {
 
 export type ElementDef =
   | PlateDef | DoorDef | BeamDef | ExitDef | FieldDef
-  | SignDef | HintDef | LightDef | IllusionDef;
+  | SignDef | HintDef | LightDef | IllusionDef | DecorDef;
 
 /** Pressure plate. Active while total mass resting on it is within [minMass, maxMass]. */
 export interface PlateDef {
@@ -194,6 +194,39 @@ export interface IllusionDef {
   signal?: string;
 }
 
+/**
+ * Visual-only furniture / set dressing (detailed procedural models from src/art/decor).
+ * The model is FITTED into the box `size` centred at `pos` (rotated by rotY), so a decor element can
+ * replace the look of a SolidDef box 1:1: keep the box for collisions (set it `visible: false`) and add
+ * a decor with the same pos/size. Decor never affects gameplay unless `collide` is true.
+ */
+export type DecorKind =
+  // workspace
+  | 'desk' | 'officeChair' | 'monitor' | 'laptop' | 'deskLamp' | 'paperStack' | 'deskClutter'
+  | 'cubicleWall' | 'filingCabinet' | 'bookshelf' | 'shelfUnit' | 'locker' | 'printer'
+  // lounge / kitchen / meeting
+  | 'sofa' | 'armchair' | 'coffeeTable' | 'meetingTable' | 'counter' | 'barStool' | 'waterCooler'
+  | 'coffeeMachine' | 'vendingMachine' | 'fridge' | 'tvScreen' | 'whiteboardStand' | 'rug'
+  // plants
+  | 'plant' | 'tallPlant' | 'planter' | 'hangingPlant'
+  // utility / industrial
+  | 'serverRack' | 'workbench' | 'toolPegboard' | 'pallet' | 'boxStack' | 'trolley' | 'trashBin'
+  | 'fireExtinguisher' | 'ductPipe' | 'column' | 'railing' | 'bench' | 'reception'
+  // wall / ceiling dressing
+  | 'wallClock' | 'pictureFrame' | 'pendantLamp' | 'floorLamp' | 'exitSign' | 'ventGrille' | 'blinds';
+
+export interface DecorDef {
+  type: 'decor';
+  kind: DecorKind;
+  pos: Vec3;               // centre of the fitted bounding box
+  size: Vec3;              // full extents x, y, z of the bounding box (before rotY)
+  rotY?: number;           // degrees; 0 => the model's front faces +Z
+  variant?: number;        // 0,1,2… picks a colour/shape variant (deterministic)
+  color?: string;          // optional accent colour (upholstery, cabinet paint…)
+  label?: Txt;             // optional text (screens, picture captions, exit signs)
+  collide?: boolean;       // default false: add a fixed cuboid collider of `size` (rarely needed)
+}
+
 // ───────────────────────────── solutions (automated playtests) ─────────────────────────────
 /**
  * Scripted solution executed by scripts/e2e.mjs through window.__scope. Solutions must be
@@ -251,12 +284,15 @@ export interface ScopeDebugAPI {
 }
 
 // ───────────────────────────── persistence ─────────────────────────────
+/** Graphics tier. low: no post FX, 1× pixels · medium: SSAO-lite + bloom · high: full post FX · ultra: + extra resolution/effects. */
+export type Quality = 'low' | 'medium' | 'high' | 'ultra';
+
 export interface Settings {
   lang: Lang;
   sensitivity: number;    // 0.2 … 3, default 1
   invertY: boolean;
   fov: number;            // 60 … 100, default 75
-  quality: 'low' | 'high';
+  quality: Quality;
   masterVolume: number;   // 0 … 1
   music: boolean;
   showTimer: boolean;

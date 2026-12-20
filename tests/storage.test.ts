@@ -3,7 +3,7 @@ import { recordCompletion, sanitizeName, sanitizeProgress, sanitizeSettings, def
 
 describe('storage', () => {
   it('sanitises settings', () => {
-    const s = sanitizeSettings({ lang: 'ko', sensitivity: 99, fov: 10, quality: 'ultra', masterVolume: -1, invertY: 'yes' });
+    const s = sanitizeSettings({ lang: 'ko', sensitivity: 99, fov: 10, quality: 'potato', masterVolume: -1, invertY: 'yes' });
     expect(s.lang).toBe('ko');
     expect(s.sensitivity).toBe(3);
     expect(s.fov).toBe(60);
