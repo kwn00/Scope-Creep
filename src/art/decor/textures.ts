@@ -313,6 +313,38 @@ export function blobTex(): TexSet {
   });
 }
 
+// ───────────────────────────── louvers ─────────────────────────────
+/**
+ * One venetian-blind slat per tile (v), constant along u: a softly convex slat with a top highlight
+ * and a thin shadowed gap. Drawn as ONE textured band instead of dozens of 2 mm slats, so mipmapping
+ * averages the stripes a few metres away instead of the geometry aliasing into moiré.
+ */
+export function louverTex(): TexSet {
+  return cached('louver', () => {
+    const W = 8, H = 64;
+    const col = newPx(W, H);
+    const hgt = new Float32Array(W * H);
+    for (let y = 0; y < H; y++) {
+      // canvas row 0 = top of the tile = top of the slat (CanvasTexture flips Y: v 1 at the top)
+      const t = (y + 0.5) / H;
+      const gap = t > 0.9;
+      const s = gap ? 0 : t / 0.9;                      // 0 top edge … 1 bottom edge of the slat face
+      const shade = gap ? 0.34 : 0.8 + 0.2 * Math.cos((s - 0.22) * Math.PI * 0.9) - (s > 0.86 ? (s - 0.86) * 1.6 : 0);
+      const hv = gap ? 0 : Math.sin(Math.PI * Math.min(1, s * 1.05));
+      for (let x = 0; x < W; x++) {
+        const i = y * W + x;
+        const v = Math.max(0, Math.min(255, shade * 255));
+        col.data[i * 4] = v;
+        col.data[i * 4 + 1] = v;
+        col.data[i * 4 + 2] = v;
+        col.data[i * 4 + 3] = 255;
+        hgt[i] = hv;
+      }
+    }
+    return { map: tex(col, true, null), normalMap: tex(normalPx(hgt, W, H, 2.2), false, null) };
+  });
+}
+
 // ───────────────────────────── rugs ─────────────────────────────
 /**
  * Four rug designs in a 2×2 atlas (512 px each): modern blocks, kilim diamonds, bordered plain,
@@ -341,8 +373,15 @@ export function rugTex(): TexSet {
         const P = pal[d];
         const b = Math.min(u, 1 - u, v, 1 - v);
         const fib = fibT[(y % T) * T + (x % T)];
-        const blot = blotT[((y >> 3) % T) * T + ((x >> 3) % T)];
+        // bilinear (not nearest) lookup of the coarse field: nearest gave 8 px stair-steps
+        const bx = x / 8, by = y / 8;
+        const bx0 = Math.floor(bx), by0 = Math.floor(by);
+        const tx = bx - bx0, ty = by - by0;
+        const r0 = (by0 % T) * T, r1 = ((by0 + 1) % T) * T, c0 = bx0 % T, c1 = (bx0 + 1) % T;
+        const blot = (blotT[r0 + c0] * (1 - tx) + blotT[r0 + c1] * tx) * (1 - ty) + (blotT[r1 + c0] * (1 - tx) + blotT[r1 + c1] * tx) * ty;
         let k = 0;
+        /** Soft tone-on-tone blend towards palette entry 4 (design 2's heathered field), 0‥1. */
+        let heather = 0;
         if (d === 0) {
           if (b < 0.035) k = 3;
           else if (b < 0.05) k = 0;
@@ -370,7 +409,12 @@ export function rugTex(): TexSet {
           else if (b < 0.045) k = 2;
           else if (b < 0.075) k = 0;
           else if (b < 0.083) k = 3;
-          else k = blot > 0.56 ? 4 : 0;
+          else if (b > 0.1 && b < 0.106) k = 4;
+          else {
+            // heathered field: a soft low-frequency tonal drift, never a hard-edged stain
+            const t = Math.min(1, Math.max(0, (blot - 0.38) / 0.3));
+            heather = t * t * (3 - 2 * t) * 0.45;
+          }
         } else {
           if (b < 0.03) k = 1;
           else {
@@ -385,9 +429,10 @@ export function rugTex(): TexSet {
         const i = y * S + x;
         const f = 0.9 + fib * 0.12 + (blot - 0.5) * 0.06;
         const c = P[k];
-        col.data[i * 4] = c[0] * f;
-        col.data[i * 4 + 1] = c[1] * f;
-        col.data[i * 4 + 2] = c[2] * f;
+        const c4 = P[4];
+        col.data[i * 4] = (c[0] + (c4[0] - c[0]) * heather) * f;
+        col.data[i * 4 + 1] = (c[1] + (c4[1] - c[1]) * heather) * f;
+        col.data[i * 4 + 2] = (c[2] + (c4[2] - c[2]) * heather) * f;
         col.data[i * 4 + 3] = 255;
         h[i] = fib * 0.8 + (k === 0 ? 0.1 : 0.2);
       }

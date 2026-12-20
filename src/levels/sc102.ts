@@ -20,9 +20,20 @@
  * than ~0.5 m (knee-high bar, pot-only plants). A taller ledge there is a free first step (or a
  * "save point" to re-grab and re-place the one box from): with the old 1.05 m bar counter, ONE box
  * enlarged to ×4.7 and turned 45° next to it was within a running jump of the balcony.
+ *
+ * Set dressing: the furniture boxes keep colliding exactly as before but are hidden (`hide`), and a
+ * detailed decor model fitted to their bounds draws them (`fit`). All other decor is visual-only and
+ * follows the rules above in spirit: nothing that LOOKS like a step stands near either ledge face
+ * (only flat rugs and wall-mounted pieces there), the mezzanine floor only gets low pieces (a rug,
+ * knee-high stools for the knee-high bar, a waste bin in the far corner), the staircase zone in front
+ * of the balcony stays bare, and no decor looks like a grabbable prop (no cardboard boxes, no filing
+ * cabinets — the closet's cabinet is the real one).
  */
-import type { LevelDef, SolidDef, SolveStep, Vec3 } from '../types';
-import { box, boxFromTo, doorInWall, exitAt, plate, platform, prop, room, wall, wallSign, type Opening, type RoomSpec } from './builders';
+import type { DecorDef, DecorKind, LevelDef, SolidDef, SolveStep, Vec3 } from '../types';
+import {
+  box, boxFromTo, decor, doorInWall, exitAt, onFloor, plate, platform, prop, room, wall, wallDecor, wallSign,
+  type DecorOpts, type Opening, type RoomSpec,
+} from './builders';
 
 // ───────────────────────────── layout ─────────────────────────────
 
@@ -56,6 +67,41 @@ const BADGE: [number, number] = [-6.6, -8.25];
 // ───────────────────────────── set dressing helpers ─────────────────────────────
 
 const NC = { collide: false } as const;
+
+/** Hide boxes: they keep colliding exactly as before (gameplay unchanged); a decor model draws them. */
+const hide = (boxes: SolidDef[]): SolidDef[] => boxes.map((s) => ({ ...s, visible: false }));
+
+/** World AABB of boxes (Y rotation aware). */
+function bounds(boxes: SolidDef[]): { min: Vec3; max: Vec3 } {
+  const min: Vec3 = [Infinity, Infinity, Infinity];
+  const max: Vec3 = [-Infinity, -Infinity, -Infinity];
+  for (const s of boxes) {
+    const a = ((s.rot?.[1] ?? 0) * Math.PI) / 180;
+    const c = Math.abs(Math.cos(a)), n = Math.abs(Math.sin(a));
+    const h: Vec3 = [(s.size[0] * c + s.size[2] * n) / 2, s.size[1] / 2, (s.size[0] * n + s.size[2] * c) / 2];
+    for (let i = 0; i < 3; i++) {
+      min[i] = Math.min(min[i], s.pos[i] - h[i]);
+      max[i] = Math.max(max[i], s.pos[i] + h[i]);
+    }
+  }
+  return { min, max };
+}
+
+/**
+ * A decor model fitted to the bounds of a cluster of boxes (standing on its floor). `rotY` turns the
+ * model (0 = front +Z); a quarter turn swaps the x/z extents (DecorDef.size is measured before rotY).
+ */
+function fit(boxes: SolidDef[], kind: DecorKind, opts: Omit<DecorOpts, 'size' | 'onFloor' | 'collide'> = {}): DecorDef {
+  const { min, max } = bounds(boxes);
+  let sx = max[0] - min[0], sz = max[2] - min[2];
+  if (Math.abs(Math.round((opts.rotY ?? 0) / 90)) % 2 === 1) [sx, sz] = [sz, sx];
+  return decor(kind, [(min[0] + max[0]) / 2, min[1], (min[2] + max[2]) / 2], { ...opts, size: [sx, max[1] - min[1], sz], onFloor: true });
+}
+
+/** sofa(): a sofa model facing away from its back. */
+function sofaLook(x: number, z: number, w: number, back: 'n' | 's', variant: number): DecorDef {
+  return fit(sofa(x, z, w, back), 'sofa', { rotY: back === 'n' ? 0 : 180, variant });
+}
 
 /** Potted plant. `solidFoliage: false` ⇒ only the pot collides (the tiered foliage is a ladder). */
 function plant(x: number, z: number, s = 1, y = 0, solidFoliage = true): SolidDef[] {
@@ -111,6 +157,115 @@ const cabinet = prop('cabinet', 'cabinet', -10.75, -9.35, { y: MEZ_F, rotY: 90 }
 const boxA = prop('boxA', 'crate', -9.3, -9.5, { y: MEZ_F, rotY: -10, label: { en: 'DELIVERABLES', ko: '산출물' } });
 const die = prop('die', 'die', -10.7, -7.3, { y: MEZ_F, rotY: 25 });
 
+// ───────────────────────────── furniture boxes (colliders; drawn by decor) ─────────────────────────────
+
+const TABLE_W = box([-3.6, 0.19, 3.65], [1.4, 0.38, 0.9], 'wood');
+const TABLE_E = box([4.0, 0.19, 3.8], [1.2, 0.38, 0.8], 'wood');
+/** Trophy shelf between the east windows (the trophies themselves were two small boxes on top). */
+const TROPHY_SHELF: SolidDef[] = [
+  box([7.75, 0.95, 0], [0.5, 1.9, 1.6], 'wood'),
+  box([7.7, 2.05, -0.4], [0.16, 0.3, 0.16], 'metal', NC),
+  box([7.7, 2.0, 0.35], [0.14, 0.2, 0.14], 'hazard', NC),
+];
+const COOLER: SolidDef[] = [
+  box([-7.75, 0.5, -1.6], [0.36, 1.0, 0.36], 'metal'),
+  box([-7.75, 1.22, -1.6], [0.28, 0.44, 0.28], 'glass', NC),
+];
+/** THE BAR: knee-high on purpose (see the header). */
+const BAR: SolidDef[] = [
+  box([4.6, MEZ_F + BAR_H / 2 - 0.025, -5.75], [3.6, BAR_H - 0.05, 0.6], 'wallAccent'),
+  box([4.6, MEZ_F + BAR_H - 0.025, -5.75], [3.76, 0.05, 0.74], 'wood'),
+];
+/** Closet wall shelving up to the ceiling (no top surface a prop could get stranded on). */
+const SHELVING: SolidDef[] = [
+  box([-11.25, MEZ_F + 1.4, -8.25], [0.3, 2.8, 3.2], 'wood'),
+  box([-11.1, MEZ_F + 1.95, -8.25], [0.06, 0.04, 3.0], 'metal', NC),
+  box([-11.1, MEZ_F + 1.05, -8.25], [0.06, 0.04, 3.0], 'metal', NC),
+];
+/** A rug decal box hidden in favour of a woven rug model. */
+const hiddenDecal = (pos: Vec3, size: Vec3, material: 'wallAccent' | 'carpetDark'): SolidDef => box(pos, size, material, { collide: false, visible: false });
+
+// ───────────────────────────── decor ─────────────────────────────
+
+/** Ground floor: two lounges by the entrance, framed art, a clock over the doors. No decor near the mezzanine face. */
+const GROUND_DECOR: DecorDef[] = [
+  sofaLook(-3.6, 2.4, 2.4, 'n', 0),
+  sofaLook(-3.6, 4.9, 2.4, 's', 0),
+  fit([TABLE_W], 'coffeeTable', { variant: 0 }),
+  decor('rug', [-3.6, 0, 3.65], { size: [3.6, 0.008, 3.6], variant: 0 }),
+  onFloor('floorLamp', -5.2, 3.65, 0, { variant: 1 }),
+  decor('pendantLamp', [-3.6, 6.75, 3.65], { size: [0.7, 5.3, 0.7], variant: 2 }),
+  sofaLook(4.0, 2.6, 2.0, 'n', 1),
+  sofaLook(4.0, 5.0, 2.0, 's', 1),
+  fit([TABLE_E], 'coffeeTable', { variant: 1 }),
+  decor('rug', [4.0, 0, 3.8], { size: [3.2, 0.008, 3.4], variant: 3 }),
+  onFloor('floorLamp', 5.45, 3.8, 0, { variant: 0 }),
+  decor('pendantLamp', [4.0, 6.75, 3.8], { size: [0.6, 5.3, 0.6], variant: 1 }),
+  // Entrance mat in front of the mezzanine (flat: 6 mm; a calm one, the box is the star here).
+  decor('rug', [0, 0, 0.4], { size: [4.4, 0.006, 3.0], variant: 2 }),
+  fit(TROPHY_SHELF.slice(0, 1), 'bookshelf', { rotY: -90, variant: 0 }),
+  fit(COOLER, 'waterCooler', { rotY: 90 }),
+  fit(plant(-7.3, 5.3, 1.2), 'tallPlant', { variant: 0 }),
+  fit(plant(7.3, 5.3, 1.2), 'tallPlant', { variant: 1 }),
+  fit(plant(7.3, 1.0), 'plant', { variant: 0 }),
+  fit(plant(-7.3, 0.6), 'plant', { variant: 2 }),
+  wallDecor(HALL, 's', 'wallClock', 0, 3.4, { size: [0.6, 0.6, 0.07] }),
+  wallDecor(HALL, 's', 'exitSign', 0, 2.8),
+  wallDecor(HALL, 's', 'pictureFrame', -4.6, 2.4, { size: [1.2, 0.85, 0.04], variant: 1 }),
+  wallDecor(HALL, 's', 'pictureFrame', 4.6, 2.4, { size: [1.2, 0.85, 0.04], variant: 0 }),
+  wallDecor(HALL, 'w', 'pictureFrame', -0.45, 2.35, { size: [0.7, 0.9, 0.04], variant: 2 }),
+  wallDecor(HALL, 'e', 'pictureFrame', 4.75, 2.55, { size: [0.7, 0.9, 0.04], variant: 3 }),
+  wallDecor(HALL, 'e', 'blinds', 2.6, 7.0, { size: [2.4, 1.6, 0.07], variant: 2 }),
+  wallDecor(HALL, 'e', 'blinds', -2.6, 7.0, { size: [2.4, 1.6, 0.07], variant: 2 }),
+  wallDecor(HALL, 'w', 'blinds', 2.6, 7.0, { size: [2.4, 1.6, 0.07], variant: 2 }),
+];
+
+/** Mezzanine: the knee-high bar (with knee-high stools), wall pieces only — the floor stays clear for staircases. */
+const MEZZANINE_DECOR: DecorDef[] = [
+  fit(BAR, 'counter', { variant: 2 }),
+  onFloor('barStool', 3.55, -6.42, MEZ_F, { size: [0.3, 0.3, 0.3], variant: 0 }),
+  onFloor('barStool', 4.6, -6.42, MEZ_F, { size: [0.3, 0.3, 0.3], variant: 1 }),
+  onFloor('barStool', 5.65, -6.42, MEZ_F, { size: [0.3, 0.3, 0.3], variant: 0 }),
+  onFloor('trashBin', 7.55, -6.6, MEZ_F, { variant: 1 }),
+  // A rug for the bar's "lounge" (flat; east of the staircase zone).
+  decor('rug', [4.6, MEZ_F, -7.55], { size: [3.4, 0.006, 1.6], variant: 1 }),
+  fit(plant(-7.35, -5.6, 0.9, MEZ_F, false), 'plant', { variant: 1 }),
+  fit(plant(1.9, -5.6, 0.9, MEZ_F, false), 'plant', { variant: 0 }),
+  // On the balcony face, well left of the staircase zone (and of the EXECUTIVE LEVEL memo).
+  decor('tvScreen', [-3.9, MEZ_F + 1.6, BAL_Z + 0.035], { size: [1.4, 0.82, 0.06], label: { en: 'Q4 OKR: GO UP', ko: '4분기 OKR: 위로' } }),
+  wallDecor(HALL, 'w', 'fireExtinguisher', -10.3, MEZ_F + 0.75),
+  wallDecor(HALL, 'w', 'pictureFrame', -10.6, MEZ_F + 1.75, { size: [0.6, 0.8, 0.04], variant: 1 }),
+  wallDecor(HALL, 'e', 'wallClock', -6.9, MEZ_F + 2.4, { size: [0.42, 0.42, 0.06] }),
+  wallDecor(HALL, 'e', 'blinds', -9.0, MEZ_F + 0.8 + 5.6 - 0.7, { size: [2.0, 1.4, 0.07], variant: 2 }),
+];
+
+/** Executive balcony: a small C-suite lounge, portraits, plants. */
+const BALCONY_DECOR: DecorDef[] = [
+  fit(plant(-2.6, -13.3, 1.1, BAL_F), 'tallPlant', { variant: 0 }),
+  fit(plant(2.6, -13.3, 1.1, BAL_F), 'tallPlant', { variant: 1 }),
+  fit(plant(-7.3, -13.3, 1.0, BAL_F), 'plant', { variant: 2 }),
+  fit(plant(7.3, -13.3, 1.0, BAL_F), 'plant', { variant: 0 }),
+  onFloor('sofa', -4.9, -13.5, BAL_F, { size: [2.0, 0.82, 0.9], variant: 3 }),
+  onFloor('armchair', 4.3, -13.45, BAL_F, { rotY: 8, variant: 3 }),
+  onFloor('armchair', 5.9, -13.45, BAL_F, { rotY: -8, variant: 3 }),
+  onFloor('floorLamp', 6.6, -13.7, BAL_F, { variant: 0 }),
+  wallDecor(HALL, 'n', 'pictureFrame', -4.9, BAL_F + 1.75, { size: [0.8, 1.0, 0.04], variant: 1, label: { en: 'OUR FOUNDER', ko: '창업자' } }),
+  wallDecor(HALL, 'n', 'pictureFrame', 4.9, BAL_F + 1.75, { size: [0.8, 1.0, 0.04], variant: 4, label: { en: 'EMPLOYEE OF THE MONTH: A BOX', ko: '이달의 직원: 상자' } }),
+  wallDecor(HALL, 'n', 'wallClock', -1.9, BAL_F + 2.4),
+];
+
+/**
+ * Supply closet: floor-to-ceiling shelving of binders (binders, not boxes: the only boxes in here are the
+ * grabbable ones), a pegboard, a bare pendant bulb, the obligatory broken printer.
+ */
+const CLOSET_DECOR: DecorDef[] = [
+  fit(SHELVING, 'bookshelf', { rotY: 90, variant: 3 }),
+  wallDecor(CLOSET, 'n', 'toolPegboard', -9.6, MEZ_F + 1.55, { size: [1.0, 0.75, 0.06] }),
+  decor('pendantLamp', [-9.8, MEZ_F + 2.8 - 0.35, -8.25], { size: [0.3, 0.7, 0.3], variant: 1 }),
+  wallDecor(CLOSET, 's', 'fireExtinguisher', -9.4, MEZ_F + 0.75),
+  onFloor('printer', -8.62, -6.88, MEZ_F, { rotY: -90 }),
+];
+
 // ───────────────────────────── level ─────────────────────────────
 
 export const level: LevelDef = {
@@ -156,40 +311,35 @@ export const level: LevelDef = {
     // Pilasters framing the balcony (flush with its face, full height: no ledges to climb).
     box([-5.2, (MEZ_F + H) / 2, BAL_Z + 0.06], [0.5, H - MEZ_F, 0.12], 'wall'),
     box([5.2, (MEZ_F + H) / 2, BAL_Z + 0.06], [0.5, H - MEZ_F, 0.12], 'wall'),
-    ...plant(-2.6, -13.3, 1.1, BAL_F),
-    ...plant(2.6, -13.3, 1.1, BAL_F),
-    ...plant(-7.3, -13.3, 1.0, BAL_F),
-    ...plant(7.3, -13.3, 1.0, BAL_F),
+    ...hide(plant(-2.6, -13.3, 1.1, BAL_F)),
+    ...hide(plant(2.6, -13.3, 1.1, BAL_F)),
+    ...hide(plant(-7.3, -13.3, 1.0, BAL_F)),
+    ...hide(plant(7.3, -13.3, 1.0, BAL_F)),
 
     plateCover(BADGE[0], BADGE[1], 1.4, 1.4, MEZ_F),
 
     // ── Supply closet (behind the west wall at mezzanine level) ──
     ...room(CLOSET),
     // Wall shelving up to the ceiling (no top surface a prop could get stranded on).
-    box([-11.25, MEZ_F + 1.4, -8.25], [0.3, 2.8, 3.2], 'wood'),
-    box([-11.1, MEZ_F + 1.95, -8.25], [0.06, 0.04, 3.0], 'metal', NC),
-    box([-11.1, MEZ_F + 1.05, -8.25], [0.06, 0.04, 3.0], 'metal', NC),
+    ...hide(SHELVING),
 
     // ── Ground floor lounge (everything ≥ 3.5 m from the mezzanine face, nothing tall) ──
-    ...sofa(-3.6, 2.4, 2.4, 'n'),
-    ...sofa(-3.6, 4.9, 2.4, 's'),
-    box([-3.6, 0.19, 3.65], [1.4, 0.38, 0.9], 'wood'),
-    box([-3.6, 0.004, 3.65], [3.6, 0.008, 3.6], 'wallAccent', NC),
-    ...sofa(4.0, 2.6, 2.0, 'n'),
-    ...sofa(4.0, 5.0, 2.0, 's'),
-    box([4.0, 0.19, 3.8], [1.2, 0.38, 0.8], 'wood'),
-    box([4.0, 0.004, 3.8], [3.2, 0.008, 3.4], 'carpetDark', NC),
-    box([0, 0.003, 0.4], [4.4, 0.006, 3.0], 'carpetDark', NC),
+    ...hide(sofa(-3.6, 2.4, 2.4, 'n')),
+    ...hide(sofa(-3.6, 4.9, 2.4, 's')),
+    ...hide([TABLE_W]),
+    hiddenDecal([-3.6, 0.004, 3.65], [3.6, 0.008, 3.6], 'wallAccent'),
+    ...hide(sofa(4.0, 2.6, 2.0, 'n')),
+    ...hide(sofa(4.0, 5.0, 2.0, 's')),
+    ...hide([TABLE_E]),
+    hiddenDecal([4.0, 0.004, 3.8], [3.2, 0.008, 3.4], 'carpetDark'),
+    box([0, 0.003, 0.4], [4.4, 0.006, 3.0], 'carpetDark', { collide: false, visible: false }),
     // Trophy shelf between the east windows; water cooler on the west wall.
-    box([7.75, 0.95, 0], [0.5, 1.9, 1.6], 'wood'),
-    box([7.7, 2.05, -0.4], [0.16, 0.3, 0.16], 'metal', NC),
-    box([7.7, 2.0, 0.35], [0.14, 0.2, 0.14], 'hazard', NC),
-    box([-7.75, 0.5, -1.6], [0.36, 1.0, 0.36], 'metal'),
-    box([-7.75, 1.22, -1.6], [0.28, 0.44, 0.28], 'glass', NC),
-    ...plant(-7.3, 5.3, 1.2),
-    ...plant(7.3, 5.3, 1.2),
-    ...plant(7.3, 1.0),
-    ...plant(-7.3, 0.6),
+    ...hide(TROPHY_SHELF),
+    ...hide(COOLER),
+    ...hide(plant(-7.3, 5.3, 1.2)),
+    ...hide(plant(7.3, 5.3, 1.2)),
+    ...hide(plant(7.3, 1.0)),
+    ...hide(plant(-7.3, 0.6)),
     ...tallWindow(8, -1, 2.6, 2.4, 1.0, 6.8),
     ...tallWindow(8, -1, -2.6, 2.4, 1.0, 6.8),
     ...tallWindow(-8, 1, 2.6, 2.4, 1.0, 6.8),
@@ -206,14 +356,13 @@ export const level: LevelDef = {
     //    running jump of the balcony, skipping the two-prop staircase. A raised (1.65 m) bar or a
     //    tall fridge is no better: one box as a step gets you up there, and from that ledge the same
     //    box can be re-grabbed and re-placed as the high step. Plants here collide only as 0.4 m pots.
-    box([4.6, MEZ_F + BAR_H / 2 - 0.025, -5.75], [3.6, BAR_H - 0.05, 0.6], 'wallAccent'),
-    box([4.6, MEZ_F + BAR_H - 0.025, -5.75], [3.76, 0.05, 0.74], 'wood'),
+    ...hide(BAR),
     box([FRIDGE_X, MEZ_F + 0.24, -5.8], [0.6, 0.48, 0.6], 'metal'),
     box([FRIDGE_X, MEZ_F + 0.24, -6.103], [0.48, 0.36, 0.006], 'lightPanel', NC),
     box([FRIDGE_X, MEZ_F + 0.24, -6.115], [0.54, 0.42, 0.02], 'glass', NC),
     box([FRIDGE_X, MEZ_F + 0.24, -6.108], [0.48, 0.02, 0.012], 'metal', NC),
-    ...plant(-7.35, -5.6, 0.9, MEZ_F, false),
-    ...plant(1.9, -5.6, 0.9, MEZ_F, false),
+    ...hide(plant(-7.35, -5.6, 0.9, MEZ_F, false)),
+    ...hide(plant(1.9, -5.6, 0.9, MEZ_F, false)),
     ...tallWindow(8, -1, -9.0, 2.0, MEZ_F + 0.8, 5.6),
     // Hanging rods for the bar's neon.
     box([3.7, (MEZ_F + 2.61 + H) / 2, -5.42], [0.02, H - MEZ_F - 2.61, 0.02], 'metal', NC),
@@ -240,6 +389,9 @@ export const level: LevelDef = {
       ko: '큰 상자는 발판이 됩니다. 점프는 1.2m 정도예요.',
     } },
     { type: 'light', pos: [-3.6, 3.2, 3.6], color: '#ffe2bd', intensity: 7, distance: 11 },
+    // Warm pool under the east lounge's pendant (mirrors the west one).
+    { type: 'light', pos: [4.0, 3.2, 3.8], color: '#ffe2bd', intensity: 6, distance: 10 },
+    ...GROUND_DECOR,
 
     // ── Mezzanine ──
     plate('pBadge', 'badge', BADGE[0], BADGE[1], 60, { y: MEZ_F, size: [1.4, 1.4], acceptsPlayer: true }),
@@ -262,10 +414,13 @@ export const level: LevelDef = {
     } },
     { type: 'light', pos: [3.0, MEZ + 3.0, -7.4], color: '#ffd7a8', intensity: 7, distance: 10 },
     { type: 'light', pos: [-9.8, MEZ + 2.3, -8.25], color: '#fff3e0', intensity: 4, distance: 6 },
+    ...MEZZANINE_DECOR,
+    ...CLOSET_DECOR,
 
     // ── Balcony ──
     exitAt(0, -12.9, 's', BAL_F),
     { type: 'light', pos: [0, BAL_F + 3.0, -12.0], color: '#cfe6ff', intensity: 8, distance: 10 },
+    ...BALCONY_DECOR,
   ],
 };
 

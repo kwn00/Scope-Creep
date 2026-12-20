@@ -28,6 +28,7 @@ export type Slot =
   | 'perf'      // perforated metal sheet
   | 'cardboard' // world cardboard
   | 'rug'       // rug atlas
+  | 'louver'    // venetian-blind slat band (uv: u = metres across, v = slat count; tinted)
   | 'soil'      // potting soil / bark
   | 'blob';     // soft contact-shadow decal
 

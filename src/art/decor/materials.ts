@@ -9,7 +9,7 @@ import { getMaterial } from '../materials';
 import type { MaterialName } from '../../types';
 import type { Slot } from './kit';
 import { labelTexture, printTexture, screenTexture } from './atlas';
-import { blobTex, fabricTex, grainTex, leafTex, peelTex, perfTex, rugTex, soilTex, stoneTex, type TexSet } from './textures';
+import { blobTex, fabricTex, grainTex, leafTex, louverTex, peelTex, perfTex, rugTex, soilTex, stoneTex, type TexSet } from './textures';
 
 /** Shared animation clock for decor shaders (seconds). Update once per frame. */
 export const decorTime = { value: 0 };
@@ -136,6 +136,16 @@ function make(slot: Slot): THREE.Material {
       }
       return m;
     }
+    case 'louver': {
+      const t = louverTex();
+      for (const tx of [t.map, t.normalMap]) {
+        if (!tx) continue;
+        tx.wrapS = THREE.RepeatWrapping;
+        tx.wrapT = THREE.RepeatWrapping;
+        tx.needsUpdate = true;
+      }
+      return std({ ...t, roughness: 0.42, metalness: 0.08, normalScale: new THREE.Vector2(0.9, 0.9) });
+    }
     case 'soil': {
       const t = soilTex();
       return std({ ...t, roughness: 0.98, metalness: 0 });
@@ -198,6 +208,6 @@ export function setDecorBlobStrength(detail: number): void {
 
 /** Build every slot material + atlas now (e.g. behind a loading bar). */
 export function preloadDecorMaterials(): void {
-  const all: Slot[] = ['paint', 'plastic', 'gloss', 'fabric', 'wood', 'metal', 'chrome', 'clear', 'glow', 'screen', 'print', 'leaf', 'stone', 'perf', 'cardboard', 'rug', 'soil', 'blob'];
+  const all: Slot[] = ['paint', 'plastic', 'gloss', 'fabric', 'wood', 'metal', 'chrome', 'clear', 'glow', 'screen', 'print', 'leaf', 'stone', 'perf', 'cardboard', 'rug', 'louver', 'soil', 'blob'];
   for (const s of all) slotMaterial(s);
 }

@@ -12,29 +12,102 @@
  *                 photographer's platform, 1.8 m up — too high to jump. Enlarge the "Brand Assets"
  *                 box into a step (≈0.7–1.1 m), climb, stand on the eye, look → the shards assemble
  *                 into a giant ruler that bridges the gap. Walk across, NEXT SPRINT.
+ *
+ * Set dressing: every furniture box keeps its collider but is drawn by a decor model fitted to it
+ * (see `dressAs`); extra decor is visual only and stays out of walk lines, the MVP's flight to Brand
+ * Approval, both illusion sightlines (eye → shards) and the bridge's landing slots.
  */
-import type { LevelDef, PropDef, SolidDef, SolveStep, Vec3 } from '../types';
+import type { DecorDef, DecorKind, LevelDef, PropDef, SolidDef, SolveStep, Txt, Vec3 } from '../types';
 import {
-  box, boxFromTo, doorFor, exitAt, plate, prop, room, wall, wallSign, type RoomSpec,
+  againstWall, box, boxFromTo, decor, deskSet, doorFor, exitAt, onFloor, plate, prop, room, wall, wallDecor, wallSign, type RoomSpec,
 } from './builders';
 
 const NC = { collide: false } as const;
 
-// ───────────────────────────── set-dressing helpers ─────────────────────────────
+// ───────────────────────────── furniture → decor ─────────────────────────────
 
-/** Drafting / work desk (solid pedestal) with a tilted board or monitor. */
-function studioDesk(x: number, z: number, w: number, d: number, kind: 'draft' | 'screen'): SolidDef[] {
-  const out: SolidDef[] = [
+/** Decor drawn in place of hidden furniture boxes (collected while the solids list is built). */
+const furniture: DecorDef[] = [];
+
+interface Bounds { min: Vec3; max: Vec3 }
+
+/** World AABB of unrotated boxes. */
+function bounds(parts: SolidDef[]): Bounds {
+  const min: Vec3 = [Infinity, Infinity, Infinity];
+  const max: Vec3 = [-Infinity, -Infinity, -Infinity];
+  for (const s of parts) {
+    for (let i = 0; i < 3; i++) {
+      min[i] = Math.min(min[i], s.pos[i] - s.size[i] / 2);
+      max[i] = Math.max(max[i], s.pos[i] + s.size[i] / 2);
+    }
+  }
+  return { min, max };
+}
+
+interface FitOpts {
+  rotY?: number;
+  variant?: number;
+  color?: string;
+  label?: Txt;
+  /** Nudge the fitted box: e.g. pull it off a wall it touches, or let foliage grow taller. */
+  adj?: Partial<Record<'x0' | 'x1' | 'y0' | 'y1' | 'z0' | 'z1', number>>;
+}
+
+/** A decor fitted to a world AABB (rotY multiple of 90°: the extents are swapped into the model frame). */
+function fitted(kind: DecorKind, b: Bounds, o: FitOpts = {}): DecorDef {
+  const a = o.adj ?? {};
+  const min: Vec3 = [b.min[0] + (a.x0 ?? 0), b.min[1] + (a.y0 ?? 0), b.min[2] + (a.z0 ?? 0)];
+  const max: Vec3 = [b.max[0] + (a.x1 ?? 0), b.max[1] + (a.y1 ?? 0), b.max[2] + (a.z1 ?? 0)];
+  const rot = o.rotY ?? 0;
+  const side = Math.abs(Math.round(rot / 90)) % 2 === 1;
+  const ex = max[0] - min[0], ey = max[1] - min[1], ez = max[2] - min[2];
+  return decor(kind, [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2], {
+    size: side ? [ez, ey, ex] : [ex, ey, ez], rotY: rot, variant: o.variant, color: o.color, label: o.label, onFloor: false,
+  });
+}
+
+/** Keep the colliders of a furniture cluster (hidden), drop its visual-only parts. */
+function hide(parts: SolidDef[]): SolidDef[] {
+  return parts.filter((s) => s.collide !== false).map((s) => ({ ...s, visible: false }));
+}
+
+/** Hide a furniture cluster and draw one `kind` fitted to its bounds instead. */
+function dressAs(parts: SolidDef[], kind: DecorKind, o: FitOpts = {}): SolidDef[] {
+  furniture.push(fitted(kind, bounds(parts), o));
+  return hide(parts);
+}
+
+/** Hide a seat + backrest pair and draw a (slightly roomier) office chair on its footprint. */
+function chairAt(parts: SolidDef[], rotY: number, variant: number): SolidDef[] {
+  const b = bounds(parts);
+  furniture.push(decor('officeChair', [(b.min[0] + b.max[0]) / 2, 0, (b.min[2] + b.max[2]) / 2], { size: [0.6, 1.0, 0.6], rotY, variant }));
+  return hide(parts);
+}
+
+// ───────────────────────────── furniture clusters ─────────────────────────────
+
+/**
+ * Drafting / work desk (solid pedestal, hidden) drawn as a decor desk with chair and lamp, plus a
+ * tilted drafting board or a pair of monitors. The sitter is on the south side, facing north.
+ */
+function studioDesk(x: number, z: number, w: number, d: number, kind: 'draft' | 'screen', v: number, label?: Txt): SolidDef[] {
+  const body = [
     box([x, 0.73, z], [w, 0.05, d], 'wood'),
     box([x, 0.355, z], [w - 0.1, 0.71, d - 0.1], 'trim'),
   ];
-  if (kind === 'draft') {
-    out.push(box([x, 0.9, z - d / 2 + 0.25], [w * 0.8, 0.03, 0.5], 'blueprint', { ...NC, rot: [-25, 0, 0] }));
-  } else {
-    out.push(box([x, 0.78, z - d / 2 + 0.18], [0.2, 0.06, 0.2], 'metal', NC));
-    out.push(box([x, 1.02, z - d / 2 + 0.18], [0.66, 0.4, 0.04], 'trim', NC));
+  const b = bounds(body);
+  const top = b.max[1];
+  furniture.push(fitted('desk', b, { variant: v }));
+  const set = deskSet(x, z, { floorY: top - 0.75, variant: v, monitors: 2, width: w, label });
+  for (const it of set.slice(1)) {
+    if (it.kind === 'officeChair') it.pos[1] = it.size[1] / 2; // chair on the real floor
+    if (kind === 'draft' && (it.kind === 'monitor' || it.kind === 'deskClutter')) continue;
+    furniture.push(it);
   }
-  return out;
+  if (kind === 'screen') return hide(body);
+  // drafting: paper by the board, the board itself stays a (visual-only) tilted blueprint panel
+  furniture.push(decor('paperStack', [x - w / 2 + 0.2, top, z + d / 2 - 0.2], { rotY: 14 + v * 9, variant: v, onFloor: true }));
+  return [...hide(body), box([x, 0.9, z - d / 2 + 0.25], [w * 0.62, 0.03, 0.5], 'blueprint', { ...NC, rot: [-25, 0, 0] })];
 }
 
 function plant(x: number, z: number, h = 1.4, w = 0.6): SolidDef[] {
@@ -180,19 +253,17 @@ const solids: SolidDef[] = [
   // window mullions
   box([-7.02, 1.8, -3.2], [0.04, 2.0, 0.06], 'trim', NC), box([-7.02, 1.8, -9.6], [0.04, 2.0, 0.06], 'trim', NC),
   // drafting desks (east), screen desks (centre-south), mood board wall (east), sofa + rug (SW)
-  ...studioDesk(4.6, -3.0, 1.6, 0.9, 'draft'),
-  ...studioDesk(4.6, -5.6, 1.6, 0.9, 'draft'),
-  ...studioDesk(2.5, -2.4, 1.6, 0.9, 'screen'),
+  ...studioDesk(4.6, -3.0, 1.6, 0.9, 'draft', 0),
+  ...studioDesk(4.6, -5.6, 1.6, 0.9, 'draft', 1),
+  ...studioDesk(2.5, -2.4, 1.6, 0.9, 'screen', 2, { en: 'logo_FINAL_v48.psd\n(do not open)', ko: '로고_최종_v48.psd\n(열지 마시오)' }),
   box([6.96, 1.9, -4.4], [0.06, 1.4, 3.6], 'cork'),
-  ...sofa(-4.4, -0.62, 2.2, 'n'),
-  box([-4.4, 0.005, -1.7], [3.2, 0.01, 2.2], 'carpet', NC),
-  box([-4.4, 0.2, -2.0], [1.2, 0.4, 0.6], 'wood'),
-  ...plant(-6.5, -0.6, 1.6), ...plant(6.5, -13.4, 1.5), ...plant(-6.5, -6.4, 1.1, 0.5),
-  // rug under the shard cloud, a floor lamp, a flat-file cabinet
-  box([-0.6, 0.005, -7.4], [6.0, 0.01, 3.4], 'carpet', NC),
-  box([-2.6, 0.9, -12.9], [0.05, 1.8, 0.05], 'metal', NC),
-  box([-2.6, 1.85, -12.9], [0.42, 0.26, 0.42], 'lightPanel', NC),
-  box([6.6, 0.45, -9.6], [0.5, 0.9, 1.4], 'wood'),
+  ...dressAs(sofa(-4.4, -0.62, 2.2, 'n'), 'sofa', { rotY: 180, color: '#d49a2f' }),
+  ...dressAs([box([-4.4, 0.2, -2.0], [1.2, 0.4, 0.6], 'wood')], 'coffeeTable', { variant: 0 }),
+  ...dressAs(plant(-6.5, -0.6, 1.6), 'tallPlant', { variant: 0, adj: { y1: 0.15 } }),
+  ...dressAs(plant(6.5, -13.4, 1.5), 'tallPlant', { variant: 1, adj: { y1: 0.1 } }),
+  ...dressAs(plant(-6.5, -6.4, 1.1, 0.5), 'plant', { variant: 3 }),
+  // flat-file cabinet (plan chest)
+  ...dressAs([box([6.6, 0.45, -9.6], [0.5, 0.9, 1.4], 'wood')], 'filingCabinet', { rotY: -90, variant: 2 }),
   // easel with a giant mood board (north-east)
   box([0.6, 1.6, -13.94], [2.6, 1.6, 0.08], 'whiteboard'),
   // ── Boardroom + lounge
@@ -224,18 +295,91 @@ const solids: SolidDef[] = [
   box([5.6, 1.1, -14.6], [0.04, 2.2, 0.04], 'trim', NC),
   box([5.6, 2.3, -14.62], [0.8, 0.6, 0.12], 'lightPanel', NC),
   // boardroom table + chairs (far from the platform), presentation screen
-  box([-3.4, 0.74, -16.9], [4.2, 0.06, 1.3], 'wood'),
-  box([-3.4, 0.36, -16.9], [3.6, 0.7, 0.5], 'trim'),
-  ...[-4.9, -3.4, -1.9].flatMap((x) => [
-    box([x, 0.24, -15.85], [0.5, 0.48, 0.5], 'carpetDark'), box([x, 0.62, -15.62], [0.5, 0.5, 0.06], 'carpetDark'),
-    box([x, 0.24, -17.95], [0.5, 0.48, 0.5], 'carpetDark'), box([x, 0.62, -18.18], [0.5, 0.5, 0.06], 'carpetDark'),
+  ...dressAs([
+    box([-3.4, 0.74, -16.9], [4.2, 0.06, 1.3], 'wood'),
+    box([-3.4, 0.36, -16.9], [3.6, 0.7, 0.5], 'trim'),
+  ], 'meetingTable', { variant: 1, adj: { y0: -0.01 } }),
+  ...[-4.9, -3.4, -1.9].flatMap((x, i) => [
+    ...chairAt([box([x, 0.24, -15.85], [0.5, 0.48, 0.5], 'carpetDark'), box([x, 0.62, -15.62], [0.5, 0.5, 0.06], 'carpetDark')], 180 + (i - 1) * 7, 1),
+    ...chairAt([box([x, 0.24, -17.95], [0.5, 0.48, 0.5], 'carpetDark'), box([x, 0.62, -18.18], [0.5, 0.5, 0.06], 'carpetDark')], (1 - i) * 6, 1),
   ]),
-  ...plant(-7.4, -19.0, 1.7, 0.6), ...plant(0.9, -14.75, 1.2, 0.5),
-  // lounge: sofa, plants, a "corner office" rug
-  ...sofa(-4.8, -27.7, 2.4, 's'),
-  ...sofa(4.8, -27.7, 2.4, 's'),
-  box([0, 0.005, -28.6], [5.0, 0.01, 3.6], 'carpet', NC),
-  ...plant(-7.4, -30.4, 1.9, 0.7), ...plant(7.4, -30.4, 1.9, 0.7),
+  ...dressAs(plant(-7.4, -19.0, 1.7, 0.6), 'tallPlant', { variant: 2, adj: { y1: 0.15 } }),
+  ...dressAs(plant(0.9, -14.75, 1.2, 0.5), 'plant', { variant: 0 }),
+  // lounge: sofas, plants (the "corner office" rug is decor)
+  ...dressAs(sofa(-4.8, -27.7, 2.4, 's'), 'sofa', { variant: 1, color: '#2f4a63' }),
+  ...dressAs(sofa(4.8, -27.7, 2.4, 's'), 'sofa', { variant: 1, color: '#2f4a63' }),
+  ...dressAs(plant(-7.4, -30.4, 1.9, 0.7), 'tallPlant', { variant: 0, adj: { y1: 0.1 } }),
+  ...dressAs(plant(7.4, -30.4, 1.9, 0.7), 'tallPlant', { variant: 3, adj: { y1: 0.1 } }),
+];
+
+// ───────────────────────────── set dressing (visual only) ─────────────────────────────
+
+const LOUNGE = { ...B, z1: GLASS_Z };
+const dressing: DecorDef[] = [
+  // ── Brand Studio
+  // rugs: the lounge corner and the big one under the shard cloud (flat: never in a sightline)
+  onFloor('rug', -4.4, -1.7, 0, { size: [3.2, 0.012, 2.2], variant: 1 }),
+  onFloor('rug', -0.6, -7.4, 0, { size: [6.0, 0.012, 3.4], variant: 3 }), // soft circles: calm under the shards
+  // lounge corner: armchair by the window, a reading lamp, a laptop left on the coffee table
+  onFloor('armchair', -6.2, -2.3, 0, { rotY: 90, variant: 0, color: '#2a7c78' }),
+  onFloor('floorLamp', -2.95, -0.42, 0, { variant: 0 }),
+  decor('laptop', [-4.78, 0.4, -2.02], { rotY: 168, onFloor: true, label: { en: 'Moodboard_v12', ko: '무드보드_v12' } }),
+  wallDecor(A, 's', 'pictureFrame', -4.4, 1.85, { size: [1.3, 0.85, 0.04], variant: 3, label: { en: 'BRAND VALUES: BOLD · HUMBLE · BOTH', ko: '브랜드 가치: 대담 · 겸손 · 둘 다' } }),
+  // south wall: design library, coffee bar, plotter
+  againstWall(A, 's', 'bookshelf', 1.4, { variant: 1 }),
+  againstWall(A, 's', 'bookshelf', 2.35, { variant: 3 }),
+  againstWall(A, 's', 'counter', 4.05, { size: [1.8, 0.92, 0.6], variant: 0, color: '#2a7c78' }),
+  decor('coffeeMachine', [3.5, 0.92, -0.33], { rotY: 180, onFloor: true }),
+  againstWall(A, 's', 'printer', 5.95, { size: [0.9, 1.15, 0.62], variant: 1 }),
+  // desks: bins, warm pendants over the work tables
+  onFloor('trashBin', 3.55, -1.7, 0, { size: [0.3, 0.46, 0.3], variant: 0 }),
+  onFloor('trashBin', 5.55, -4.2, 0, { size: [0.3, 0.46, 0.3], variant: 1 }),
+  decor('pendantLamp', [4.6, 3.55, -3.0], { size: [0.42, 0.9, 0.42], variant: 1, color: '#e3a93a' }),
+  decor('pendantLamp', [4.6, 3.55, -5.6], { size: [0.42, 0.9, 0.42], variant: 1, color: '#e3a93a' }),
+  decor('pendantLamp', [2.5, 3.55, -2.4], { size: [0.42, 0.9, 0.42], variant: 1, color: '#e3a93a' }),
+  // plan chest: rolled prints and a cactus-grade plant
+  decor('paperStack', [6.6, 0.9, -10.0], { rotY: 80, variant: 1, onFloor: true }),
+  decor('plant', [6.6, 0.9, -9.05], { size: [0.3, 0.42, 0.3], variant: 2, onFloor: true }),
+  // north wall: the logo's journey, a clock over the door, the reading lamp moved into the corner
+  wallDecor(A, 'n', 'pictureFrame', -3.15, 1.75, { size: [0.62, 0.8, 0.04], variant: 0, label: { en: 'LOGO v1', ko: '로고 v1' } }),
+  wallDecor(A, 'n', 'pictureFrame', -2.25, 1.75, { size: [0.62, 0.8, 0.04], variant: 1, label: { en: 'LOGO v47 (FINAL)', ko: '로고 v47 (최종)' } }),
+  wallDecor(A, 'n', 'pictureFrame', -1.35, 1.75, { size: [0.62, 0.8, 0.04], variant: 2, label: { en: 'LOGO v48 (FINAL FINAL)', ko: '로고 v48 (진짜 최종)' } }),
+  wallDecor(A, 'n', 'wallClock', -4.5, 3.2, { size: [0.42, 0.42, 0.06] }),
+  onFloor('floorLamp', -6.4, -13.35, 0, { size: [0.46, 1.8, 0.46] }),
+  // west windows: blinds pulled up for the golden hour
+  wallDecor(A, 'w', 'blinds', -3.2, 2.52, { size: [3.2, 0.56, 0.07], variant: 0 }),
+  wallDecor(A, 'w', 'blinds', -9.6, 2.52, { size: [3.2, 0.56, 0.07], variant: 0 }),
+
+  // ── Boardroom
+  decor('pendantLamp', [-4.8, HB - 1.2, -16.9], { size: [0.5, 2.4, 0.5], variant: 0 }),
+  decor('pendantLamp', [-3.4, HB - 1.2, -16.9], { size: [0.5, 2.4, 0.5], variant: 0 }),
+  decor('pendantLamp', [-2.0, HB - 1.2, -16.9], { size: [0.5, 2.4, 0.5], variant: 0 }),
+  againstWall(B, 'w', 'counter', -17.0, { size: [3.0, 0.75, 0.5], variant: 0, color: '#26364d' }),
+  decor('coffeeMachine', [-7.73, 0.75, -15.95], { rotY: 90, onFloor: true }),
+  decor('tvScreen', [-6.35, 0, -16.9], {
+    size: [1.3, 1.6, 0.6], rotY: 90, onFloor: true,
+    label: { en: 'Q4 BRAND REFRESH\nslide 1 of 212', ko: '4분기 브랜드 리프레시\n슬라이드 1 / 212' },
+  }),
+  wallDecor(B, 'e', 'wallClock', -18.3, 2.7, { size: [0.45, 0.45, 0.06], variant: 1 }),
+  wallDecor(B, 'w', 'blinds', -17.0, 4.1, { size: [3.6, 0.6, 0.07], variant: 2 }),
+
+  // ── Executive lounge
+  onFloor('rug', 0, -28.6, 0, { size: [5.0, 0.012, 3.6], variant: 0 }),
+  onFloor('coffeeTable', -4.8, -26.5, 0, { size: [1.1, 0.42, 0.6], variant: 1 }),
+  onFloor('coffeeTable', 4.8, -26.5, 0, { size: [1.1, 0.42, 0.6], variant: 1 }),
+  onFloor('floorLamp', -6.45, -27.95, 0, { variant: 0 }),
+  onFloor('floorLamp', 6.45, -27.95, 0, { variant: 0 }),
+  onFloor('armchair', -6.9, -26.0, 0, { rotY: 90, variant: 1, color: '#8c5a3c' }),
+  onFloor('armchair', 6.9, -26.0, 0, { rotY: -90, variant: 1, color: '#8c5a3c' }),
+  againstWall(LOUNGE, 'e', 'counter', -28.3, { size: [2.0, 0.92, 0.62], variant: 0, color: '#1d2024' }),
+  decor('coffeeMachine', [7.67, 0.92, -28.9], { rotY: -90, onFloor: true }),
+  wallDecor(LOUNGE, 'e', 'pictureFrame', -28.3, 2.25, { size: [1.2, 0.85, 0.04], variant: 2, label: { en: 'VISION 2030 (blurry)', ko: '비전 2030 (흐릿함)' } }),
+  wallDecor(LOUNGE, 'n', 'pictureFrame', -2.3, 2.0, { size: [0.7, 0.9, 0.04], variant: 0, label: { en: 'Q3 OKR: VIBES ↑', ko: '3분기 OKR: 분위기 ↑' } }),
+  wallDecor(LOUNGE, 'n', 'pictureFrame', 2.3, 2.0, { size: [0.7, 0.9, 0.04], variant: 1, label: { en: 'Q4 OKR: VIBES ↑↑', ko: '4분기 OKR: 분위기 ↑↑' } }),
+  wallDecor(LOUNGE, 'n', 'wallClock', -2.3, 3.2, { size: [0.45, 0.45, 0.06], variant: 2 }),
+  wallDecor(LOUNGE, 'n', 'blinds', -4.6, 3.92, { size: [3.2, 0.56, 0.07], variant: 2 }),
+  wallDecor(LOUNGE, 'n', 'blinds', 4.6, 3.92, { size: [3.2, 0.56, 0.07], variant: 2 }),
+  wallDecor(LOUNGE, 'w', 'blinds', -28.6, 4.1, { size: [3.0, 0.6, 0.07], variant: 2 }),
 ];
 
 export const level: LevelDef = {
@@ -296,6 +440,9 @@ export const level: LevelDef = {
     { type: 'light', pos: [5.6, 4.2, -17.4], color: '#d8b8ff', intensity: 8, distance: 10 },
     { type: 'light', pos: [0, 4.2, -28.4], color: '#ffe0b0', intensity: 9, distance: 10 },
     exitAt(0, -29.95, 's'),
+
+    ...furniture,
+    ...dressing,
   ],
 };
 

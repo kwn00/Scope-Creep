@@ -22,8 +22,10 @@
  * nothing tall enough to strand a prop out of reach (all furniture tops ≤ 2.3 m); furniture collides
  * as single blocks so shelves can't be used as ladders.
  */
-import type { LevelDef, MaterialName, SolidDef, SolveStep, Vec3 } from '../types';
-import { box, doorFor, exitAt, plate, prop, room, wallSign, type RoomSpec } from './builders';
+import type { DecorDef, DecorKind, LevelDef, MaterialName, SolidDef, SolveStep, Vec3 } from '../types';
+import {
+  againstWall, box, decor, doorFor, exitAt, onFloor, onTop, plate, prop, room, wallDecor, wallSign, type DecorOpts, type RoomSpec,
+} from './builders';
 
 // ───────────────────────────── layout ─────────────────────────────
 
@@ -72,111 +74,70 @@ function rng(seed: number): () => number {
   };
 }
 
+/** Every decor (visual-only furniture) of the level, collected while the solids are built. */
+const DECOR: DecorDef[] = [];
+type FitOpts = Omit<DecorOpts, 'size' | 'onFloor' | 'collide' | 'rotY'>;
+
 /**
- * Steel shelving unit with cardboard boxes. Footprint [x0,x1]×[z0,z1], shelves at `levels`.
- * Boxes are laid along the longer side.
+ * A decor model fitted to the box `pos`/`size` (world extents), its front turned to `rotY`
+ * (0 faces +Z / south; ±90 swap the box's x and z extents into the model's frame).
  */
-function shelving(x0: number, z0: number, x1: number, z1: number, levels: number[], seed: number): SolidDef[] {
-  const out: SolidDef[] = [];
-  const top = levels[levels.length - 1];
-  const p = 0.05;
-  for (const [x, z] of [[x0 + p / 2, z0 + p / 2], [x1 - p / 2, z0 + p / 2], [x0 + p / 2, z1 - p / 2], [x1 - p / 2, z1 - p / 2]]) {
-    out.push(deco([x, (top + 0.04) / 2, z], [p, top + 0.04, p], 'metal'));
-  }
-  const alongX = x1 - x0 >= z1 - z0;
-  const len = alongX ? x1 - x0 : z1 - z0;
-  const dep = alongX ? z1 - z0 : x1 - x0;
-  const r = rng(seed);
-  for (let li = 0; li < levels.length; li++) {
-    const y = levels[li];
-    out.push(deco([(x0 + x1) / 2, y - 0.015, (z0 + z1) / 2], [x1 - x0, 0.03, z1 - z0], 'wood'));
-    if (li === levels.length - 1) break;
-    const gap = levels[li + 1] - y;
-    let s = 0.12;
-    while (s < len - 0.3) {
-      const w = 0.28 + r() * 0.34;
-      if (s + w > len - 0.08) break;
-      const h = Math.min(gap - 0.08, 0.2 + r() * 0.32);
-      const d = Math.min(dep - 0.08, 0.3 + r() * 0.2);
-      const c = s + w / 2;
-      const pos: Vec3 = alongX ? [x0 + c, y + h / 2, (z0 + z1) / 2] : [(x0 + x1) / 2, y + h / 2, z0 + c];
-      const size: Vec3 = alongX ? [w, h, d] : [d, h, w];
-      out.push(deco(pos, size, r() < 0.82 ? 'cardboard' : 'wallAccent'));
-      s += w + 0.05 + r() * 0.2;
-    }
-  }
-  out.push(block(x0, z0, x1, z1, top + 0.04));
-  return out;
+function fit(kind: DecorKind, pos: Vec3, size: Vec3, rotY = 0, opts: FitOpts = {}): DecorDef {
+  const side = Math.abs(Math.round(rotY)) % 180 === 90;
+  return decor(kind, pos, { ...opts, size: side ? [size[2], size[1], size[0]] : size, rotY, onFloor: false });
 }
 
-/** A potted office plant (pot + two foliage blocks; all solid so nothing can hide inside it). */
-function plant(x: number, z: number, h = 1.3): SolidDef[] {
+/** Furniture box → detailed model: the box keeps colliding (hidden), the decor draws it. */
+function dressed(s: SolidDef, kind: DecorKind, rotY = 0, opts: FitOpts = {}): SolidDef {
+  DECOR.push(fit(kind, s.pos, s.size, rotY, opts));
+  return { ...s, visible: false };
+}
+
+/**
+ * Industrial shelving unit (boxes, totes, binders) over [x0,x1]×[z0,z1], as tall as its top shelf
+ * `levels[last]`, front facing `rotY`. Collides as one block (shelves can't be used as ladders).
+ */
+function shelving(x0: number, z0: number, x1: number, z1: number, levels: number[], rotY: number, variant: number): SolidDef {
+  return dressed(block(x0, z0, x1, z1, levels[levels.length - 1] + 0.04), 'shelfUnit', rotY, { variant });
+}
+
+/**
+ * Potted fiddle-leaf fig. The collider stays the old pot + two foliage blocks (all solid, so
+ * nothing can hide inside it); the model is fitted to their bounding box.
+ */
+function plant(x: number, z: number, h = 1.3, variant = 0): SolidDef[] {
+  DECOR.push(decor('tallPlant', [x, 0, z], { size: [0.62, 0.44 + h * 0.95, 0.62], variant, rotY: variant * 70 }));
   return [
-    box([x, 0.22, z], [0.42, 0.44, 0.42], 'trim'),
-    box([x, 0.44 + h * 0.3, z], [0.62, h * 0.6, 0.62], 'grass'),
-    box([x + 0.05, 0.44 + h * 0.75, z - 0.04], [0.42, h * 0.4, 0.42], 'grass'),
+    box([x, 0.22, z], [0.42, 0.44, 0.42], 'trim', { visible: false }),
+    box([x, 0.44 + h * 0.3, z], [0.62, h * 0.6, 0.62], 'grass', { visible: false }),
+    box([x + 0.05, 0.44 + h * 0.75, z - 0.04], [0.42, h * 0.4, 0.42], 'grass', { visible: false }),
   ];
 }
 
-/** Desk with a monitor facing `face` (+1: monitor faces +Z, −1: faces −Z). */
-function desk(x0: number, z0: number, x1: number, z1: number, face: 1 | -1): SolidDef[] {
-  const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
-  const back = face === 1 ? z0 + 0.18 : z1 - 0.18;
-  return [
-    deco([cx, 0.74, cz], [x1 - x0, 0.04, z1 - z0], 'wood'),
-    deco([x0 + 0.03, 0.36, cz], [0.04, 0.72, z1 - z0 - 0.06], 'wood'),
-    deco([x1 - 0.03, 0.36, cz], [0.04, 0.72, z1 - z0 - 0.06], 'wood'),
-    deco([cx, 0.45, back], [x1 - x0 - 0.1, 0.5, 0.03], 'wood'),
-    deco([cx, 0.98, back], [0.62, 0.38, 0.04], 'trim'),
-    deco([cx, 0.98, back + face * 0.025], [0.56, 0.32, 0.01], 'lightPanel'),
-    deco([cx, 0.8, back], [0.06, 0.12, 0.06], 'metal'),
-    deco([cx, 0.765, cz + face * 0.12], [0.42, 0.012, 0.14], 'trim'),
-    block(x0, z0, x1, z1, 0.76),
-  ];
+/**
+ * Parcel lockers (facing +Z, the closet doorway) backed by open shelving (facing −Z, the hall), on a
+ * free-standing block [x0,x1] × [zBack, zBack+depth] that screens the hall from the doorway.
+ */
+function parcelWall(x0: number, x1: number, zBack: number, depth: number, h: number): SolidDef {
+  const cx = (x0 + x1) / 2;
+  const half = depth / 2;
+  DECOR.push(fit('locker', [cx, h / 2, zBack + depth - half / 2], [x1 - x0, h, half], 0, { variant: 1, color: '#4f6b80' }));
+  DECOR.push(fit('shelfUnit', [cx, h / 2, zBack + half / 2], [x1 - x0, h, half], 180, { variant: 1 }));
+  return block(x0, zBack, x1, zBack + depth, h);
 }
 
-/** Wooden mail pigeonholes (free-standing, cells open toward +Z). */
-function pigeonholes(x0: number, x1: number, zBack: number, depth: number, h: number): SolidDef[] {
-  const out: SolidDef[] = [];
-  const zf = zBack + depth;
-  const cz = zBack + depth / 2;
-  out.push(deco([(x0 + x1) / 2, h / 2, zBack + 0.015], [x1 - x0, h, 0.03], 'wood'));
-  out.push(deco([(x0 + x1) / 2, 0.45, cz], [x1 - x0, 0.9, depth], 'wood')); // counter base
-  out.push(deco([(x0 + x1) / 2, 0.92, cz + 0.04], [x1 - x0 + 0.06, 0.04, depth + 0.1], 'wood'));
-  const cols = 8;
-  const rows = 4;
-  const y0 = 1.0;
-  const cw = (x1 - x0) / cols;
-  const ch = (h - y0) / rows;
-  for (let i = 0; i <= cols; i++) out.push(deco([x0 + i * cw, y0 + (h - y0) / 2, cz], [0.025, h - y0, depth], 'wood'));
-  for (let j = 0; j <= rows; j++) out.push(deco([(x0 + x1) / 2, y0 + j * ch, cz], [x1 - x0, 0.025, depth], 'wood'));
-  const r = rng(77);
-  for (let i = 0; i < cols; i++) {
-    for (let j = 0; j < rows; j++) {
-      if (r() < 0.55) continue;
-      const m: MaterialName = r() < 0.6 ? 'whiteboard' : r() < 0.5 ? 'cardboard' : 'wallAccent';
-      const hh = 0.06 + r() * 0.12;
-      out.push(deco([x0 + (i + 0.5) * cw, y0 + j * ch + 0.012 + hh / 2, zf - depth * 0.45], [cw * 0.7, hh, depth * 0.7], m));
-    }
-  }
-  out.push(block(x0, zBack, x1, zf, h));
-  return out;
-}
-
-/** A wooden pallet with a few parcels on it. */
-function pallet(x: number, z: number, seed: number): SolidDef[] {
-  const out: SolidDef[] = [];
-  for (const dz of [-0.5, 0, 0.5]) out.push(deco([x, 0.05, z + dz], [1.2, 0.1, 0.1], 'wood'));
-  for (const dx of [-0.5, -0.17, 0.17, 0.5]) out.push(deco([x + dx, 0.125, z], [0.12, 0.03, 1.2], 'wood'));
+/** A wooden pallet stacked with parcels (collides as one block, same height as ever). */
+function pallet(x: number, z: number, seed: number): SolidDef {
   const r = rng(seed);
   let y = 0.14;
   for (let i = 0; i < 2; i++) {
-    const h = 0.35 + r() * 0.2;
-    out.push(deco([x + (r() - 0.5) * 0.1, y + h / 2, z + (r() - 0.5) * 0.1], [1.0 - i * 0.2, h, 0.95 - i * 0.25], 'cardboard'));
-    y += h;
+    y += 0.35 + r() * 0.2;
+    r(); // (the old box jitter draws: keep the sequence so the block height never changes)
+    r();
   }
-  out.push(block(x - 0.6, z - 0.6, x + 0.6, z + 0.6, y));
-  return out;
+  DECOR.push(onFloor('pallet', x, z, 0, { size: [1.2, 0.14, 1.2], variant: seed % 2 }));
+  DECOR.push(onFloor('boxStack', x, z, 0.14, { size: [1.04, y - 0.14, 1.0], variant: seed, rotY: seed % 2 ? 6 : -4 }));
+  return block(x - 0.6, z - 0.6, x + 0.6, z + 0.6, y);
 }
 
 // ───────────────────────────── props ─────────────────────────────
@@ -200,42 +161,38 @@ const solids: SolidDef[] = [
   box([3.0, 2.4, B.z0 + 0.15], [0.5, 4.8, 0.3], 'wall'),
 
   // ── Closet dressing: shelving along the west wall, boxes and a mop bucket along the east wall.
-  ...shelving(-2.2, -3.1, -1.75, -0.6, [0.12, 0.75, 1.4, 2.05], 11),
-  box([1.75, 0.3, -1.2], [0.7, 0.6, 0.6], 'cardboard'),
-  box([1.8, 0.85, -1.25], [0.55, 0.5, 0.5], 'cardboard'),
-  box([1.7, 0.25, -0.45], [0.6, 0.5, 0.5], 'cardboard'),
-  box([1.85, 0.18, -2.3], [0.4, 0.36, 0.4], 'hazard'),
-  deco([1.85, 0.75, -2.3], [0.03, 0.9, 0.03], 'wood'),
+  shelving(-2.2, -3.1, -1.75, -0.6, [0.12, 0.75, 1.4, 2.05], 90, 1),
+  dressed(box([1.75, 0.3, -1.2], [0.7, 0.6, 0.6], 'cardboard'), 'boxStack', -90, { variant: 1 }),
+  dressed(box([1.8, 0.85, -1.25], [0.55, 0.5, 0.5], 'cardboard'), 'boxStack', -84, { variant: 4 }),
+  dressed(box([1.7, 0.25, -0.45], [0.6, 0.5, 0.5], 'cardboard'), 'boxStack', -95, { variant: 2 }),
+  dressed(box([1.85, 0.18, -2.3], [0.4, 0.36, 0.4], 'hazard'), 'trashBin', -90, { variant: 0, color: '#e8b03a' }),
+  deco([1.8, 0.75, -2.3], [0.03, 0.9, 0.03], 'wood'),
+  deco([1.8, 0.33, -2.3], [0.16, 0.05, 0.12], 'cardboard'),
 
   // ── Shipping hall dressing.
-  // Mail pigeonholes facing the closet doorway (screens the hall: the reveal is around the corner).
-  ...pigeonholes(-2.4, 2.4, -8.6, 0.45, 2.3),
+  // Parcel lockers facing the closet doorway (screens the hall: the reveal is around the corner).
+  parcelWall(-2.4, 2.4, -8.6, 0.45, 2.3),
   // Shelving along the north wall (west half).
-  ...shelving(-7.6, -16, -5.3, -15.4, [0.12, 0.8, 1.5, 2.2], 3),
-  ...shelving(-4.2, -16, -2.5, -15.4, [0.12, 0.8, 1.5, 2.2], 5),
+  shelving(-7.6, -16, -5.3, -15.4, [0.12, 0.8, 1.5, 2.2], 0, 0),
+  shelving(-4.2, -16, -2.5, -15.4, [0.12, 0.8, 1.5, 2.2], 0, 2),
   // Pallets of parcels (south-west).
-  ...pallet(-6.6, -6.2, 21),
-  ...pallet(-4.9, -6.0, 22),
+  pallet(-6.6, -6.2, 21),
+  pallet(-4.9, -6.0, 22),
   // Shipping desk (south-east) + vending machine.
-  ...desk(5.4, -6.4, 7.6, -5.6, -1),
-  box([7.575, 0.95, -7.55], [0.85, 1.9, 0.9], 'wallAccent'),
-  deco([7.14, 1.15, -7.55], [0.02, 1.2, 0.7], 'lightPanel'),
-  deco([7.13, 0.3, -7.55], [0.04, 0.18, 0.6], 'trim'),
+  block(5.4, -6.4, 7.6, -5.6, 0.76),
+  dressed(box([7.575, 0.95, -7.55], [0.85, 1.9, 0.9], 'wallAccent'), 'vendingMachine', -90, { variant: 0 }),
   // Whiteboard (south wall) behind the KPI memo. Its face must stay BEHIND the memo (wallSign hangs
   // signs 2 cm off the wall); a 5 cm board used to swallow the memo completely.
   deco([2.9, 1.75, B.z1 - 0.006], [2.0, 1.25, 0.012], 'whiteboard'),
-  // Pallet jack parked by the scale.
-  deco([2.6, 0.08, -15.0], [0.55, 0.06, 1.1], 'metal'),
-  deco([2.6, 0.35, -14.35], [0.5, 0.5, 0.25], 'hazard'),
-  deco([2.6, 0.9, -14.2], [0.05, 0.9, 0.05], 'metal'),
-  deco([2.6, 1.32, -14.15], [0.4, 0.05, 0.05], 'trim'),
+  deco([2.9, 1.1, B.z1 - 0.03], [1.4, 0.025, 0.06], 'metal'),
+  // Platform trolley parked by the scale (handle towards the hall).
   block(2.3, -15.55, 2.9, -14.2, 0.6),
   // Roller conveyor feeding the freight scale (east wall, north of the door).
   deco([7.55, 0.8, -14.0], [0.8, 0.06, 3.6], 'metal'),
   ...[-15.6, -14.6, -13.6, -12.6].map((z) => deco([7.55, 0.4, z], [0.7, 0.8, 0.06], 'metal')),
   ...Array.from({ length: 12 }, (_, i) => deco([7.55, 0.85, -15.6 + i * 0.3], [0.72, 0.05, 0.08], 'trim')),
   block(7.15, -16, 8.0, -12.2, 0.88),
-  box([7.4, 1.05, -14.9], [0.55, 0.45, 0.5], 'cardboard'),
+  dressed(box([7.4, 1.05, -14.9], [0.55, 0.45, 0.5], 'cardboard'), 'boxStack', -78, { variant: 3 }),
   // The scale's readout console (drawn by the plate element on its spawn-facing side, i.e. south,
   // 1.52 m from the centre) has no collider of its own: block it so the player can't stand inside it
   // and a prop can't be put down through it.
@@ -245,12 +202,70 @@ const solids: SolidDef[] = [
   deco([PLATE_POS[0] - 1.45, 0.004, PLATE_POS[2]], [0.12, 0.008, 3.0], 'hazard'),
   deco([PLATE_POS[0] + 1.45, 0.004, PLATE_POS[2]], [0.12, 0.008, 3.0], 'hazard'),
   // Plants.
-  ...plant(-7.5, -5.3),
-  ...plant(7.5, -8.6, 1.1),
-  ...plant(-0.9, -15.5, 1.0),
+  ...plant(-7.5, -5.3, 1.3, 0),
+  ...plant(7.5, -8.6, 1.1, 1),
+  ...plant(-0.9, -15.5, 1.0, 2),
   // Elevator alcove: hazard sill at the freight door.
   deco([8.1, 0.004, -10.4], [0.5, 0.008, 1.8], 'hazard'),
 ];
+
+// ───────────────────────────── decor (visual only) ─────────────────────────────
+// Nothing here collides. Floor-standing pieces only stand against walls, off every route the
+// solution (or a carried MVP) takes; the scale, its frame and readout, the freight door and the west
+// wall where the MVP gets shrunk stay clear.
+
+/** Shipping desk (collides as the block above): sitter on the hall side, facing the south wall. */
+const DESK = { pos: [6.5, 0.38, -6.0] as Vec3, size: [2.2, 0.76, 0.8] as Vec3 };
+/** Desk-local (lx, lz) → world, for a desk turned 180° (its front, +Z local, faces north). */
+const onDesk = (kind: DecorKind, lx: number, lz: number, opts: Omit<DecorOpts, 'onFloor'> = {}): DecorDef =>
+  onTop(kind, DESK, -lx, -lz, { ...opts, rotY: 180 + (opts.rotY ?? 0) });
+
+DECOR.push(
+  // ── Closet: records storage.
+  againstWall(A, 's', 'filingCabinet', -1.86, { variant: 0 }),
+  againstWall(A, 's', 'filingCabinet', 1.86, { variant: 2 }),
+  decor('paperStack', [-1.86, 1.32, 1.3], { rotY: 172, variant: 1, onFloor: true }),
+  decor('boxStack', [1.86, 1.32, 1.3], { size: [0.4, 0.26, 0.32], rotY: 186, variant: 7, onFloor: true }),
+  wallDecor(A, 'e', 'wallClock', -0.9, 2.55, { variant: 1 }),
+  wallDecor(A, 'w', 'pictureFrame', -1.85, 2.72, {
+    size: [0.8, 0.56, 0.04], variant: 2, label: { en: 'Retention policy: forever', ko: '보존 기한: 영구' },
+  }),
+
+  // ── Shipping desk.
+  fit('desk', DESK.pos, DESK.size, 180, { variant: 2 }),
+  onDesk('monitor', -0.25, -0.2, { rotY: 6, variant: 0, label: { en: 'TRACKING  #MVP-001\nWeight: 5,400 kg\nStatus: SCOPE CREEP', ko: '배송 조회  #MVP-001\n중량: 5,400kg\n상태: 범위 확장' } }),
+  onDesk('monitor', 0.38, -0.18, { rotY: -10, variant: 1 }),
+  onDesk('deskLamp', 0.92, -0.22, { rotY: -30, variant: 1 }),
+  onDesk('paperStack', -0.78, 0.1, { rotY: 12, variant: 0 }),
+  onDesk('deskClutter', 0.55, 0.16, { rotY: -6, variant: 2 }),
+  decor('officeChair', [6.4, 0, -6.7], { rotY: -14, variant: 1 }),
+  againstWall(B, 's', 'printer', 4.32, { variant: 0 }),
+  againstWall(B, 's', 'waterCooler', 4.96, { variant: 0 }),
+  onFloor('trashBin', 7.76, -6.76, 0, { size: [0.34, 0.56, 0.34], variant: 1 }),
+
+  // ── Parcel lockers / mail cart.
+  onFloor('trolley', 3.15, -8.35, 0, { size: [0.6, 1.0, 0.9], rotY: 90, variant: 1 }),
+  onFloor('trashBin', 1.25, -5.02, 0, { size: [0.34, 0.56, 0.34], variant: 0 }),
+  wallDecor(B, 's', 'wallClock', 0, 3.3, { size: [0.5, 0.5, 0.06], variant: 0 }),
+  wallDecor(B, 's', 'fireExtinguisher', -1.05, 0.31, { size: [0.24, 0.62, 0.24] }),
+
+  // ── Freight scale: work lights over it, trolley, conveyor.
+  fit('trolley', [2.6, 0.55, -14.875], [0.6, 1.1, 1.35], 180, { variant: 0 }),
+  decor('pendantLamp', [4.55, 4.8 - 0.65, -13.4], { size: [0.62, 1.3, 0.62], variant: 0 }),
+  decor('pendantLamp', [6.25, 4.8 - 0.65, -13.4], { size: [0.62, 1.3, 0.62], variant: 0 }),
+  wallDecor(B, 'e', 'exitSign', -10.4, 3.12, { variant: 1 }),
+  wallDecor(B, 'e', 'fireExtinguisher', -9.24, 0.31, { size: [0.24, 0.62, 0.24] }),
+
+  // ── Walls: windows, notices, a screen.
+  ...[-4.6, 0.6, 5.4].map((x, i) => decor('blinds', [x, 3.92, B.z0 - 0.04], { size: [3.16, 0.56, 0.07], variant: i === 1 ? 2 : 0 })),
+  wallDecor(B, 's', 'pictureFrame', -3.25, 2.05, {
+    size: [0.62, 0.82, 0.04], variant: 1, label: { en: 'Employee of the month: Pallet #2', ko: '이달의 사원: 2번 팔레트' },
+  }),
+  wallDecor(B, 'w', 'tvScreen', -6.55, 2.55, {
+    size: [1.3, 0.76, 0.06], variant: 2,
+    label: { en: 'INBOUND  41\nOUTBOUND  3\nMVP: OVERWEIGHT', ko: '입고  41\n출고  3\nMVP: 중량 초과' },
+  }),
+);
 
 export const level: LevelDef = {
   id: 'sc-103',
@@ -316,8 +331,13 @@ export const level: LevelDef = {
     // ── Lights (≤ 6).
     { type: 'light', pos: [0, 3.6, -2.2], color: '#ffe2b8', intensity: 7, distance: 8 },
     { type: 'light', pos: [-4.5, 4.2, -11.2], color: '#e6f0ff', intensity: 9, distance: 12 },
-    { type: 'light', pos: [5.4, 4.2, -12.6], color: '#ffe6c4', intensity: 10, distance: 11 },
+    // Under the work lamps: a warm pool on the freight scale (the goal) that the eye goes to.
+    { type: 'light', pos: [5.4, 3.3, -13.1], color: '#ffe2bc', intensity: 9, distance: 11 },
     { type: 'light', pos: [0.5, 4.2, -6.6], color: '#fff3e0', intensity: 6, distance: 10 },
+    // Desk lamp practical (shipping desk).
+    { type: 'light', pos: [7.2, 1.35, -5.9], color: '#ffc98a', intensity: 2.2, distance: 3.2 },
+
+    ...DECOR,
   ],
 };
 

@@ -4,7 +4,7 @@
  * background, image-based lighting and the post-pipeline look (exposure, grade, bloom, AO, haze).
  *
  * Two looks per preset:
- *  - 'low'  : today's tuned direct-render look (ACES on the canvas, RoomEnvironment IBL).
+ *  - 'low'  : the tuned direct-render look (ACES on the canvas, RoomEnvironment IBL).
  *  - others : HDR pipeline look. After a level is built, `captureProbe()` renders the lit level from
  *             the player's eye into a PMREM cube map and uses it as scene.environment, so reflections
  *             and the one-bounce indirect light come from THIS room (warm walls, blue carpet, the
@@ -61,7 +61,7 @@ interface Preset {
 // one cue that shows where it will land — so the day presets light from the right-rear (≈60°): shadows
 // fall to the left of objects where the player can see them, while front faces stay sunlit.
 
-/** 'low' tier: the original direct-render look (unchanged). */
+/** 'low' tier: the direct-render look (office / atrium exposure trimmed so white floors don't clip). */
 const LOW: Record<LightingPreset, Omit<Preset, 'grade' | 'probeIntensity'>> = {
   office: {
     background: '#dde5ea',
@@ -69,7 +69,7 @@ const LOW: Record<LightingPreset, Omit<Preset, 'grade' | 'probeIntensity'>> = {
     hemi: { sky: '#f2f6ff', ground: '#c9b89f', intensity: 0.68 },
     ambient: { color: '#ffffff', intensity: 0.08 },
     sun: { color: '#fff1de', intensity: 3.6, elevation: 70, azimuth: 62, shadow: 0.9 },
-    exposure: 1.05,
+    exposure: 1.0,
     envIntensity: 0.22,
     sky: 'day',
   },
@@ -99,7 +99,7 @@ const LOW: Record<LightingPreset, Omit<Preset, 'grade' | 'probeIntensity'>> = {
     hemi: { sky: '#eaf4ff', ground: '#d2c2a4', intensity: 0.72 },
     ambient: { color: '#ffffff', intensity: 0.08 },
     sun: { color: '#fff3e0', intensity: 4.0, elevation: 64, azimuth: 58, shadow: 0.9 },
-    exposure: 1.05,
+    exposure: 1.0,
     envIntensity: 0.25,
     sky: 'day',
   },
@@ -120,13 +120,15 @@ const HQ: Record<LightingPreset, Preset> = {
     sky: 'day',
     grade: {
       ...DEFAULT_GRADE,
-      exposure: 1.06,
+      // a touch under the old 1.06: the near-white tile floors and walls kept sitting at the top of
+      // the curve (flat, washed-out); a little more S-curve and warm highlights restore some depth
+      exposure: 0.98,
       toneMap: 'aces',
-      contrast: 0.18,
+      contrast: 0.24,
       saturation: 1.08,
-      shadowTint: '#f1f5ff',
-      highlightTint: '#fffaf2',
-      vignette: 0.2,
+      shadowTint: '#eef3ff',
+      highlightTint: '#fff6ec',
+      vignette: 0.22,
       grain: 0.022,
       bloom: 1.6,
       bloomThreshold: 2.0,
@@ -204,13 +206,13 @@ const HQ: Record<LightingPreset, Preset> = {
     sky: 'day',
     grade: {
       ...DEFAULT_GRADE,
-      exposure: 1.05,
+      exposure: 0.99,
       toneMap: 'aces',
-      contrast: 0.16,
+      contrast: 0.21,
       saturation: 1.08,
       shadowTint: '#eef4ff',
-      highlightTint: '#fffaf0',
-      vignette: 0.18,
+      highlightTint: '#fff7ec',
+      vignette: 0.2,
       grain: 0.02,
       bloom: 1.4,
       bloomThreshold: 2.2,

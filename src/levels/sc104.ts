@@ -25,8 +25,10 @@
  * under the bench (same niche: broadside pick-up only). Strand ruler 1 on the landing: bridge with
  * the spare. Strand it past the trench: jump in (back to the workshop), bridge with the spare, reuse it.
  */
-import type { LevelDef, MaterialName, SolidDef, SolveStep, Vec3 } from '../types';
-import { box, exitAt, pit, prop, room, wallSign, type RoomSpec } from './builders';
+import type { DecorDef, DecorKind, LevelDef, MaterialName, SolidDef, SolveStep, Vec3 } from '../types';
+import {
+  againstWall, box, decor, exitAt, onFloor, pit, prop, room, wallDecor, wallSign, type DecorOpts, type RoomSpec,
+} from './builders';
 
 // ───────────────────────────── layout ─────────────────────────────
 
@@ -57,32 +59,46 @@ const deco = (pos: Vec3, size: Vec3, m: MaterialName): SolidDef => box(pos, size
 const block = (x0: number, z0: number, x1: number, z1: number, h: number, y0 = 0): SolidDef =>
   box([(x0 + x1) / 2, y0 + h / 2, (z0 + z1) / 2], [x1 - x0, h, z1 - z0], 'metal', { visible: false });
 
-/** Tall steel cabinet (static), doors facing +X (east) when `faceX` = 1. */
-function steelCabinet(x0: number, z0: number, x1: number, z1: number, h: number, faceX: 1 | -1): SolidDef[] {
-  const fx = faceX === 1 ? x1 + 0.006 : x0 - 0.006;
-  const cz = (z0 + z1) / 2;
-  const w = z1 - z0;
-  return [
-    box([(x0 + x1) / 2, h / 2, cz], [x1 - x0, h, w], 'metal'),
-    deco([fx, h / 2, cz], [0.012, h - 0.1, 0.012], 'trim'),
-    deco([fx, h * 0.55, cz - 0.08], [0.02, 0.18, 0.025], 'trim'),
-    deco([fx, h * 0.55, cz + 0.08], [0.02, 0.18, 0.025], 'trim'),
-    deco([fx, h - 0.25, cz], [0.012, 0.1, w * 0.6], 'hazard'),
-  ];
+/** Every decor (visual-only furniture) of the level, collected while the solids are built. */
+const DECOR: DecorDef[] = [];
+type FitOpts = Omit<DecorOpts, 'size' | 'onFloor' | 'collide' | 'rotY'>;
+
+/**
+ * A decor model fitted to the box `pos`/`size` (world extents), its front turned to `rotY`
+ * (0 faces +Z / south; ±90 swap the box's x and z extents into the model's frame).
+ */
+function fit(kind: DecorKind, pos: Vec3, size: Vec3, rotY = 0, opts: FitOpts = {}): DecorDef {
+  const side = Math.abs(Math.round(rotY)) % 180 === 90;
+  return decor(kind, pos, { ...opts, size: side ? [size[2], size[1], size[0]] : size, rotY, onFloor: false });
 }
 
-/** Server rack: dark cabinet with blinking-LED strips on the face pointing to −X. */
-function rack(x: number, z: number): SolidDef[] {
-  const out: SolidDef[] = [box([x, 1.05, z], [0.9, 2.1, 0.7], 'trim')];
-  for (let i = 0; i < 6; i++) out.push(deco([x - 0.455, 0.35 + i * 0.28, z], [0.012, 0.04, 0.5 - (i % 3) * 0.08], 'lightPanel'));
-  return out;
+/** Furniture box → detailed model: the box keeps colliding (hidden), the decor draws it. */
+function dressed(s: SolidDef, kind: DecorKind, rotY = 0, opts: FitOpts = {}): SolidDef {
+  DECOR.push(fit(kind, s.pos, s.size, rotY, opts));
+  return { ...s, visible: false };
 }
 
-/** A run of overhead pipe along X or Z at height y. */
-function pipe(a: number, b: number, fixed: number, y: number, alongX: boolean, d = 0.16, m: MaterialName = 'metal'): SolidDef {
-  return alongX
-    ? deco([(a + b) / 2, y, fixed], [Math.abs(b - a), d, d], m)
-    : deco([fixed, y, (a + b) / 2], [d, d, Math.abs(b - a)], m);
+/** Tall steel tool locker (static), doors facing +X (east) when `faceX` = 1. */
+function steelCabinet(x0: number, z0: number, x1: number, z1: number, h: number, faceX: 1 | -1): SolidDef {
+  return dressed(box([(x0 + x1) / 2, h / 2, (z0 + z1) / 2], [x1 - x0, h, z1 - z0], 'metal'), 'locker', faceX === 1 ? 90 : -90, { variant: 0, color: '#56616b' });
+}
+
+/** Server rack with blinking LEDs, its front facing −X. */
+function rack(x: number, z: number, variant = 0): SolidDef {
+  return dressed(box([x, 1.05, z], [0.9, 2.1, 0.7], 'trim'), 'serverRack', -90, { variant });
+}
+
+/**
+ * A run of round ductwork along X or Z, centre height `y` (diameter `d`), hung from the ceiling at
+ * `HGT` (hangers ≤ 0.3 m: a pipe hung lower is raised to 0.3 m under the ceiling).
+ */
+function pipe(a: number, b: number, fixed: number, y: number, alongX: boolean, d = 0.16, variant = 0): void {
+  const hang = Math.min(0.3, Math.max(0.02, HGT - (y + d / 2)));
+  const h = d + 2 * hang;
+  const cy = HGT - h / 2;
+  const len = Math.abs(b - a);
+  const mid = (a + b) / 2;
+  DECOR.push(decor('ductPipe', alongX ? [mid, cy, fixed] : [fixed, cy, mid], { size: alongX ? [len, h, d] : [d, h, len], variant }));
 }
 
 /**
@@ -171,30 +187,19 @@ const solids: SolidDef[] = [
   // Shelf over the bench (colliding), overhanging the bench front so nobody can perch on its edge.
   box([-3.5, SHELF_Y + 0.02, -4.0], [1.0, 0.04, 2.6], 'wood'),
   ...[-5.15, -2.85].map((z) => deco([-3.9, SHELF_Y - 0.1, z], [0.18, 0.18, 0.03], 'metal')),
-  box([-3.7, SHELF_Y + 0.17, -4.75], [0.32, 0.26, 0.36], 'cardboard'),
-  box([-3.75, SHELF_Y + 0.13, -3.3], [0.2, 0.18, 0.2], 'wallAccent'),
-  deco([-3.98, 1.51, -4.0], [0.03, 0.78, 2.4], 'cork'),
-  // Tool silhouettes on the pegboard.
-  deco([-3.96, 1.55, -4.7], [0.02, 0.6, 0.06], 'trim'),
-  deco([-3.96, 1.8, -4.7], [0.02, 0.1, 0.22], 'trim'),
-  deco([-3.96, 1.45, -4.2], [0.02, 0.5, 0.05], 'hazard'),
-  deco([-3.96, 1.5, -3.5], [0.02, 0.06, 0.5], 'metal'),
-  deco([-3.96, 1.4, -3.0], [0.02, 0.45, 0.12], 'wallAccent'),
-  ...steelCabinet(-4, -6.1, -3.2, -5.3, 2.3, 1),
-  ...steelCabinet(-4, -2.7, -3.2, -1.9, 2.3, 1),
-  // Toolbox and a mop bucket by the east wall, shelving with spare parts.
-  box([3.5, 0.25, -1.4], [0.7, 0.5, 0.45], 'wallAccent'),
-  deco([3.5, 0.53, -1.4], [0.5, 0.06, 0.08], 'trim'),
-  box([3.6, 0.2, -3.2], [0.45, 0.4, 0.45], 'hazard'),
-  ...[-6.6, -5.0].map((z) => box([3.6, 0.6, z], [0.8, 1.2, 1.4], 'cardboard')),
-  box([3.55, 1.45, -5.8], [0.7, 0.5, 0.9], 'cardboard'),
+  dressed(box([-3.7, SHELF_Y + 0.17, -4.75], [0.32, 0.26, 0.36], 'cardboard'), 'boxStack', 90, { variant: 3 }),
+  dressed(box([-3.75, SHELF_Y + 0.13, -3.3], [0.2, 0.18, 0.2], 'wallAccent'), 'boxStack', 84, { variant: 5 }),
+  steelCabinet(-4, -6.1, -3.2, -5.3, 2.3, 1),
+  steelCabinet(-4, -2.7, -3.2, -1.9, 2.3, 1),
+  // Tool chest, a mop bucket and stacked spare parts by the east wall.
+  dressed(box([3.5, 0.25, -1.4], [0.7, 0.5, 0.45], 'wallAccent'), 'filingCabinet', -90, { color: '#c7382b' }),
+  dressed(box([3.6, 0.2, -3.2], [0.45, 0.4, 0.45], 'hazard'), 'trashBin', -90, { variant: 0, color: '#e8b03a' }),
+  deco([3.55, 0.78, -3.2], [0.03, 0.95, 0.03], 'wood'),
+  deco([3.55, 0.37, -3.2], [0.16, 0.05, 0.12], 'cardboard'),
+  ...[-6.6, -5.0].map((z, i) => dressed(box([3.6, 0.6, z], [0.8, 1.2, 1.4], 'cardboard'), 'boxStack', -90, { variant: 6 + i })),
+  dressed(box([3.55, 1.45, -5.8], [0.7, 0.5, 0.9], 'cardboard'), 'boxStack', -94, { variant: 2 }),
   // Safety rail stubs at the near edge corners (keep the middle clear for bridges).
   ...[-3.7, 3.7].map((x) => box([x, 0.55, -7.85], [0.12, 1.1, 0.12], 'hazard')),
-  // Overhead pipes along the hall.
-  pipe(-19, 0, -3.5, 4.9, false, 0.22),
-  pipe(-19, 0, -3.1, 5.05, false, 0.14, 'wallAccent'),
-  pipe(-19, 0, 3.4, 4.95, false, 0.18),
-  pipe(-4, 4, -10.5, 5.2, true, 0.12, 'trim'),
   // Steel beam over the near edge carrying the MIND THE GAP sign.
   deco([0, HGT - 0.2, -7.9], [8, 0.4, 0.3], 'metal'),
   ...[-0.9, 0.9].map((x) => deco([x, (3.8 + HGT - 0.4) / 2, -7.9], [0.03, HGT - 0.4 - 3.8, 0.03], 'trim')),
@@ -205,29 +210,76 @@ const solids: SolidDef[] = [
   band('n', H, -4, 4),
 
   // ── Landing (north of gap 1): lockers, a Facilities door that's (very) locked.
-  ...[-3.3, -2.6, -1.9].flatMap((x) => [
-    box([x, 1.0, -18.72], [0.66, 2.0, 0.55], 'metal'),
-    deco([x, 1.55, -18.44], [0.4, 0.04, 0.012], 'trim'),
-    deco([x, 1.45, -18.44], [0.4, 0.04, 0.012], 'trim'),
-    deco([x + 0.22, 1.0, -18.44], [0.03, 0.14, 0.012], 'trim'),
-  ]),
+  ...[-3.3, -2.6, -1.9].map((x, i) => dressed(box([x, 1.0, -18.72], [0.66, 2.0, 0.55], 'metal'), 'locker', 0, { variant: 1 + i * 2, color: '#2a7c78' })),
   deco([1.8, 1.2, -18.99], [1.2, 2.4, 0.03], 'metal'),
   deco([1.8, 2.45, -18.98], [1.3, 0.1, 0.04], 'trim'),
-  box([3.55, 0.45, -18.4], [0.8, 0.9, 1.1], 'cardboard'),
+  dressed(box([3.55, 0.45, -18.4], [0.8, 0.9, 1.1], 'cardboard'), 'boxStack', -90, { variant: 4 }),
 
   // ── Cable trench: cable trays across the chasm, racks on the far side.
   ...[-14.2, -17.8].map((z) => deco([9.6, 4.6, z], [6.6, 0.06, 0.5], 'metal')),
   ...[-14.2, -17.8].flatMap((z) => [7.2, 9.6, 12.0].map((x) => deco([x, 5.05, z], [0.04, 0.9, 0.04], 'metal'))),
   ...[-14.2, -17.8].map((z) => deco([9.6, 4.68, z], [6.5, 0.1, 0.4], 'trim')),
-  ...rack(17.4, -14.0), ...rack(17.4, -18.0),
-  box([13.4, 0.5, -18.6], [1.0, 1.0, 0.7], 'cardboard'),
-  box([13.3, 1.25, -18.6], [0.7, 0.5, 0.6], 'cardboard'),
-  box([5.4, 0.35, -18.6], [1.6, 0.7, 0.7], 'metal'),
-  deco([5.4, 0.72, -18.6], [1.5, 0.04, 0.6], 'hazard'),
-  pipe(4.2, 18, -13.3, 5.0, true, 0.2),
-  pipe(4.2, 18, -18.7, 4.8, true, 0.16, 'wallAccent'),
+  rack(17.4, -14.0, 1), rack(17.4, -18.0, 0),
+  dressed(box([13.4, 0.5, -18.6], [1.0, 1.0, 0.7], 'cardboard'), 'boxStack', 0, { variant: 8 }),
+  dressed(box([13.3, 1.25, -18.6], [0.7, 0.5, 0.6], 'cardboard'), 'boxStack', 4, { variant: 9 }),
+  dressed(box([5.4, 0.35, -18.6], [1.6, 0.7, 0.7], 'metal'), 'workbench', 0, { variant: 2 }),
   band('n', T, 4.2, 18), band('s', T, 4.2, 18),
 ];
+
+// ───────────────────────────── decor (visual only) ─────────────────────────────
+// Nothing here collides. Floor-standing pieces stand against walls, off every route the solution
+// (or a carried / rotated / enlarged ruler) takes; both chasms, their lips, the bench niche and the
+// line of sight across each gap stay clear.
+
+// Ductwork under the ceiling. The hall runs are split at the MIND THE GAP beam (they pass through it).
+for (const [x, d, v] of [[-3.5, 0.22, 0], [-3.1, 0.14, 0], [3.4, 0.18, 1]] as const) {
+  pipe(-19, -8.05, x, 4.9, false, d, v);
+  pipe(-7.75, 0, x, 4.9, false, d, v);
+}
+pipe(-4, 4, -10.5, 5.32, true, 0.12);
+pipe(4.2, 18, -13.3, 5.0, true, 0.2);
+pipe(4.2, 18, -18.7, 4.8, true, 0.16, 1);
+// Services exposed in both chasms (depth cue): runs along the pit walls, below the floor.
+/** A wall-hugging run (no hangers) inside a chasm, centre (x|z fixed, y), diameter d. */
+const pitRun = (a: number, b: number, fixed: number, y: number, alongX: boolean, d: number, variant = 0): DecorDef =>
+  decor('ductPipe', alongX ? [(a + b) / 2, y, fixed] : [fixed, y, (a + b) / 2], { size: alongX ? [Math.abs(b - a), d, d] : [d, d, Math.abs(b - a)], variant });
+DECOR.push(
+  pitRun(HOLE1.z0, HOLE1.z1, HOLE1.x0 + 0.16, -0.75, false, 0.26),
+  pitRun(HOLE1.z0, HOLE1.z1, HOLE1.x0 + 0.13, -1.25, false, 0.18, 1),
+  pitRun(HOLE1.z0, HOLE1.z1, HOLE1.x1 - 0.14, -0.95, false, 0.22),
+  pitRun(HOLE2.x0, HOLE2.x1, HOLE2.z0 + 0.16, -0.8, true, 0.26),
+  pitRun(HOLE2.x0, HOLE2.x1, HOLE2.z0 + 0.13, -1.3, true, 0.18, 1),
+  pitRun(HOLE2.x0, HOLE2.x1, HOLE2.z1 - 0.14, -1.0, true, 0.22),
+);
+
+/** Workshop interior as a room rect (for wall-mounted decor). */
+const WS = { x0: H.x0, z0: -8, x1: H.x1, z1: H.z1 };
+
+DECOR.push(
+  // ── Workshop: tools over the bench (the ruler's mat stays clear), storage behind the spawn.
+  ...[-4.62, -3.38].map((z, i) => wallDecor(H, 'w', 'toolPegboard', z, 1.5, { size: [1.12, 0.74, 0.05], variant: i })),
+  decor('deskLamp', [-3.6, BENCH_TOP, -5.08], { rotY: 70, variant: 2, onFloor: true }),
+  decor('paperStack', [-3.55, BENCH_TOP, -2.92], { rotY: 96, onFloor: true }),
+  wallDecor(H, 'e', 'toolPegboard', -1.45, 1.45, { size: [1.2, 0.9, 0.06], variant: 2 }),
+  againstWall(H, 'e', 'fireExtinguisher', -2.35, { size: [0.24, 0.62, 0.24], gap: 0.04 }),
+  againstWall(WS, 's', 'shelfUnit', 2.9, { size: [1.2, 1.95, 0.45], variant: 0 }),
+  onFloor('trashBin', 1.85, -0.26, 0, { size: [0.36, 0.6, 0.36], variant: 1 }),
+  onFloor('trolley', -3.55, -0.9, 0, { size: [0.6, 1.0, 0.9], variant: 1, color: '#3a3f46' }),
+  wallDecor(H, 's', 'wallClock', 1.2, 3.05, { size: [0.44, 0.44, 0.06], variant: 1 }),
+
+  // ── Landing: locker bay, the locked Facilities door, the way out.
+  onFloor('bench', -2.6, -17.95, 0, { size: [1.9, 0.45, 0.4], variant: 0 }),
+  againstWall(H, 'n', 'fireExtinguisher', 0.95, { size: [0.24, 0.62, 0.24], gap: 0.04 }),
+  wallDecor(H, 'n', 'wallClock', -0.2, 3.0, { size: [0.44, 0.44, 0.06], variant: 0 }),
+  wallDecor(H, 'w', 'pictureFrame', -17.7, 1.95, {
+    size: [0.62, 0.84, 0.04], variant: 0, label: { en: 'Days since last gap incident: 0', ko: '마지막 간극 사고 이후: 0일' },
+  }),
+  wallDecor(H, 'e', 'exitSign', -16, 2.86, { variant: 1 }),
+
+  // ── Trench, far side: a server aisle leading to the elevator.
+  ...[14.45, 15.1].map((x, i) => againstWall(T, 'n', 'serverRack', x, { size: [0.62, 2.0, 0.95], variant: i, gap: 0.03 })),
+  ...[14.45, 15.1].map((x, i) => againstWall(T, 's', 'serverRack', x, { size: [0.62, 2.0, 0.95], variant: i + 1, gap: 0.03 })),
+);
 
 export const level: LevelDef = {
   id: 'sc-104',
@@ -298,6 +350,10 @@ export const level: LevelDef = {
     { type: 'light', pos: [0, 4.2, -16.5], color: '#ffe8c8', intensity: 8, distance: 10 },
     { type: 'light', pos: [9.6, 4.3, -16], color: '#9fd8ff', intensity: 9, distance: 12 },
     { type: 'light', pos: [16.0, 3.8, -16], color: '#ffe0b0', intensity: 7, distance: 9 },
+    // Bench lamp practical: a warm pool on the ruler's cutting mat (the first thing to pick up).
+    { type: 'light', pos: [-3.3, 1.4, -4.75], color: '#ffcf96', intensity: 2.4, distance: 3.2 },
+
+    ...DECOR,
   ],
 };
 

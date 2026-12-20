@@ -16,9 +16,10 @@
  * The vault floor is entirely scale (any box that gets in counts) and there are six boxes plus a
  * cabinet on hand, so even wasteful deposits can't leave the vault short.
  */
-import type { LevelDef, SolidDef, SolveStep, Vec3 } from '../types';
+import type { DecorDef, DecorKind, LevelDef, SolidDef, SolveStep, Vec3 } from '../types';
 import {
-  box, boxFromTo, doorFor, exitAt, lightPanels, plate, prop, room, stairs, wall, wallSign, type RoomSpec,
+  againstWall, box, boxFromTo, decor, deskSet, doorFor, dress, exitAt, lightPanels, onFloor, plate, prop, room, stairs, wall,
+  wallDecor, wallSign, type DecorOpts, type RoomSpec,
 } from './builders';
 
 // ───────────────────────────── layout ─────────────────────────────
@@ -171,6 +172,172 @@ function shelf(x: number, z: number, len: number, h: number, alongX = false, y =
   return out;
 }
 
+// ───────────────────────────── set dressing ─────────────────────────────
+// Furniture boxes keep colliding exactly as before but are hidden; detailed decor models (fitted to the
+// same bounds) draw them. Everything else here is visual only (decor never collides).
+
+type DressOpts = Omit<DecorOpts, 'size' | 'onFloor' | 'collide'>;
+type Dressed = { solids: SolidDef[]; decor: DecorDef[] };
+
+/** Bounds of a set of unrotated boxes. */
+function bounds(parts: SolidDef[]): { pos: Vec3; size: Vec3 } {
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (const s of parts) for (let i = 0; i < 3; i++) {
+    lo[i] = Math.min(lo[i], s.pos[i] - s.size[i] / 2);
+    hi[i] = Math.max(hi[i], s.pos[i] + s.size[i] / 2);
+  }
+  return { pos: [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2], size: [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]] };
+}
+
+/** Hide a multi-box furniture cluster (it still collides) and draw ONE decor model fitted to its bounds. */
+function dressAll(parts: SolidDef[], kind: DecorKind, opts: DressOpts = {}): Dressed {
+  const b = bounds(parts);
+  return { solids: parts.map((s) => ({ ...s, visible: false })), decor: [decor(kind, b.pos, { ...opts, size: b.size, onFloor: false })] };
+}
+
+/**
+ * Hide a long box cluster (shelving run) and draw it as `n` decor units side by side along its long
+ * horizontal axis (the models face ±the short axis; `rotY` picks which side is the front).
+ */
+function dressRow(parts: SolidDef[], kind: DecorKind, n: number, opts: DressOpts & { variants?: number[] } = {}): Dressed {
+  const b = bounds(parts);
+  const alongX = b.size[0] >= b.size[2];
+  const len = alongX ? b.size[0] : b.size[2];
+  const u = len / n;
+  const out: DecorDef[] = [];
+  for (let i = 0; i < n; i++) {
+    const o = -len / 2 + u * (i + 0.5);
+    const pos: Vec3 = alongX ? [b.pos[0] + o, b.pos[1], b.pos[2]] : [b.pos[0], b.pos[1], b.pos[2] + o];
+    const size: Vec3 = alongX ? [u, b.size[1], b.size[2]] : [u, b.size[1], b.size[0]];
+    const variant = opts.variants ? opts.variants[i % opts.variants.length] : opts.variant;
+    out.push(decor(kind, pos, { ...opts, variant, size, rotY: opts.rotY ?? (alongX ? 0 : 90), onFloor: false }));
+  }
+  return { solids: parts.map((s) => ({ ...s, visible: false })), decor: out };
+}
+
+function merge(...d: Dressed[]): Dressed {
+  return { solids: d.flatMap((x) => x.solids), decor: d.flatMap((x) => x.decor) };
+}
+
+function dressOne(s: SolidDef, kind: DecorKind, opts: DressOpts = {}): Dressed {
+  const r = dress(s, kind, opts);
+  return { solids: [r.solid], decor: [r.decor] };
+}
+
+/** Reception: waiting sofas, the forms table, cooler, plants. */
+const RECEPTION = merge(
+  dressAll(bench(-2.4, -3.6, 2.4, 's'), 'sofa', { rotY: 180, variant: 1, color: '#b45a44' }),
+  dressAll(bench(2.4, -3.6, 2.4, 's'), 'sofa', { rotY: 180, variant: 1, color: '#b45a44' }),
+  dressOne(box([-4.4, 0.35, -5.8], [0.8, 0.7, 0.8], 'wood'), 'desk', { variant: 1, rotY: 90 }), // forms table
+  dressAll([box([4.55, 0.45, -1.0], [0.4, 0.9, 0.4], 'metal'), box([4.55, 1.12, -1.0], [0.3, 0.44, 0.3], 'glass')], 'waterCooler', { rotY: -90 }),
+  dressAll(plant(-4.5, -0.5), 'plant', { variant: 1 }),
+  dressAll(plant(4.5, -7.5, 1.5), 'tallPlant', { variant: 0 }),
+);
+
+/** Express booth (seen through the glass): an abandoned desk, its chair, a plant. */
+const EXPRESS = merge(
+  dressOne(box([2.6, 0.4, -9.5], [1.6, 0.8, 0.7], 'wood'), 'desk', { rotY: 180, variant: 2 }),
+  { solids: [box([2.6, 0.5, -9.95], [0.5, 1.0, 0.08], 'trim', { visible: false })], decor: [onFloor('officeChair', 2.78, -9.72, 0, { size: [0.56, 1.0, 0.5], rotY: 8, variant: 1 })] },
+  dressAll(plant(4.3, -9.6, 0.9), 'plant', { variant: 3 }),
+);
+
+/** Archive hall, ground floor: stacks under the mezzanine, reading area, boxes waiting to be filed. */
+const STACK_VARIANTS = [[0, 2, 4, 6], [8, 10, 12, 14], [16, 18, 20, 22]];
+const ARCHIVE = merge(
+  ...[10.2, 12.2, 14.2].map((x, i) => dressRow(shelf(x, -10.6, 4.0, 2.4), 'shelfUnit', 4, { color: '#7f8891', variants: STACK_VARIANTS[i] })),
+  dressAll([
+    box([10.5, 0.72, -3.6], [2.4, 0.06, 1.1], 'wood'),
+    box([9.45, 0.345, -3.6], [0.1, 0.69, 0.9], 'metal'),
+    box([11.55, 0.345, -3.6], [0.1, 0.69, 0.9], 'metal'),
+  ], 'meetingTable', { variant: 1 }),
+  dressAll(chair(9.9, -2.75, 's'), 'officeChair', { rotY: 186, variant: 0 }),
+  dressAll(chair(11.1, -2.75, 's'), 'officeChair', { rotY: 172, variant: 0 }),
+  dressAll(chair(9.9, -4.45, 'n'), 'officeChair', { rotY: -5, variant: 0 }),
+  dressAll(chair(11.1, -4.45, 'n'), 'officeChair', { rotY: 9, variant: 0 }),
+  dressAll([box([7.0, 0.25, -6.2], [0.6, 0.5, 0.45], 'cardboard'), box([7.05, 0.7, -6.2], [0.55, 0.4, 0.42], 'cardboard')], 'boxStack', { variant: 1 }),
+  dressAll([box([7.7, 0.25, -6.3], [0.6, 0.5, 0.45], 'cardboard')], 'boxStack', { variant: 4 }),
+  dressAll(plant(6.0, -0.6, 1.6), 'tallPlant', { variant: 1 }),
+  dressAll(plant(7.4, -0.6, 1.2), 'plant', { variant: 2 }),
+);
+
+/** Mezzanine: wall shelving and the TPS desk. */
+const MEZZ = merge(
+  dressRow(shelf(10.7, -12.62, 2.6, 2.2, true, MZ), 'bookshelf', 2, { variants: [1, 5] }),
+  dressRow(shelf(15.9, -12.62, 2.0, 2.2, true, MZ), 'bookshelf', 2, { variants: [9, 13] }),
+  // the desk box is exactly deskSet's desk: hide it and let the set draw desk, chair, screens, lamp
+  { solids: [box([11.4, MZ + 0.375, -8.4], [1.6, 0.75, 0.8], 'wood', { visible: false })], decor: deskSet(11.4, -8.4, { rotY: 180, floorY: MZ, variant: 1, label: { en: 'TPS REPORT v38', ko: 'TPS 보고서 v38' } }) },
+);
+
+/**
+ * Handrail + posts along the open (west) side of the stairs: non-colliding visual solids following the
+ * nosing line (0.15 m rise / 0.26 m run → 30°), 0.9 m above it.
+ */
+const STAIR_Z0 = -7.4 + STAIR_N * STAIR_RUN;
+const RISE = MZ / STAIR_N;
+const RAIL_X = 15.66;
+const nosingY = (z: number): number => RISE + ((STAIR_Z0 - z) / STAIR_RUN) * RISE;
+const RAIL_LEN = Math.hypot((STAIR_N - 1) * STAIR_RUN, (STAIR_N - 1) * RISE);
+const STAIR_RAIL: SolidDef[] = [
+  box([RAIL_X, nosingY(STAIR_Z0 - ((STAIR_N - 1) * STAIR_RUN) / 2) + 0.92, STAIR_Z0 - ((STAIR_N - 1) * STAIR_RUN) / 2], [0.05, 0.05, RAIL_LEN],
+    'metal', { collide: false, rot: [(Math.atan2(RISE, STAIR_RUN) * 180) / Math.PI, 0, 0] }),
+  ...[0, 4, 8, 12, 16, 20, 23].map((i) => {
+    const zc = STAIR_Z0 - (i + 0.5) * STAIR_RUN;
+    const top = (i + 1) * RISE;
+    const h = nosingY(zc) + 0.92 - top;
+    return box([RAIL_X, top + h / 2, zc], [0.04, h, 0.04], 'metal', { collide: false });
+  }),
+];
+
+/** Pure set dressing (no colliders anywhere). */
+const SET: DecorDef[] = [
+  // ── Reception
+  wallDecor(A, 'n', 'wallClock', 0.2, 2.68, { size: [0.42, 0.42, 0.06] }),
+  againstWall(A, 'e', 'vendingMachine', -2.15, { variant: 1 }),
+  wallDecor(A, 'e', 'fireExtinguisher', -5.3, 0.72, { rotY: -90 }),
+  wallDecor(A, 's', 'blinds', -2.6, 2.17, { size: [2.7, 0.56, 0.07] }),
+  wallDecor(A, 's', 'blinds', 2.6, 2.17, { size: [2.7, 0.56, 0.07] }),
+  wallDecor(A, 'w', 'blinds', -4, 2.17, { size: [3.1, 0.56, 0.07] }),
+  wallDecor(A, 'w', 'pictureFrame', -1.2, 1.75, { size: [0.56, 0.72, 0.04], variant: 2, label: { en: 'OUR VALUES: PATIENCE', ko: '우리의 가치: 인내' } }),
+  againstWall(A, 'w', 'printer', -7.25, { variant: 0 }),
+  onFloor('trashBin', -3.95, -3.55, 0, { variant: 0 }),
+  onFloor('trashBin', 3.95, -3.55, 0, { variant: 0 }),
+  // ── Express booth: the screen faces the customers it no longer serves
+  decor('monitor', [2.2, 0.8, -9.6], { rotY: 0, variant: 0, label: { en: 'BE RIGHT BACK', ko: '곧 돌아옵니다' }, onFloor: true }),
+  decor('deskLamp', [3.25, 0.8, -9.72], { rotY: 200, variant: 1, onFloor: true }),
+  decor('paperStack', [2.85, 0.8, -9.35], { rotY: 12, variant: 2, onFloor: true }),
+  onFloor('trashBin', 1.55, -9.45, 0, { variant: 1 }),
+  onFloor('boxStack', 0.6, -9.55, 0, { size: [0.7, 0.85, 0.55], variant: 7 }),
+  // ── Archive hall
+  decor('rug', [10.5, 0, -3.6], { size: [3.8, 0.012, 2.8], variant: 1 }),
+  decor('pendantLamp', [9.95, HB - 2.7, -3.6], { size: [0.42, 5.4, 0.42], variant: 1 }),
+  decor('pendantLamp', [11.05, HB - 2.7, -3.6], { size: [0.42, 5.4, 0.42], variant: 1 }),
+  decor('deskLamp', [9.75, 0.75, -3.95], { rotY: 20, variant: 2, onFloor: true }),
+  decor('deskLamp', [11.3, 0.75, -3.25], { rotY: 200, variant: 2, onFloor: true }),
+  decor('paperStack', [10.2, 0.75, -3.4], { rotY: -8, variant: 0, onFloor: true }),
+  decor('paperStack', [10.95, 0.75, -3.85], { rotY: 25, variant: 3, onFloor: true }),
+  decor('laptop', [10.55, 0.75, -3.9], { rotY: 4, variant: 1, onFloor: true }),
+  ...[-7.1, -6.64, -6.18, -5.72].map((z, i) => againstWall(B, 'w', 'filingCabinet', z, { variant: i % 2 })),
+  onFloor('trolley', 8.45, -6.55, 0, { rotY: 0, variant: 1 }),
+  // records cabinets + copier under the mezzanine (east wall)
+  ...[-12.45, -11.99, -11.53, -11.07, -10.61, -10.15].map((z, i) => againstWall(B, 'e', 'filingCabinet', z, { variant: 2 + (i % 2) })),
+  againstWall(B, 'e', 'printer', -9.2, { size: [0.7, 1.15, 0.62], variant: 1 }),
+  // portraits up the stairs, a clock and "employee of the month" frames on the south wall
+  wallDecor(B, 'e', 'pictureFrame', -2.6, 2.45, { size: [0.6, 0.8, 0.04], variant: 0 }),
+  wallDecor(B, 'e', 'pictureFrame', -4.5, 3.55, { size: [0.6, 0.8, 0.04], variant: 1 }),
+  wallDecor(B, 's', 'pictureFrame', 9.4, 1.75, { size: [0.5, 0.66, 0.04], variant: 3, label: { en: 'EMPLOYEE OF THE MONTH', ko: '이달의 직원' } }),
+  wallDecor(B, 's', 'pictureFrame', 10.4, 1.75, { size: [0.5, 0.66, 0.04], variant: 3, label: { en: 'ALSO EMPLOYEE OF THE MONTH', ko: '역시 이달의 직원' } }),
+  wallDecor(B, 's', 'pictureFrame', 11.4, 1.75, { size: [0.5, 0.66, 0.04], variant: 3, label: { en: 'STILL EMPLOYEE OF THE MONTH', ko: '여전히 이달의 직원' } }),
+  wallDecor(B, 's', 'wallClock', 13.2, 2.7, { size: [0.5, 0.5, 0.06], variant: 1 }),
+  // ── Mezzanine
+  ...[-11.85, -11.39, -10.93, -10.47, -10.01].map((z, i) => againstWall({ ...B, y: MZ }, 'e', 'filingCabinet', z, { variant: i % 2 })),
+  onFloor('tallPlant', 5.75, -7.95, MZ, { size: [0.7, 1.7, 0.7], variant: 2 }),
+  onFloor('trashBin', 10.35, -8.3, MZ, { variant: 1 }),
+  wallDecor(B, 'n', 'wallClock', 10.7, MZ + 2.8, { size: [0.46, 0.46, 0.06] }),
+  // ── NEXT SPRINT lobby: plants either side of the lift
+  onFloor('plant', 12.68, -15.85, MZ, { size: [0.45, 0.95, 0.45], variant: 4 }),
+  onFloor('plant', 14.72, -15.85, MZ, { size: [0.45, 0.95, 0.45], variant: 5 }),
+];
+
 // ───────────────────────────── props ─────────────────────────────
 
 const form = prop('form', 'crate', -4.4, -5.8, { y: 0.7, label: { en: 'FORM 27-B', ko: '서식 27-B' } });
@@ -209,22 +376,15 @@ export const level: LevelDef = {
     box([-2.6, 1.7, 0.32], [3.0, 1.9, 0.06], 'skyWindow', { collide: false }),
     box([2.6, 1.7, 0.32], [3.0, 1.9, 0.06], 'skyWindow', { collide: false }),
     box([-5.32, 1.7, -4], [0.06, 1.9, 3.4], 'skyWindow', { collide: false }),
-    ...bench(-2.4, -3.6, 2.4, 's'),
-    ...bench(2.4, -3.6, 2.4, 's'),
-    box([-4.4, 0.35, -5.8], [0.8, 0.7, 0.8], 'wood'),          // side table with the form box
+    // waiting sofas, forms table (with the form box), water cooler, plants — hidden boxes, decor look
+    ...RECEPTION.solids,
     box([0.3, 0.6, -7.75], [0.06, 1.2, 0.06], 'metal'),       // take-a-number dispenser
     box([0.3, 1.32, -7.75], [0.28, 0.26, 0.2], 'wallAccent'),
-    box([4.55, 0.45, -1.0], [0.4, 0.9, 0.4], 'metal'),        // water cooler
-    box([4.55, 1.12, -1.0], [0.3, 0.44, 0.3], 'glass'),
-    ...plant(-4.5, -0.5),
-    ...plant(4.5, -7.5, 1.5),
     box([0.2, 1.75, -7.98], [1.1, 0.5, 0.04], 'trim', { collide: false }), // NOW SERVING board backing
     // ── Intake (sealed, behind the open window) + Express booth (behind glass)
     ...room(I),
     ...room(X),
-    box([2.6, 0.4, -9.5], [1.6, 0.8, 0.7], 'wood'),           // abandoned express desk
-    box([2.6, 0.5, -9.95], [0.5, 1.0, 0.08], 'trim'),         // empty chair back
-    ...plant(4.3, -9.6, 0.9),
+    ...EXPRESS.solids,                                         // abandoned express desk, chair, plant
     // ── Archive hall: shared A/B wall above reception and beside the vault
     boxFromTo([5.0, 0, -13.2], [5.2, HB, -8.2], 'wall'),
     boxFromTo([5.0, A.height, -8.2], [5.21, HB, 0.2], 'wall'),
@@ -251,27 +411,13 @@ export const level: LevelDef = {
     boxFromTo([5.2, MZ, -7.55], [15.6, MZ + 1.05, -7.4], 'wallAccent'),       // parapet
     boxFromTo([5.2, MZ + 1.05, -7.59], [15.6, MZ + 1.1, -7.36], 'wood'),     // parapet cap
     ...stairs({ x: 16.3, z: -7.4 + STAIR_N * STAIR_RUN, dir: 'n', width: 1.4, rise: MZ, steps: STAIR_N, run: STAIR_RUN }),
+    ...STAIR_RAIL,
     ...lightPanels(9.6, -13.0, 17.0, -7.4, MZ - MZ_T, 3.4),                   // under the mezzanine
-    // Ground-floor stacks under the mezzanine + reading area
-    ...shelf(10.2, -10.6, 4.0, 2.4),
-    ...shelf(12.2, -10.6, 4.0, 2.4),
-    ...shelf(14.2, -10.6, 4.0, 2.4),
-    box([10.5, 0.72, -3.6], [2.4, 0.06, 1.1], 'wood'),                        // reading table
-    box([9.45, 0.345, -3.6], [0.1, 0.69, 0.9], 'metal'),
-    box([11.55, 0.345, -3.6], [0.1, 0.69, 0.9], 'metal'),
-    box([10.1, 0.8, -3.7], [0.5, 0.1, 0.36], 'cardboard', { collide: false }),
-    box([11.0, 0.77, -3.45], [0.3, 0.04, 0.22], 'whiteboard', { collide: false }),
-    ...chair(9.9, -2.75, 's'), ...chair(11.1, -2.75, 's'), ...chair(9.9, -4.45, 'n'), ...chair(11.1, -4.45, 'n'),
-    // archive boxes waiting to be filed + a rolling library ladder
-    box([7.0, 0.25, -6.2], [0.6, 0.5, 0.45], 'cardboard'), box([7.05, 0.7, -6.2], [0.55, 0.4, 0.42], 'cardboard'),
-    box([7.7, 0.25, -6.3], [0.6, 0.5, 0.45], 'cardboard'),
-    box([14.2, 1.3, -8.45], [0.5, 2.6, 0.06], 'metal', { rot: [-12, 0, 0] }),
-    ...plant(6.0, -0.6, 1.6),
-    ...plant(7.4, -0.6, 1.2),
+    // Ground-floor stacks under the mezzanine, reading area, archive boxes waiting to be filed, plants
+    ...ARCHIVE.solids,
+    box([14.2, 1.3, -8.45], [0.5, 2.6, 0.06], 'metal', { rot: [-12, 0, 0] }),  // rolling library ladder
     // Mezzanine dressing: shelves along the north wall, a desk
-    ...shelf(10.7, -12.62, 2.6, 2.2, true, MZ),
-    ...shelf(15.9, -12.62, 2.0, 2.2, true, MZ),
-    box([11.4, MZ + 0.375, -8.4], [1.6, 0.75, 0.8], 'wood'),
+    ...MEZZ.solids,
     // ── NEXT SPRINT room on the mezzanine level
     ...room(E),
   ],
@@ -329,11 +475,14 @@ export const level: LevelDef = {
     }, 'memo'),
     wallSign(B, 'n', 13.7, MZ + 3.0, [1.6, 0.5], { en: 'NEXT SPRINT →', ko: 'NEXT SPRINT →' }, 'label'),
 
+    // Set dressing (visual only)
+    ...RECEPTION.decor, ...EXPRESS.decor, ...ARCHIVE.decor, ...MEZZ.decor, ...SET,
+
     // Lights
     { type: 'light', pos: [0, 3.0, -4.5], color: '#ffe8cc', intensity: 7, distance: 11 },
     { type: 'light', pos: [-2.0, 2.6, -9.3], color: '#f4f8ff', intensity: 6, distance: 6 },
     { type: 'light', pos: [7.2, 2.9, -11.7], color: '#fff2d8', intensity: 9, distance: 7 },
-    { type: 'light', pos: [11.0, 6.2, -3.5], color: '#fff1dc', intensity: 10, distance: 14 },
+    { type: 'light', pos: [10.5, 2.5, -3.6], color: '#ffd9a8', intensity: 9, distance: 10 },   // reading-lamp practical
     { type: 'light', pos: [10.5, MZ + 2.6, -10.2], color: '#ffe7c4', intensity: 8, distance: 10 },
     { type: 'light', pos: [13.7, MZ + 2.6, -14.6], color: '#d7f3ff', intensity: 6, distance: 6 },
   ],

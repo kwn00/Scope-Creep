@@ -1,6 +1,6 @@
 /** Wall / ceiling dressing: clock, picture frame, lamps, exit sign, vent grille, blinds. */
 import * as THREE from 'three';
-import { Kit, type Rect, type V3, cyl, lathe, plane, rbox, sphere, torus } from '../kit';
+import { Kit, type Rect, type V3, cyl, lathe, plane, rbox, shade, sphere, torus } from '../kit';
 import { prCrop, sr } from '../atlas';
 import { labelMaterial } from '../materials';
 import { C, type ModelOpts, accent, blob, pick } from './common';
@@ -229,11 +229,20 @@ export function blinds(k: Kit, o: ModelOpts): void {
   const bottomRail = 0.03;
   const span = h - railH - bottomRail - 0.01;
   const n = Math.max(2, Math.floor(span / pitch));
-  const tilt = 0.45 + (o.v % 2) * 0.35;
-  for (let i = 0; i < n; i++) {
-    const y = h / 2 - railH - 0.01 - (i + 0.5) * (span / n);
-    k.add(slotS, rbox(w - 0.016, 0.002, slatD, 0.0008, 1), { at: [0, y, z], rot: [tilt, 0, 0], color: col, grain: 'x', cast: true });
-  }
+  // The slats are ONE band textured with the 'louver' slat profile (one slat per v unit): real 2 mm
+  // slat geometry 2–4 cm apart shimmers into moiré a few metres away (sub-pixel stripes), the
+  // mipmapped texture resolves to a calm tone instead.
+  const bw = w - 0.016;
+  const band = plane(bw, span);
+  const buv = band.getAttribute('uv') as THREE.BufferAttribute;
+  for (let i = 0; i < buv.count; i++) buv.setXY(i, buv.getX(i) * bw, buv.getY(i) * n);
+  // (C.oak is "world wood as-is"; the untextured louver band needs the wood's own honey tone)
+  const bandCol: string | V3 = style === 1 ? '#c99a66' : col;
+  k.add('louver', band, { at: [0, h / 2 - railH - 0.01 - span / 2, z + slatD * 0.3], uv: 'keep', color: bandCol, cast: true });
+  // a closed backing band behind it (no see-through gaps at the window side)
+  const back = plane(bw, span);
+  back.rotateY(Math.PI);
+  k.add(slotS, back, { at: [0, h / 2 - railH - 0.01 - span / 2, z - slatD * 0.3], color: shade(col, 0.8), cast: false });
   k.add(slotS, rbox(w - 0.01, bottomRail, slatD * 0.9, 0.006), { at: [0, -h / 2 + bottomRail / 2, z], color: col, grain: 'x' });
   // ladder strings
   const strings = Math.max(2, Math.round(w / 0.5));

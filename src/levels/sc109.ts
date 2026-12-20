@@ -27,8 +27,8 @@
  * the engine; walking on it is fine now). Plates count only props at rest with their centre over the
  * pad: a deliverable sitting half in the safe mouth / on the counter's rim reads 0 kg on the readout.
  */
-import type { LevelDef, SolidDef, SolveStep, Vec3 } from '../types';
-import { box, boxFromTo, doorFor, exitAt, plate, prop, room, wallSign, type RoomSpec } from './builders';
+import type { DecorDef, DecorKind, LevelDef, SolidDef, SolveStep, Txt, Vec3 } from '../types';
+import { againstWall, box, boxFromTo, decor, doorFor, exitAt, onTop, plate, prop, room, wallDecor, wallSign, type RoomSpec } from './builders';
 
 // ───────────────────────────── spaces ─────────────────────────────
 const H = 4.0;
@@ -79,19 +79,50 @@ const crate = prop('crate', 'crate', 0.9, -6.0, { y: TABLE_TOP, rotY: -8, label:
 const cabinet = prop('cabinet', 'cabinet', -5.7, -10.9, { rotY: 0 });
 
 // ───────────────────────────── set dressing ─────────────────────────────
-function chair(x: number, z: number, facing: 'n' | 's'): SolidDef[] {
-  const back = facing === 'n' ? 0.26 : -0.26;
-  return [
-    box([x, 0.23, z], [0.5, 0.46, 0.5], 'wallAccent'),
-    box([x, 0.76, z + back], [0.5, 0.6, 0.06], 'trim'),
-  ];
+// Furniture keeps its original box colliders (hidden) and is drawn by detailed decor models fitted to
+// the same boxes. Everything else in DECOR is visual only (nothing collides): floor-standing extras
+// stand against walls, off every route the solution takes; the safe, the Sales bay (the box fills
+// it), the three plates and their readouts and the props on the table stay clear.
+const DECOR: DecorDef[] = [];
+
+/**
+ * Keep a furniture cluster's boxes as (hidden) colliders and draw ONE decor model fitted to their
+ * bounding box instead. Decor sizes are given before rotY, so ±90° swaps the x/z extents. `pad`
+ * widens the drawn footprint (x and z) for models that read better a little bigger than the collider.
+ */
+function furnish(boxes: SolidDef[], kind: DecorKind, rotY = 0, opts: { variant?: number; color?: string; label?: Txt; pad?: number } = {}): SolidDef[] {
+  const min: Vec3 = [Infinity, Infinity, Infinity];
+  const max: Vec3 = [-Infinity, -Infinity, -Infinity];
+  for (const b of boxes) {
+    for (let i = 0; i < 3; i++) {
+      min[i] = Math.min(min[i], b.pos[i] - b.size[i] / 2);
+      max[i] = Math.max(max[i], b.pos[i] + b.size[i] / 2);
+    }
+  }
+  const pad = opts.pad ?? 0;
+  const sx = max[0] - min[0] + pad, sy = max[1] - min[1], sz = max[2] - min[2] + pad;
+  const turned = Math.abs((Math.abs(rotY) % 180) - 90) < 1e-6;
+  DECOR.push(decor(kind, [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2], {
+    size: turned ? [sz, sy, sx] : [sx, sy, sz], rotY, variant: opts.variant, color: opts.color, label: opts.label, onFloor: false,
+  }));
+  return boxes.map((b) => ({ ...b, visible: false }));
 }
 
-function plant(x: number, z: number, h = 1.3): SolidDef[] {
-  return [
+/** Boardroom chair (seat + back boxes, still colliding) drawn as an executive chair facing the table. */
+function chair(x: number, z: number, facing: 'n' | 's', twist = 0): SolidDef[] {
+  const back = facing === 'n' ? 0.26 : -0.26;
+  return furnish([
+    box([x, 0.23, z], [0.5, 0.46, 0.5], 'wallAccent'),
+    box([x, 0.76, z + back], [0.5, 0.6, 0.06], 'trim'),
+  ], 'officeChair', (facing === 'n' ? 180 : 0) + twist, { variant: 0, pad: 0.12 });
+}
+
+/** Potted plant (pot + foliage boxes, still colliding). */
+function plant(x: number, z: number, h: number, kind: DecorKind, variant: number): SolidDef[] {
+  return furnish([
     box([x, 0.22, z], [0.5, 0.44, 0.5], 'concrete'),
     box([x, 0.44 + h / 2, z], [0.62, h, 0.62], 'grass'),
-  ];
+  ], kind, 0, { variant, pad: 0.18 });
 }
 
 const solids: SolidDef[] = [
@@ -125,38 +156,93 @@ const solids: SolidDef[] = [
   boxFromTo([-6, 0.8, 0.6], [-2.4, 3.0, 0.75], 'skyWindow', { collide: false }),
   boxFromTo([2.4, 0.8, 0.6], [6, 3.0, 0.75], 'skyWindow', { collide: false }),
 
-  // ── Conference table: solid plinth (nothing can get lost underneath) + wooden top, 4 chairs
-  boxFromTo([-2.7, 0, -6.6], [2.7, 0.69, -5.4], 'metal'),
-  boxFromTo([-3.0, 0.69, -6.9], [3.0, TABLE_TOP, -5.1], 'wood'),
-  ...chair(-2.3, -4.5, 'n'),
-  ...chair(2.3, -4.5, 'n'),
-  ...chair(-2.3, -7.5, 's'),
-  ...chair(2.3, -7.5, 's'),
+  // ── Conference table: solid plinth (nothing can get lost underneath) + top, drawn as a walnut
+  //    boardroom table; four executive chairs
+  ...furnish([
+    boxFromTo([-2.7, 0, -6.6], [2.7, 0.69, -5.4], 'metal'),
+    boxFromTo([-3.0, 0.69, -6.9], [3.0, TABLE_TOP, -5.1], 'wood'),
+  ], 'meetingTable', 0, { variant: 1 }),
+  ...chair(-2.3, -4.5, 'n', 8),
+  ...chair(2.3, -4.5, 'n', -12),
+  ...chair(-2.3, -7.5, 's', -6),
+  ...chair(2.3, -7.5, 's', 14),
 
-  // ── Legal: counter with the in-tray plate on top
-  boxFromTo([4.5, 0, -8.3], [6.5, 0.94, -6.1], 'trim'),
-  boxFromTo([4.4, 0.94, -8.4], [6.6, 1.0, -6.0], 'wood'),
-  box([6.3, 1.12, -8.2], [0.32, 0.24, 0.24], 'cardboard', { collide: false }), // paperwork (decor)
-  box([6.3, 1.27, -8.2], [0.3, 0.06, 0.22], 'whiteboard', { collide: false }),
+  // ── Legal: counter (navy cabinets, stone top) with the in-tray plate on top
+  ...furnish([
+    boxFromTo([4.5, 0, -8.3], [6.5, 0.94, -6.1], 'trim'),
+    boxFromTo([4.4, 0.94, -8.4], [6.6, 1.0, -6.0], 'wood'),
+  ], 'counter', -90, { variant: 2 }),
 
-  // ── Credenza + wall screen along the east wall (north part)
-  boxFromTo([6.45, 0, -11.6], [7.0, 0.8, -9.0], 'wood'),
-  box([6.96, 2.0, -10.3], [0.06, 1.1, 1.9], 'trim'),
-  box([6.92, 2.0, -10.3], [0.02, 0.96, 1.76], 'blueprint', { collide: false }),
+  // ── Credenza (refreshments) + wall screen along the east wall (north part)
+  ...furnish([boxFromTo([6.45, 0, -11.6], [7.0, 0.8, -9.0], 'wood')], 'counter', -90, { variant: 0, color: '#4a3b31' }),
+  ...furnish([box([6.96, 2.0, -10.3], [0.06, 1.1, 1.9], 'trim')], 'tvScreen', -90, { variant: 0 }),
 
   // ── Whiteboard on the south wall between the windows (decor)
   box([0, 1.6, -0.04], [2.2, 1.1, 0.06], 'whiteboard', { collide: false }),
 
   // ── Water cooler by the exit, plants
-  box([6.6, 0.5, -0.5], [0.4, 1.0, 0.4], 'metal'),
-  box([6.6, 1.2, -0.5], [0.3, 0.4, 0.3], 'glass'),
-  ...plant(-6.5, -0.6),
-  ...plant(6.55, -5.0, 1.0),
-  ...plant(-6.5, -11.5, 1.6),
+  ...furnish([
+    box([6.6, 0.5, -0.5], [0.4, 1.0, 0.4], 'metal'),
+    box([6.6, 1.2, -0.5], [0.3, 0.4, 0.3], 'glass'),
+  ], 'waterCooler', -90),
+  ...plant(-6.5, -0.6, 1.3, 'tallPlant', 0),
+  ...plant(6.55, -5.0, 1.0, 'plant', 0),
+  ...plant(-6.5, -11.5, 1.6, 'tallPlant', 2),
 
   // ── Exit lobby: a bench
-  boxFromTo([8.0, 0, -4.7], [9.4, 0.45, -4.25], 'wood'),
+  ...furnish([boxFromTo([8.0, 0, -4.7], [9.4, 0.45, -4.25], 'wood')], 'bench', 0, { variant: 1 }),
 ];
+
+/** Table / counter tops (world-aligned boxes) for `onTop`. */
+const TABLE = { pos: [0, TABLE_TOP / 2, -6.0] as Vec3, size: [6.0, TABLE_TOP, 1.8] as Vec3 };
+const LEGAL_TOP = { pos: [5.5, 0.5, -7.2] as Vec3, size: [2.2, 1.0, 2.4] as Vec3 };
+const CREDENZA = { pos: [6.725, 0.4, -10.3] as Vec3, size: [0.55, 0.8, 2.6] as Vec3 };
+
+DECOR.push(
+  // ── Boardroom: rug under the table, pendants over it (between the ceiling panels), a laptop at
+  //    every seat and some paperwork — all well clear of the die and the box in the middle.
+  decor('rug', [0, 0, -6.0], { size: [7.6, 0.012, 4.2], variant: 2 }),
+  ...[-2.75, 0, 2.75].map((x) => decor('pendantLamp', [x, H - 0.45, -6.0], { size: [0.5, 0.9, 0.5], variant: 0 })),
+  onTop('laptop', TABLE, -2.3, 0.48, { rotY: 6, variant: 0 }),
+  onTop('laptop', TABLE, 2.3, 0.48, { rotY: -9, variant: 1, label: { en: 'Per my last email', ko: '지난 메일 참고' } }),
+  onTop('laptop', TABLE, -2.3, -0.48, { rotY: 174, variant: 1 }),
+  onTop('laptop', TABLE, 2.3, -0.48, { rotY: 188, variant: 0, label: { en: 'Q4 FORECAST (v37)', ko: '4분기 전망 (v37)' } }),
+  onTop('paperStack', TABLE, -1.72, -0.48, { rotY: 14, variant: 0 }),
+  onTop('paperStack', TABLE, 1.76, 0.46, { rotY: -9, variant: 1 }),
+
+  // ── Legal's counter: paperwork and a lamp, off the in-tray plate (x 4.8…6.2, z −8.3…−6.9) and its
+  //    readout (south edge of the plate).
+  onTop('deskLamp', LEGAL_TOP, 0.92, -1.02, { rotY: -90, variant: 2 }),
+  onTop('paperStack', LEGAL_TOP, 0.95, -0.5, { rotY: 97, variant: 1 }),
+  onTop('paperStack', LEGAL_TOP, -0.75, 0.88, { rotY: 6, variant: 0 }),
+
+  // ── Credenza: the coffee that keeps the summit going.
+  onTop('coffeeMachine', CREDENZA, 0.02, -0.75, { rotY: -90, variant: 0 }),
+  onTop('deskClutter', CREDENZA, 0.02, -0.2, { rotY: -90, variant: 1 }),
+
+  // ── Walls: exit sign + extinguisher by the exit, a clock, art, blinds on the south windows.
+  wallDecor(R, 'e', 'exitSign', -2.5, 2.78, { variant: 0 }),
+  wallDecor(R, 'e', 'fireExtinguisher', -3.62, 0.31, { size: [0.24, 0.62, 0.24] }),
+  wallDecor(R, 'e', 'wallClock', -4.95, 2.75, { size: [0.42, 0.42, 0.06], variant: 0 }),
+  wallDecor(R, 'w', 'pictureFrame', -2.8, 1.75, {
+    size: [1.15, 0.8, 0.04], variant: 1, label: { en: 'Our values: pending sign-off', ko: '우리의 가치: 승인 대기 중' },
+  }),
+  ...[-4.2, 4.2].map((x) => wallDecor(R, 's', 'blinds', x, 2.66, { size: [3.0, 0.5, 0.07], variant: 1 })),
+  // low walnut bookcases under the south windows (below the 0.9 m sills), a plant and files on top
+  ...[-4.2, 4.2].map((x) => againstWall(R, 's', 'bookshelf', x, { size: [2.4, 0.85, 0.36], variant: 1 })),
+  decor('plant', [-5.05, 0.85, -0.2], { size: [0.36, 0.5, 0.36], variant: 2 }),
+  decor('plant', [3.35, 0.85, -0.2], { size: [0.36, 0.55, 0.36], variant: 3 }),
+  decor('paperStack', [-3.5, 0.85, -0.2], { rotY: 168, variant: 1 }),
+  decor('paperStack', [4.95, 0.85, -0.2], { rotY: 192, variant: 0 }),
+
+  // ── Exit lobby.
+  decor('tallPlant', [11.15, 0, -4.35], { size: [0.8, 1.8, 0.8], variant: 1 }),
+  decor('plant', [11.2, 0, -0.62], { size: [0.6, 1.0, 0.6], variant: 1 }),
+  wallDecor(LOBBY, 's', 'wallClock', 9.4, 2.86, { size: [0.36, 0.36, 0.06], variant: 1 }),
+  wallDecor(LOBBY, 'n', 'pictureFrame', 8.7, 1.5, {
+    size: [1.0, 0.7, 0.04], variant: 0, label: { en: 'Offsite 2019 (rescheduled)', ko: '2019 워크숍 (일정 변경)' },
+  }),
+);
 
 // ───────────────────────────── level ─────────────────────────────
 const FIN_PLATE: Vec3 = [-8.2, SAFE.y0, -6.0];
@@ -240,11 +326,15 @@ export const level: LevelDef = {
       },
     },
 
-    // mood lights (≤ 6)
+    // mood lights (≤ 6): warm pool on the boardroom table under the pendants
+    { type: 'light', pos: [0, 3.0, -6.0], color: '#ffd6a0', intensity: 5, distance: 6 },
     { type: 'light', pos: [-6.2, 2.7, -6.0], color: '#ffd9a8', intensity: 7, distance: 7 },
     { type: 'light', pos: [0, 2.9, -14.6], color: '#d8ecff', intensity: 8, distance: 8 },
     { type: 'light', pos: [5.4, 2.8, -7.2], color: '#ffe6c4', intensity: 6, distance: 7 },
     { type: 'light', pos: [9.4, 2.9, -2.5], color: '#fff0d8', intensity: 6, distance: 7 },
+
+    // furniture & set dressing (visual only)
+    ...DECOR,
   ],
 };
 

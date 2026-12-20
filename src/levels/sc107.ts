@@ -13,15 +13,107 @@
  *                   A filing cabinet doesn't fit through it… it doesn't have to: look through the
  *                   hatch and let go → a 3 m cabinet appears on the vault plate. Walk in, ride the
  *                   NEXT SPRINT elevator.
+ *
+ * Set dressing: every furniture box keeps its collider but is drawn by a decor model fitted to it
+ * (see `dressAs`); extra decor is visual only and stays out of walk lines, drop zones and the two
+ * placement sightlines (over the cage's north barrier, through the hatch).
  */
-import type { ElementDef, LevelDef, SolidDef, SolveStep, Vec3 } from '../types';
+import type { DecorDef, DecorKind, ElementDef, LevelDef, SolidDef, SolveStep, Txt, Vec3 } from '../types';
 import {
-  box, boxFromTo, doorFor, exitAt, plate, prop, room, wall, wallSign, type RoomSpec,
+  againstWall, box, boxFromTo, decor, deskSet, doorFor, exitAt, onFloor, plate, prop, room, wall, wallDecor, wallSign, type RoomSpec,
 } from './builders';
 
 const NC = { collide: false } as const;
 
-// ───────────────────────────── set-dressing helpers (static solids) ─────────────────────────────
+// ───────────────────────────── furniture → decor ─────────────────────────────
+
+/** Decor drawn in place of hidden furniture boxes (collected while the solids list is built). */
+const furniture: DecorDef[] = [];
+
+interface Bounds { min: Vec3; max: Vec3 }
+
+/** World AABB of unrotated boxes. */
+function bounds(parts: SolidDef[]): Bounds {
+  const min: Vec3 = [Infinity, Infinity, Infinity];
+  const max: Vec3 = [-Infinity, -Infinity, -Infinity];
+  for (const s of parts) {
+    for (let i = 0; i < 3; i++) {
+      min[i] = Math.min(min[i], s.pos[i] - s.size[i] / 2);
+      max[i] = Math.max(max[i], s.pos[i] + s.size[i] / 2);
+    }
+  }
+  return { min, max };
+}
+
+interface FitOpts {
+  rotY?: number;
+  variant?: number;
+  color?: string;
+  label?: Txt;
+  /** Nudge the fitted box: e.g. pull it 3 cm off a wall it touches, or let foliage grow taller. */
+  adj?: Partial<Record<'x0' | 'x1' | 'y0' | 'y1' | 'z0' | 'z1', number>>;
+}
+
+/** A decor fitted to a world AABB (rotY multiple of 90°: the extents are swapped into the model frame). */
+function fitted(kind: DecorKind, b: Bounds, o: FitOpts = {}): DecorDef {
+  const a = o.adj ?? {};
+  const min: Vec3 = [b.min[0] + (a.x0 ?? 0), b.min[1] + (a.y0 ?? 0), b.min[2] + (a.z0 ?? 0)];
+  const max: Vec3 = [b.max[0] + (a.x1 ?? 0), b.max[1] + (a.y1 ?? 0), b.max[2] + (a.z1 ?? 0)];
+  const rot = o.rotY ?? 0;
+  const side = Math.abs(Math.round(rot / 90)) % 2 === 1;
+  const ex = max[0] - min[0], ey = max[1] - min[1], ez = max[2] - min[2];
+  return decor(kind, [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2], {
+    size: side ? [ez, ey, ex] : [ex, ey, ez], rotY: rot, variant: o.variant, color: o.color, label: o.label, onFloor: false,
+  });
+}
+
+/** Keep the colliders of a furniture cluster (hidden), drop its visual-only parts. */
+function hide(parts: SolidDef[]): SolidDef[] {
+  return parts.filter((s) => s.collide !== false).map((s) => ({ ...s, visible: false }));
+}
+
+/** Hide a furniture cluster and draw one `kind` fitted to its bounds instead. */
+function dressAs(parts: SolidDef[], kind: DecorKind, o: FitOpts = {}): SolidDef[] {
+  furniture.push(fitted(kind, bounds(parts), o));
+  return hide(parts);
+}
+
+/** Hide a long cluster and draw `n` equal `kind` units along its longer horizontal axis. */
+function dressRow(parts: SolidDef[], kind: DecorKind, n: number, o: FitOpts & { each?: (i: number) => FitOpts } = {}): SolidDef[] {
+  const b = bounds(parts);
+  const a = o.adj ?? {};
+  const x0 = b.min[0] + (a.x0 ?? 0), x1 = b.max[0] + (a.x1 ?? 0), z0 = b.min[2] + (a.z0 ?? 0), z1 = b.max[2] + (a.z1 ?? 0);
+  const alongX = x1 - x0 >= z1 - z0;
+  for (let i = 0; i < n; i++) {
+    const u0 = i / n, u1 = (i + 1) / n;
+    const ub: Bounds = alongX
+      ? { min: [x0 + (x1 - x0) * u0, b.min[1], z0], max: [x0 + (x1 - x0) * u1, b.max[1], z1] }
+      : { min: [x0, b.min[1], z0 + (z1 - z0) * u0], max: [x1, b.max[1], z0 + (z1 - z0) * u1] };
+    furniture.push(fitted(kind, ub, { ...o, adj: { y0: a.y0, y1: a.y1 }, ...(o.each?.(i) ?? {}) }));
+  }
+  return hide(parts);
+}
+
+/**
+ * Desk cluster → fitted desk decor + a furnished workstation (chair, monitor(s), lamp, clutter).
+ * `rotY`: 0 = the sitter faces −Z (desk front, the sitter's side, faces +Z).
+ */
+function workstation(parts: SolidDef[], rotY: number, o: { variant?: number; monitors?: 1 | 2; label?: Txt } = {}): SolidDef[] {
+  const b = bounds(parts);
+  const side = Math.abs(Math.round(rotY / 90)) % 2 === 1;
+  const width = side ? b.max[2] - b.min[2] : b.max[0] - b.min[0];
+  const x = (b.min[0] + b.max[0]) / 2, z = (b.min[2] + b.max[2]) / 2;
+  const set = deskSet(x, z, { rotY, floorY: b.max[1] - 0.75, variant: o.variant, monitors: o.monitors, width, label: o.label });
+  // deskSet's own desk is replaced by one fitted exactly to the hidden collider
+  furniture.push(fitted('desk', b, { rotY, variant: o.variant }));
+  for (const d of set.slice(1)) {
+    if (d.kind === 'officeChair') d.pos[1] = d.size[1] / 2; // chair on the real floor
+    furniture.push(d);
+  }
+  return hide(parts);
+}
+
+// ───────────────────────────── furniture clusters (static solids) ─────────────────────────────
 
 /** Open metal archive shelving against nothing in particular; solid base so nothing slips under. */
 function shelving(x0: number, z0: number, x1: number, z1: number, h: number, levels: number, seed: number): SolidDef[] {
@@ -154,6 +246,11 @@ const hazardRing = (x0: number, z0: number, x1: number, z1: number, m = 0.22, w 
 const skyWell = (x: number, z: number, alongZ: boolean): SolidDef =>
   box([x, 5.6, z], alongZ ? [0.05, 1.4, 3.4] : [3.4, 1.4, 0.05], 'skyWindow', NC);
 
+/** The compliance officer's desk in Records (the officer sits on its south side, facing the hall). */
+const recordsDesk = desk(1.6, -16.2, 1.6, 0.8, 's');
+/** The fixed filing-cabinet run along Records' south wall. */
+const fileRun = box([-4.0, 0.65, -14.55], [4.6, 1.3, 0.62], 'metal');
+
 const solids: SolidDef[] = [
   // ── Quarantine Bay
   ...room(A),
@@ -163,7 +260,7 @@ const solids: SolidDef[] = [
   ...wainscot([-6.99, -13.99], [6.99, -13.99], [{ at: 4.5, width: 1.6 }]),
   skyWell(-7.55, -3.5, true), skyWell(-7.55, -10.5, true), skyWell(7.55, -3.5, true),
   // cage: pallet, emitter posts, top rails (visual), hazard tape
-  box([0, 0.06, -7], [1.1, 0.12, 0.9], 'wood'),
+  ...dressAs([box([0, 0.06, -7], [1.1, 0.12, 0.9], 'wood')], 'pallet', { variant: 1 }),
   ...emitter(CAGE.x0, CAGE.z0, CAGE.h), ...emitter(CAGE.x1, CAGE.z0, CAGE.h),
   ...emitter(CAGE.x0, CAGE.z1, CAGE.h), ...emitter(CAGE.x1, CAGE.z1, CAGE.h),
   ...hazardRing(CAGE.x0, CAGE.z0, CAGE.x1, CAGE.z1),
@@ -178,15 +275,17 @@ const solids: SolidDef[] = [
   box([-4.6, HA / 2, -7], [0.5, HA, 0.5], 'concrete'),
   box([4.6, HA / 2, -7], [0.5, HA, 0.5], 'concrete'),
   // west wall archive shelving, east wall office corner, SE pallet stack
-  ...shelving(-7, -4.6, -6.25, -1.2, 2.2, 3, 1),
-  ...shelving(-7, -10.6, -6.25, -8.2, 2.2, 3, 2),
-  ...desk(6.35, -3.4, 1.6, 0.8, 'e'),
-  ...waterCooler(6.65, -5.4),
-  box([5.6, 0.07, -0.9], [1.2, 0.14, 1.0], 'wood'),
-  box([5.45, 0.44, -0.95], [0.6, 0.6, 0.6], 'cardboard'),
-  box([5.95, 0.39, -0.75], [0.5, 0.5, 0.5], 'cardboard'),
-  box([5.6, 0.99, -0.85], [0.5, 0.5, 0.5], 'cardboard'),
-  ...plant(-6.55, -13.45),
+  ...dressRow(shelving(-7, -4.6, -6.25, -1.2, 2.2, 3, 1), 'shelfUnit', 3, { rotY: 90, adj: { x0: 0.03 }, each: (i) => ({ variant: i % 2 * 2 }) }),
+  ...dressRow(shelving(-7, -10.6, -6.25, -8.2, 2.2, 3, 2), 'shelfUnit', 2, { rotY: 90, adj: { x0: 0.03 }, each: (i) => ({ variant: 1 + i * 2 }) }),
+  ...workstation(desk(6.35, -3.4, 1.6, 0.8, 'e'), -90, {
+    variant: 1, monitors: 1, label: { en: 'INBOX (4,096)\nAll flagged: out of scope', ko: '받은편지함 (4,096)\n전부 표시됨: 범위 밖' },
+  }),
+  ...dressAs(waterCooler(6.65, -5.4), 'waterCooler', { rotY: -90 }),
+  ...dressAs([box([5.6, 0.07, -0.9], [1.2, 0.14, 1.0], 'wood')], 'pallet'),
+  ...dressAs([box([5.45, 0.44, -0.95], [0.6, 0.6, 0.6], 'cardboard')], 'boxStack', { variant: 1 }),
+  ...dressAs([box([5.95, 0.39, -0.75], [0.5, 0.5, 0.5], 'cardboard')], 'boxStack', { variant: 2, rotY: 90 }),
+  ...dressAs([box([5.6, 0.99, -0.85], [0.5, 0.5, 0.5], 'cardboard')], 'boxStack', { variant: 4 }),
+  ...dressAs(plant(-6.55, -13.45), 'plant', { variant: 2, adj: { y1: 0.1 } }),
   // pipes along the ceiling (visual only so nothing can get stuck up there)
   box([0, HA - 0.25, -0.6], [13.9, 0.16, 0.16], 'metal', NC),
   box([0, HA - 0.45, -0.85], [13.9, 0.1, 0.1], 'metal', NC),
@@ -201,35 +300,89 @@ const solids: SolidDef[] = [
     height: HB, material: 'concrete',
     openings: [{ at: HATCH.at, width: HATCH.width, sill: HATCH.sill, height: HATCH.height, glass: false }],
   }),
-  box([-0.55, 0.525, HATCH.at], [0.5, 1.05, 1.6], 'wood'),
+  ...dressAs([box([-0.55, 0.525, HATCH.at], [0.5, 1.05, 1.6], 'wood')], 'counter', { rotY: 90, variant: 2, color: '#cbbfa8', adj: { x0: 0.02 } }),
   box([-0.78, HATCH.sill + HATCH.height + 0.05, HATCH.at], [0.04, 0.1, HATCH.width + 0.2], 'metal', NC),
   box([-0.78, HATCH.sill + HATCH.height / 2, HATCH.at - HATCH.width / 2 - 0.05], [0.04, HATCH.height + 0.2, 0.1], 'metal', NC),
   box([-0.78, HATCH.sill + HATCH.height / 2, HATCH.at + HATCH.width / 2 + 0.05], [0.04, HATCH.height + 0.2, 0.1], 'metal', NC),
   // vault interior: tile floor, shelving on the north wall, a safe, barrier emitter rail along the top
   box([(VAULT.x0 + VAULT.x1) / 2 - 0.05, 0.005, (VAULT.z0 + VAULT.z1) / 2], [VAULT.x1 - VAULT.x0 - 0.1, 0.01, VAULT.z1 - VAULT.z0 - 0.1], 'tile', NC),
-  ...shelving(-6.4, -28, -3.6, -27.45, 2.4, 4, 3),
+  ...dressRow(shelving(-6.4, -28, -3.6, -27.45, 2.4, 4, 3), 'shelfUnit', 2, { adj: { z0: 0.03 }, each: (i) => ({ variant: i, color: '#5d6670' }) }),
   box([-4, HB - 0.08, -22], [6.0, 0.16, 0.24], 'metal', NC),
   box([-4, 0.03, -21.86], [6.0, 0.06, 0.12], 'hazard', NC),
   // hall: freestanding archive row, east wall shelving, waiting bench, compliance desk, plant, cooler
-  ...shelving(4.0, -26.8, 4.6, -21.2, 2.2, 3, 4),
-  ...shelving(6.25, -27.6, 7, -23.2, 2.2, 3, 5),
-  box([1.6, 0.23, -27.65], [1.8, 0.46, 0.5], 'wood'),
-  ...desk(1.6, -16.2, 1.6, 0.8, 's'),
-  ...plant(6.5, -14.75, 1.5),
-  ...plant(-6.5, -14.75, 1.2),
-  ...waterCooler(6.65, -18.6),
+  ...dressRow(shelving(4.0, -26.8, 4.6, -21.2, 2.2, 3, 4), 'shelfUnit', 4, { rotY: -90, each: (i) => ({ variant: i % 2 }) }),
+  ...dressRow(shelving(6.25, -27.6, 7, -23.2, 2.2, 3, 5), 'shelfUnit', 4, { rotY: -90, adj: { x1: -0.03 }, each: (i) => ({ variant: (i + 1) % 2 }) }),
+  ...dressAs([box([1.6, 0.23, -27.65], [1.8, 0.46, 0.5], 'wood')], 'bench', { variant: 1, color: '#2a2f36' }),
+  ...workstation(recordsDesk, 0, {
+    variant: 2, monitors: 1, label: { en: 'BACK IN 5 MIN\n(since 1998)', ko: '5분 후 돌아옴\n(1998년부터)' },
+  }),
+  ...dressAs(plant(6.5, -14.75, 1.5), 'tallPlant', { variant: 1, adj: { y1: 0.2 } }),
+  ...dressAs(plant(-6.5, -14.75, 1.2), 'plant', { variant: 1 }),
+  ...dressAs(waterCooler(6.65, -18.6), 'waterCooler', { rotY: -90 }),
   // a row of (fixed) filing cabinets along the south wall, west of the door
-  box([-4.0, 0.65, -14.55], [4.6, 1.3, 0.62], 'metal'),
+  ...dressRow([fileRun], 'filingCabinet', 10, { rotY: 180, each: (i) => ({ variant: i === 6 ? 3 : 0 }) }),
   // waiting area facing the vault: four chairs and a take-a-number kiosk
-  ...[-5.6, -4.8, -4.0, -3.2].flatMap((x) => [
+  ...[-5.6, -4.8, -4.0, -3.2].flatMap((x, i) => dressAs([
     box([x, 0.23, -18.6], [0.6, 0.46, 0.55], 'carpetDark'),
     box([x, 0.7, -18.35], [0.6, 0.5, 0.08], 'carpetDark'),
-  ]),
+  ], 'armchair', { rotY: 180, variant: 1, color: i === 2 ? '#8c5a3c' : '#55636e' })),
   box([-6.55, 0.6, -20.6], [0.4, 1.2, 0.4], 'metal'),
   box([-6.55, 1.3, -20.6], [0.3, 0.2, 0.3], 'wallAccent', NC),
 
   // ── Elevator alcove
   ...room(X),
+];
+
+// ───────────────────────────── set dressing (visual only) ─────────────────────────────
+
+const fileTop = { pos: fileRun.pos, size: fileRun.size };
+const dressing: DecorDef[] = [
+  // ── Quarantine Bay: a basement that has given up pretending to be an office
+  // service duct along the south wall (behind the spawn, clear of the high windows and the north wall);
+  // it stops short of the pipe run along the west wall
+  decor('ductPipe', [(-6.42 + 6.97) / 2, HA - 0.5, -1.75], { size: [6.97 + 6.42, 1.0, 0.5] }),
+  // vending corner behind the spawn
+  againstWall(A, 's', 'vendingMachine', 2.45),
+  onFloor('trashBin', 3.3, -0.3, 0, { variant: 2 }),
+  onFloor('trolley', 4.3, -0.7, 0, { rotY: 18, variant: 1 }),
+  // "de-scoping station": workbench + pegboard on the east wall, PPE lockers by the door
+  againstWall(A, 'e', 'workbench', -9.6, { variant: 1 }),
+  wallDecor(A, 'e', 'toolPegboard', -9.6, 1.6),
+  againstWall(A, 'e', 'locker', -12.45, { size: [1.5, 1.8, 0.5], variant: 1 }),
+  onFloor('bench', 5.95, -12.45, 0, { size: [0.4, 0.45, 1.2] }),
+  // NW: overflow storage next to the release bay (kept 1 m off the plate's hazard ring)
+  onFloor('pallet', -6.42, -11.9, 0, { size: [1.0, 0.144, 1.2] }),
+  decor('boxStack', [-6.45, 0.144, -11.9], { size: [0.8, 0.86, 1.0], variant: 3, onFloor: true }),
+  // fire point and signage by the door, a clock, a framed honour
+  onFloor('fireExtinguisher', 5.82, -13.8, 0, { size: [0.26, 0.75, 0.26] }),
+  wallDecor(A, 'n', 'exitSign', 4.5, 2.98, { label: { en: 'RECORDS', ko: '기록실' } }),
+  wallDecor(A, 'n', 'wallClock', 2.4, 2.75, { size: [0.42, 0.42, 0.06] }),
+  wallDecor(A, 'e', 'pictureFrame', -1.45, 1.75, { size: [0.52, 0.66, 0.04], label: { en: 'EMPLOYEE OF THE MONTH', ko: '이달의 직원' } }),
+
+  // ── Records hall
+  // waiting area: magazine table in front of the chairs, a plant at the end of the row
+  onFloor('coffeeTable', -4.4, -19.62, 0, { size: [1.0, 0.42, 0.55] }),
+  onFloor('plant', -2.42, -18.62, 0, { size: [0.5, 0.9, 0.5], variant: 3 }),
+  // clutter on the filing run
+  decor('paperStack', [-5.85, fileTop.pos[1] + fileTop.size[1] / 2, -14.6], { rotY: 12, onFloor: true }),
+  decor('boxStack', [-4.9, fileTop.pos[1] + fileTop.size[1] / 2, -14.55], { size: [0.42, 0.3, 0.36], variant: 5, onFloor: true }),
+  decor('plant', [-2.2, fileTop.pos[1] + fileTop.size[1] / 2, -14.55], { size: [0.34, 0.5, 0.34], variant: 1, onFloor: true }),
+  // printer and bin by the compliance desk, two pendants over it
+  againstWall(B, 's', 'printer', -0.85),
+  onFloor('trashBin', 2.72, -15.25, 0, { size: [0.3, 0.46, 0.3] }),
+  decor('pendantLamp', [1.15, HB - 0.75, -16.25], { size: [0.36, 1.5, 0.36], variant: 1, color: '#2a7c78' }),
+  decor('pendantLamp', [2.05, HB - 0.75, -16.25], { size: [0.36, 1.5, 0.36], variant: 1, color: '#2a7c78' }),
+  // walls: clock, honours, fire point
+  wallDecor(B, 'e', 'wallClock', -16.3, 2.55, { size: [0.42, 0.42, 0.06], variant: 1 }),
+  wallDecor(B, 'e', 'pictureFrame', -21.0, 1.85, { size: [0.62, 0.8, 0.04], variant: 1, label: { en: 'AUDITOR OF THE YEAR', ko: '올해의 감사관' } }),
+  wallDecor(B, 'e', 'pictureFrame', -22.1, 1.85, { size: [0.62, 0.8, 0.04], variant: 2, label: { en: 'AUDITOR OF THE YEAR (APPEAL)', ko: '올해의 감사관 (이의 제기)' } }),
+  onFloor('fireExtinguisher', 5.85, -14.45, 0, { size: [0.26, 0.75, 0.26], variant: 1 }),
+  wallDecor(B, 'n', 'wallClock', 5.3, 3.35, { size: [0.42, 0.42, 0.06], variant: 2 }),
+  // vault: exit sign over the elevator door, a clock that has stopped caring, two locked cabinets
+  wallDecor(B, 'n', 'exitSign', -2.5, 2.98),
+  wallDecor(B, 'n', 'wallClock', -5.0, 3.25, { size: [0.42, 0.42, 0.06] }),
+  decor('filingCabinet', [VAULT_WALL_X - 0.1 - 0.33, 0, -22.75], { size: [0.46, 1.32, 0.62], rotY: -90, color: '#3a3f46' }),
+  decor('filingCabinet', [VAULT_WALL_X - 0.1 - 0.33, 0, -23.23], { size: [0.46, 1.32, 0.62], rotY: -90, color: '#3a3f46' }),
 ];
 
 export const level: LevelDef = {
@@ -279,6 +432,8 @@ export const level: LevelDef = {
       en: 'Please do not feed\nthe scope creep.',
       ko: '스코프 크립에게\n먹이를 주지 마세요.',
     }, 'poster'),
+    wallSign(A, 'e', -9.6, 2.4, [1.7, 0.34], { en: 'DE-SCOPING STATION', ko: '디스코핑 스테이션' }, 'label'),
+    wallSign(A, 'e', -12.45, 2.15, [1.2, 0.3], { en: 'PPE · HARD HATS · DENIAL', ko: '보호구 · 안전모 · 부정' }, 'label'),
     { type: 'hint', pos: [0, 1, -2.2], size: [5, 2, 2.6], text: { en: 'Blue barriers stop things, not people.', ko: '파란 장벽은 물건만 막아요. 사람은 통과합니다.' } },
     { type: 'light', pos: [0, 5.6, -7], color: '#bfe8ff', intensity: 14, distance: 15 },
     { type: 'light', pos: [-3.2, 4.0, -12.0], color: '#ffd9a8', intensity: 9, distance: 9 },
@@ -303,11 +458,17 @@ export const level: LevelDef = {
       en: 'COMPLIANCE IS\nEVERYONE’S JOB\n(mostly yours)',
       ko: '컴플라이언스는\n모두의 일입니다\n(주로 당신 일)',
     }, 'poster'),
-    { type: 'sign', pos: [1.6, 1.2, -15.79], rotY: 180, size: [0.9, 0.22], text: { en: 'COMPLIANCE OFFICER — AT LUNCH', ko: '컴플라이언스 담당 — 점심 식사 중' }, style: 'label' },
+    // plaque on the front (hall side) of the compliance desk
+    { type: 'sign', pos: [1.6, 0.55, -16.56], rotY: 180, size: [0.9, 0.22], text: { en: 'COMPLIANCE OFFICER — AT LUNCH', ko: '컴플라이언스 담당 — 점심 식사 중' }, style: 'label' },
     { type: 'sign', pos: [-6.98, 2.2, -25], rotY: 90, size: [2.4, 0.6], text: { en: 'APPROVED · FILED · FORGOTTEN', ko: '승인 · 보관 · 잊힘' }, style: 'label' },
     { type: 'light', pos: [2.4, 4.3, -21], color: '#e6f0ff', intensity: 10, distance: 14 },
     { type: 'light', pos: [-4.2, 4.1, -25], color: '#ffd27a', intensity: 12, distance: 9 },
     { type: 'light', pos: [-2.5, 3.2, -29.6], color: '#9ff3e4', intensity: 5, distance: 6 },
+    // warm practical under the compliance desk pendants
+    { type: 'light', pos: [1.6, 3.3, -16.3], color: '#ffc98c', intensity: 5, distance: 6 },
+
+    ...furniture,
+    ...dressing,
   ],
 };
 

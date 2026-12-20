@@ -36,9 +36,10 @@
  * foreign props off the roof (the duck is THE way to 50 t) and the duck on it (can't be lost).
  * Lost props respawn (killY) at their spawn.
  */
-import type { ElementDef, LevelDef, PropDef, SolidDef, SolveStep, Vec3 } from '../types';
+import type { DecorDef, DecorKind, ElementDef, LevelDef, PropDef, SolidDef, SolveStep, Txt, Vec3 } from '../types';
 import {
-  box, boxFromTo, doorFor, doorInWall, exitAt, floor, plate, prop, ramp, room, wall, wallSign, type RoomSpec,
+  againstWall, box, boxFromTo, decor, doorFor, doorInWall, exitAt, floor, onTop, plate, prop, ramp, room, wall, wallDecor, wallSign,
+  type RoomSpec,
 } from './builders';
 
 // ───────────────────────────── key dimensions ─────────────────────────────
@@ -107,30 +108,99 @@ const BENCH_TOP = L2 + 0.9;
 const ruler: PropDef = prop('ruler', 'plank', -6, -35.0, { y: BENCH_TOP, scale: 3, rotY: 0 });
 const EYE: Vec3 = [-3, L1 + 1.6, -25];
 
-// ───────────────────────────── helpers ─────────────────────────────
+// ───────────────────────────── furniture & set dressing helpers ─────────────────────────────
+// Furniture keeps its original box colliders (hidden) and is drawn by detailed decor models fitted to
+// the same boxes; planters keep their (visible) concrete boxes and get real foliage sunk into them.
+// Everything in DECOR is visual only (nothing collides). See the DECOR section for what stays clear.
+const DECOR: DecorDef[] = [];
+
+/**
+ * Keep a furniture cluster's boxes as (hidden) colliders and draw ONE decor model fitted to their
+ * bounding box instead. Decor sizes are given before rotY, so ±90° swaps the x/z extents.
+ */
+function furnish(boxes: SolidDef[], kind: DecorKind, rotY = 0, opts: { variant?: number; color?: string; label?: Txt } = {}): SolidDef[] {
+  const min: Vec3 = [Infinity, Infinity, Infinity];
+  const max: Vec3 = [-Infinity, -Infinity, -Infinity];
+  for (const b of boxes) {
+    for (let i = 0; i < 3; i++) {
+      min[i] = Math.min(min[i], b.pos[i] - b.size[i] / 2);
+      max[i] = Math.max(max[i], b.pos[i] + b.size[i] / 2);
+    }
+  }
+  const sx = max[0] - min[0], sy = max[1] - min[1], sz = max[2] - min[2];
+  const turned = Math.abs((Math.abs(rotY) % 180) - 90) < 1e-6;
+  DECOR.push(decor(kind, [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2], {
+    size: turned ? [sz, sy, sx] : [sx, sy, sz], rotY, variant: opts.variant, color: opts.color, label: opts.label, onFloor: false,
+  }));
+  return boxes.map((b) => ({ ...b, visible: false }));
+}
+
+/** Snake-plant trough sunk into a concrete planter box whose top is at `top` (rim 2 cm proud). */
+function sunkPlanter(x: number, z: number, top: number, w: number, d: number, h: number, variant = 2): DecorDef {
+  const ph = Math.min(h * 0.45, 0.5); // trough height of the planter model
+  return decor('planter', [x, top + 0.02 - ph, z], { size: [w, h, d], variant, onFloor: true });
+}
+
+/** Fiddle-leaf fig whose pot is sunk into a planter box (pot rim 3 cm above `top`). */
+function sunkTree(x: number, z: number, top: number, spread: number, h: number, variant: number): DecorDef {
+  const r = Math.min((spread / 2) * 0.55, 0.26);
+  const ph = Math.min(h * 0.26, r * 1.6); // pot height of the tallPlant model
+  return decor('tallPlant', [x, top + 0.03 - ph, z], { size: [spread, h, spread], variant, onFloor: true });
+}
+
+/** Atrium tree: the concrete planter (collides, visible) + its trunk collider (hidden), foliage as decor. */
 function tree(x: number, z: number, y = 0): SolidDef[] {
+  const top = y + 0.8;
+  DECOR.push(
+    sunkPlanter(x, z, top, 1.2, 1.2, 0.95),
+    sunkTree(x - 0.22, z - 0.18, top, 2.3, y + 5.2 - top, 2),
+    sunkTree(x + 0.3, z - 0.05, top, 1.8, y + 4.0 - top, 0),
+    sunkTree(x - 0.1, z + 0.36, top, 1.6, y + 3.1 - top, 1),
+  );
   return [
     box([x, y + 0.4, z], [1.3, 0.8, 1.3], 'concrete'),
-    box([x, y + 0.85, z], [1.1, 0.1, 1.1], 'grass', { collide: false }),
-    box([x, y + 2.1, z], [0.22, 2.6, 0.22], 'wood'),
-    box([x, y + 3.55, z], [2.2, 0.9, 2.2], 'grass', { collide: false }),
-    box([x, y + 4.3, z], [1.5, 0.8, 1.5], 'grass', { collide: false }),
-    box([x, y + 4.85, z], [0.8, 0.45, 0.8], 'grass', { collide: false }),
+    box([x, y + 2.1, z], [0.22, 2.6, 0.22], 'wood', { visible: false }),
   ];
 }
 
-function planter(x: number, z: number, y: number, w = 1.6, d = 0.7): SolidDef[] {
-  return [
-    box([x, y + 0.3, z], [w, 0.6, d], 'concrete'),
-    box([x, y + 0.75, z], [w - 0.15, 0.4, d - 0.15], 'grass', { collide: false }),
-  ];
+/** Concrete planter box (collides) planted with a snake-plant trough (+ an optional fig). */
+function planter(x: number, z: number, y: number, w = 1.6, d = 0.7, fig = false): SolidDef[] {
+  const top = y + 0.6;
+  DECOR.push(sunkPlanter(x, z, top, w - 0.1, d - 0.1, fig ? 0.9 : 1.25));
+  if (fig) DECOR.push(sunkTree(x, z, top, Math.min(w, d) + 0.5, 2.1, 1));
+  return [box([x, y + 0.3, z], [w, 0.6, d], 'concrete')];
 }
 
-function desk(x: number, z: number, y: number, w = 1.6, d = 0.8): SolidDef[] {
-  return [
+/** Workstation: the old metal base + wood top (still colliding, hidden) drawn as a desk decor. */
+function desk(x: number, z: number, y: number, w = 1.6, d = 0.8, rotY = 0, variant = 0): SolidDef[] {
+  return furnish([
     box([x, y + 0.36, z], [w - 0.2, 0.72, d - 0.2], 'metal'),
     box([x, y + 0.735, z], [w, 0.03, d], 'wood'),
-  ];
+  ], 'desk', rotY, { variant });
+}
+
+/**
+ * Monitors, chair, lamp and clutter for a desk at (x, z) on floor `y` (like builders.deskSet, minus
+ * the desk). rotY 0: the sitter faces −Z (chair on the +Z side).
+ */
+function workstation(x: number, z: number, y: number, rotY: number, v: number, opts: { w?: number; monitors?: 0 | 1 | 2; label?: Txt } = {}): DecorDef[] {
+  const W = opts.w ?? 1.6;
+  const c = Math.cos((rotY * Math.PI) / 180), s = Math.sin((rotY * Math.PI) / 180);
+  const at = (lx: number, lz: number): [number, number] => [x + lx * c + lz * s, z - lx * s + lz * c];
+  const top = y + 0.75;
+  const out: DecorDef[] = [];
+  const [cx, cz] = at(-0.05, 0.62);
+  out.push(decor('officeChair', [cx, y, cz], { rotY: rotY + 180 + ((v * 23) % 30) - 15, variant: v }));
+  const n = opts.monitors ?? 2;
+  for (let i = 0; i < n; i++) {
+    const [mx, mz] = at(n === 1 ? -0.05 : i === 0 ? -0.36 : 0.26, -0.18);
+    out.push(decor('monitor', [mx, top, mz], { rotY: rotY + (n === 2 ? (i === 0 ? 8 : -8) : 0), variant: v + i, label: i === 0 ? opts.label : undefined, onFloor: true }));
+  }
+  const [lx, lz] = at(W / 2 - 0.16, -0.2);
+  out.push(decor('deskLamp', [lx, top, lz], { rotY: rotY - 25, variant: v, onFloor: true }));
+  const [kx, kz] = at(-W / 2 + 0.3, 0.1);
+  out.push(decor('deskClutter', [kx, top, kz], { rotY: rotY + 10, variant: v, onFloor: true }));
+  return out;
 }
 
 // ───────────────────────────── solids ─────────────────────────────
@@ -142,15 +212,19 @@ const solids: SolidDef[] = [
     box([x, 4.4, -12.0], [0.12, 7.6, 0.1], 'metal', { collide: false }),
     box([x, 4.4, -12.0], [9.0, 0.1, 0.1], 'metal', { collide: false }),
   ]),
-  // reception desk (east), sofa + coffee table (west): all well clear of the high laser
-  boxFromTo([7.0, 0, -2.6], [10.2, 1.02, -1.2], 'wallAccent'),
-  boxFromTo([6.9, 1.02, -2.7], [10.3, 1.08, -1.1], 'wood'),
-  boxFromTo([-10.4, 0, -2.4], [-7.4, 0.45, -1.0], 'carpetDark'),
-  boxFromTo([-10.4, 0.45, -1.2], [-7.4, 1.0, -1.0], 'carpetDark'),
-  box([-8.9, 0.2, -0.3], [1.0, 0.4, 0.5], 'wood'),
-  boxFromTo([-4.5, 0, -2.8], [4.5, 0.012, -0.3], 'carpetDark', { collide: false }),    // rug
-  ...planter(-10.2, -11.2, 0, 1.2, 1.2),
-  ...planter(10.2, -11.2, 0, 1.2, 1.2),
+  // reception desk (east, facing the room), sofa + console table (west): all well clear of the high
+  // laser; drawn as decor over their original colliders
+  ...furnish([
+    boxFromTo([7.0, 0, -2.6], [10.2, 1.02, -1.2], 'wallAccent'),
+    boxFromTo([6.9, 1.02, -2.7], [10.3, 1.08, -1.1], 'wood'),
+  ], 'reception', 180, { variant: 0 }),
+  ...furnish([
+    boxFromTo([-10.4, 0, -2.4], [-7.4, 0.45, -1.0], 'carpetDark'),
+    boxFromTo([-10.4, 0.45, -1.2], [-7.4, 1.0, -1.0], 'carpetDark'),
+  ], 'sofa', 180, { variant: 1 }),
+  ...furnish([box([-8.9, 0.2, -0.3], [1.0, 0.4, 0.5], 'wood')], 'coffeeTable', 180, { variant: 1 }),
+  ...planter(-10.2, -11.2, 0, 1.2, 1.2, true),
+  ...planter(10.2, -11.2, 0, 1.2, 1.2, true),
 
   // ── Atrium shell: walls (down into the chasm), the wall above reception, glass roof + beams
   boxFromTo([-AX - 0.2, BOTTOM - 0.2, -50.2], [-AX, ROOF_Y, -12.0], 'wall'),
@@ -175,8 +249,8 @@ const solids: SolidDef[] = [
   { ...ramp({ x0: 1.5, x1: 1.62, z0: -22, z1: -13.4, y0: 0.9, y1: L1 + 0.9, dir: 'n', thickness: 0.9, material: 'metal' }), collide: false },
   ...tree(-6.5, -17),
   ...tree(6.5, -17),
-  boxFromTo([-9.6, 0, -13.6], [-7.0, 0.45, -13.0], 'wood'),            // benches
-  boxFromTo([7.0, 0, -13.6], [9.6, 0.45, -13.0], 'wood'),
+  ...furnish([boxFromTo([-9.6, 0, -13.6], [-7.0, 0.45, -13.0], 'wood')], 'bench', 0, { variant: 0 }), // benches
+  ...furnish([boxFromTo([7.0, 0, -13.6], [9.6, 0.45, -13.0], 'wood')], 'bench', 0, { variant: 0 }),
 
   // ── L1 mezzanine (facade block + carpet), railing with a gap for the escalator
   boxFromTo([-AX, 0, -32], [AX, L1 - 0.05, -22], 'wallAccent'),
@@ -185,11 +259,11 @@ const solids: SolidDef[] = [
   boxFromTo([1.62, L1, -22.06], [AX, L1 + 1.1, -22.0], 'glass'),
   box([-6.3, L1 + 1.12, -22.03], [9.4, 0.05, 0.08], 'metal', { collide: false }),
   box([6.3, L1 + 1.12, -22.03], [9.4, 0.05, 0.08], 'metal', { collide: false }),
-  ...desk(-8.0, -24.2, L1),
-  ...desk(-8.0, -25.6, L1),
-  ...desk(8.4, -23.6, L1),
-  ...planter(-10.2, -27.6, L1, 1.2, 1.2),
-  ...planter(10.2, -23.4, L1, 1.2, 1.2),
+  ...desk(-8.0, -24.2, L1, 1.6, 0.8, 0, 0),
+  ...desk(-8.0, -25.6, L1, 1.6, 0.8, 180, 2),
+  ...desk(8.4, -23.6, L1, 1.6, 0.8, 180, 1),
+  ...planter(-10.2, -27.6, L1, 1.2, 1.2, true),
+  ...planter(10.2, -23.4, L1, 1.2, 1.2, true),
 
   // ── L2 upper walk (2.1 m above L1), hazard edge over the chasm, the ruler's workbench
   // (the chasm-facing strip is bare concrete, so the drop reads as a deep shaft, not a teal floor)
@@ -197,7 +271,8 @@ const solids: SolidDef[] = [
   boxFromTo([-AX, BOTTOM, CHASM.z1 + 0.4], [AX, L2 - 0.05, -32], 'wallAccent'),
   boxFromTo([-AX, L2 - 0.05, CHASM.z1], [AX, L2, -32], 'carpetDark'),
   boxFromTo([-AX, L2, CHASM.z1], [AX, L2 + 0.008, CHASM.z1 + 0.14], 'hazard', { collide: false }),
-  boxFromTo([-8.1, L2, -35.6], [-3.9, BENCH_TOP, -34.4], 'wood'),
+  // the ruler's work table (walnut, its modesty panel carries the label); nothing stands on its top
+  ...furnish([boxFromTo([-8.1, L2, -35.6], [-3.9, BENCH_TOP, -34.4], 'wood')], 'desk', 180, { variant: 1 }),
   // invisible props-only curtain over L2's front face: nothing can be thrown up onto L2 (where it
   // could end up out of reach) and the ruler can't fall off it. The player walks straight through.
   boxFromTo([-AX, L2, -32.04], [AX, DECK_SOFFIT, -32.0], 'glass', { visible: false, layer: 'propsOnly' }),
@@ -222,8 +297,8 @@ const solids: SolidDef[] = [
   // but nothing narrower than the strip can come to rest on L3 itself (it tips back into the chasm
   // and respawns) — so the ruler can never get stranded out of reach on the far side.
   boxFromTo([-AX, L3, CHASM.z0 - BACKSTOP - 0.05], [AX, DECK_SOFFIT, CHASM.z0 - BACKSTOP], 'glass', { visible: false, layer: 'propsOnly' }),
-  ...desk(1.5, -45.1, L3, 1.8, 0.9),
-  ...planter(-10.2, -42.2, L3, 1.2, 1.2),
+  ...desk(1.5, -45.1, L3, 1.8, 0.9, 180, 2),
+  ...planter(-10.2, -42.2, L3, 1.2, 1.2, true),
 
   // War Room: sealed glass closet, a hatch in its south pane, corner posts
   ...wall([WAR.x0, WAR.z1], [WAR.x1, WAR.z1], {
@@ -233,7 +308,6 @@ const solids: SolidDef[] = [
   boxFromTo([WAR.x0 - 0.06, L3, WAR.z0], [WAR.x0, DECK_SOFFIT, WAR.z1], 'glass'),
   box([WAR.x0, (L3 + DECK_SOFFIT) / 2, WAR.z1], [0.14, DECK_SOFFIT - L3, 0.14], 'metal'),
   box([HATCH.at, L3 + HATCH.sill - 0.03, WAR.z1 + 0.08], [HATCH.width + 0.2, 0.06, 0.24], 'metal'),  // hatch shelf
-  box([8.0, 9.4, WAR.z0 + 0.03], [3.2, 1.6, 0.04], 'blueprint', { collide: false }),                // war-room screen
 
   // rooftop ramp in a sealed glass enclosure, door at its foot
   ramp({ x0: RAMP.x0, x1: RAMP.x1, z0: RAMP.z0, z1: RAMP.z1, y0: L3, y1: DECK, dir: 'w', material: 'metal' }),
@@ -256,12 +330,14 @@ const solids: SolidDef[] = [
   boxFromTo([HOLE.x1, DECK, HOLE.z0], [HOLE.x1 + 0.06, DECK + 1.1, HOLE.z1], 'glass'),
   boxFromTo([HOLE.x0, DECK + 1.1, HOLE.z1], [HOLE.x1 + 0.06, DECK + 1.15, HOLE.z1 + 0.06], 'metal', { collide: false }),
   boxFromTo([HOLE.x1, DECK + 1.1, HOLE.z0], [HOLE.x1 + 0.06, DECK + 1.15, HOLE.z1], 'metal', { collide: false }),
-  // CEO's desk with the duck
-  boxFromTo([-10.6, DECK, -45.2], [-8.6, DECK + 0.72, -44.2], 'trim'),
-  boxFromTo([-10.7, DECK + 0.72, -45.3], [-8.5, DECK + 0.75, -44.1], 'wood'),
+  // CEO's desk with the duck (walnut executive desk; the sitter's side faces north)
+  ...furnish([
+    boxFromTo([-10.6, DECK, -45.2], [-8.6, DECK + 0.72, -44.2], 'trim'),
+    boxFromTo([-10.7, DECK + 0.72, -45.3], [-8.5, DECK + 0.75, -44.1], 'wood'),
+  ], 'desk', 180, { variant: 1 }),
   ...planter(-6.5, -33.0, DECK, 2.4, 0.9),
   ...planter(4.8, -33.0, DECK, 2.4, 0.9),
-  ...planter(-9.8, -36.5, DECK, 1.2, 1.2),
+  ...planter(-9.8, -36.5, DECK, 1.2, 1.2, true),
   // elevator shaft (up to the roof): door in its west wall
   ...wall([SHAFT.x0, SHAFT.z0], [SHAFT.x0, SHAFT.z1], {
     height: ROOF_Y - DECK, y: DECK, material: 'wallAccent', openings: [SHAFT_DOOR],
@@ -269,6 +345,122 @@ const solids: SolidDef[] = [
   boxFromTo([SHAFT.x0 - 0.1, DECK, SHAFT.z0 - 0.2], [SHAFT.x1, ROOF_Y, SHAFT.z0], 'wallAccent'),
   boxFromTo([SHAFT.x0 - 0.1, DECK, SHAFT.z1], [SHAFT.x1, ROOF_Y, SHAFT.z1 + 0.2], 'wallAccent'),
 ];
+
+// ───────────────────────────── set dressing (visual only) ─────────────────────────────
+// Nothing here collides. Kept clear: both laser lines and the reception floor where the box grows
+// (x −4…4, z −3…−11), the route to the gate and up the escalator, the illusion's view from the eye
+// marker toward the ruler's bench (and the shard fan above L1), the STRETCH GOAL drop by L2's face
+// (x ≈ 5), the ruler's table top, the bridge landing on L3, the hatch line of sight, the dais and
+// ~6 m around it (the duck grows to 9–12 m there), the duck's first landing east of the dais and the
+// north walkway behind it.
+const ATRIUM = { x0: -AX, z0: -22, x1: AX, z1: -12.2 };        // A0; its north "wall" is the L1 facade
+const L1R = { x0: -AX, z0: -32, x1: AX, z1: -22, y: L1 };
+const L2R = { x0: -AX, z0: CHASM.z1, x1: AX, z1: -32, y: L2 };
+const L3R = { x0: -AX, z0: -50, x1: AX, z1: CHASM.z0, y: L3 };
+const DECKR = { x0: -AX, z0: -50, x1: AX, z1: DECK_EDGE, y: DECK };
+/** Table tops (world-aligned boxes) for `onTop`. */
+const DESK3 = { pos: [1.5, L3 + 0.375, -45.1] as Vec3, size: [1.8, 0.75, 0.9] as Vec3 };
+const CEO_DESK = { pos: [-9.6, DECK + 0.375, -44.7] as Vec3, size: [2.2, 0.75, 1.2] as Vec3 };
+
+DECOR.push(
+  // ── Reception: rugs, the waiting corner, the receptionist's chair, pendants over the desk, art.
+  decor('rug', [0, 0, -1.55], { size: [9.0, 0.012, 2.5], variant: 0 }),
+  decor('rug', [-8.9, 0, -2.4], { size: [3.6, 0.012, 2.1], variant: 3 }),
+  decor('coffeeTable', [-8.9, 0, -2.95], { size: [1.2, 0.42, 0.6], variant: 0 }),
+  decor('armchair', [-6.55, 0, -2.0], { rotY: -105, variant: 3 }),
+  decor('floorLamp', [-10.62, 0, -0.55], { variant: 0 }),
+  decor('officeChair', [8.4, 0, -0.5], { rotY: 192, variant: 1 }),
+  ...[7.5, 8.6, 9.7].map((x) => decor('pendantLamp', [x, RC_H - 2.6, -1.9], { size: [0.42, 5.2, 0.42], variant: 2 })),
+  // world clocks (all showing the same time: the offices are aligned)
+  ...[-3.6, -1.2, 1.2, 3.6].map((x) => wallDecor(RC, 's', 'wallClock', x, 5.0, { size: [0.8, 0.8, 0.07], variant: 1 })),
+  wallDecor(RC, 's', 'pictureFrame', -8.9, 2.55, {
+    size: [2.4, 1.5, 0.05], variant: 2, label: { en: 'Untitled (Q3 Roadmap)', ko: '무제 (3분기 로드맵)' },
+  }),
+  wallDecor(RC, 's', 'pictureFrame', 8.6, 3.5, { size: [2.0, 1.3, 0.05], variant: 0 }),
+  wallDecor(RC, 'w', 'fireExtinguisher', -5.3, 0.31, { size: [0.24, 0.62, 0.24] }),
+  decor('tallPlant', [10.5, 0, -5.8], { size: [0.8, 2.0, 0.8], variant: 1 }),
+  ...[-6.5, 6.5].map((x) => decor('bench', [x, 0, -11.4], { size: [2.4, 0.45, 0.5], variant: 1 })),
+
+  // ── Atrium floor: snacks under THE FINAL SPRINT, plants at the escalator's foot, statement pendants
+  //    hanging from the roof beams.
+  againstWall(ATRIUM, 'n', 'vendingMachine', -9.6, { variant: 0 }),
+  againstWall(ATRIUM, 'n', 'vendingMachine', -8.5, { variant: 1 }),
+  againstWall(ATRIUM, 'n', 'trashBin', -7.7, { size: [0.36, 0.6, 0.36], variant: 0 }),
+  ...[-2.6, 2.6].map((x, i) => decor('tallPlant', [x, 0, -13.75], { size: [0.8, 1.9, 0.8], variant: i })),
+  againstWall(ATRIUM, 'w', 'planter', -19.0, { size: [3.2, 1.2, 0.6], variant: 2 }),
+  againstWall(ATRIUM, 'e', 'planter', -19.0, { size: [3.2, 1.2, 0.6], variant: 2 }),
+  ...[[-5.5, -18], [5.5, -18], [0, -26]].map(([x, z], i) => decor('pendantLamp', [x, ROOF_Y - 0.6 - 4, z], { size: [1.4, 8, 1.4], variant: i === 2 ? 0 : 2 })),
+
+  // ── L1: two face-to-face workstations + storage on the west side, a breakout lounge and snacks on
+  //    the east side (away from the STRETCH GOAL box and its spot under L2's lip at x ≈ 5).
+  ...workstation(-8.0, -24.2, L1, 0, 0, { label: { en: 'FINAL SPRINT · day 47', ko: '마지막 스프린트 · 47일차' } }),
+  ...workstation(-8.0, -25.6, L1, 180, 2),
+  ...workstation(8.4, -23.6, L1, 180, 1, { monitors: 1 }),
+  againstWall(L1R, 'w', 'bookshelf', -24.4, { variant: 0 }),
+  againstWall(L1R, 'w', 'bookshelf', -25.35, { variant: 0 }),
+  againstWall(L1R, 'w', 'filingCabinet', -23.3, { variant: 1 }),
+  wallDecor(L1R, 'w', 'wallClock', -24.9, L1 + 2.45, { size: [0.42, 0.42, 0.06], variant: 0 }),
+  decor('rug', [9.3, L1, -28.6], { size: [3.0, 0.012, 2.6], rotY: 90, variant: 1 }),
+  decor('sofa', [10.52, L1, -28.6], { size: [2.0, 0.82, 0.9], rotY: -90, variant: 3 }),
+  decor('coffeeTable', [9.35, L1, -28.6], { size: [1.1, 0.42, 0.6], rotY: 90, variant: 2 }),
+  decor('armchair', [8.1, L1, -27.95], { rotY: 105, variant: 1 }),
+  decor('armchair', [8.1, L1, -29.25], { rotY: 75, variant: 1 }),
+  decor('floorLamp', [10.65, L1, -27.2], { variant: 1 }),
+  againstWall(L1R, 'n', 'vendingMachine', 9.6, { variant: 1 }),
+  againstWall(L1R, 'n', 'waterCooler', 8.75, { variant: 0 }),
+  againstWall(L1R, 'n', 'trashBin', 8.25, { size: [0.34, 0.56, 0.34], variant: 1 }),
+
+  // ── L2: a duct run under the deck, tool wall + storage at both ends (the ruler's table stays bare).
+  decor('ductPipe', [0, DECK_SOFFIT - 0.3, -34.3], { size: [2 * AX, 0.5, 0.5], variant: 0 }),
+  againstWall(L2R, 'w', 'workbench', -34.6, { size: [1.8, 0.9, 0.75], variant: 1 }),
+  wallDecor(L2R, 'w', 'toolPegboard', -34.6, L2 + 1.55, { size: [1.4, 0.9, 0.06], variant: 0 }),
+  againstWall(L2R, 'e', 'shelfUnit', -34.0, { size: [1.4, 1.8, 0.5], variant: 1 }),
+  decor('pallet', [9.5, L2, -35.35], { size: [1.2, 0.144, 1.0], variant: 0 }),
+  decor('boxStack', [9.5, L2 + 0.144, -35.35], { size: [1.0, 1.0, 0.8], variant: 1 }),
+  decor('trolley', [8.4, L2, -33.3], { rotY: -25, variant: 0 }),
+
+  // ── L3: the hot desk with the MVP (its top stays clear around the MVP), a kitchenette and an
+  //    agile pod on the west side, the War Room's status screen.
+  onTop('monitor', DESK3, -0.6, -0.27, { rotY: 180, variant: 2 }),
+  onTop('deskLamp', DESK3, 0.68, -0.22, { rotY: 200, variant: 1 }),
+  onTop('paperStack', DESK3, 0.62, 0.2, { rotY: 8, variant: 0 }),
+  decor('officeChair', [1.45, L3, -45.75], { rotY: 6, variant: 1 }),
+  againstWall(L3R, 'w', 'counter', -45.6, { size: [2.4, 0.92, 0.65], variant: 1 }),
+  decor('coffeeMachine', [-10.62, L3 + 0.92, -46.45], { rotY: 90, variant: 1 }),
+  againstWall(L3R, 'w', 'fridge', -43.75, { variant: 0 }),
+  decor('meetingTable', [-7.0, L3, -44.6], { size: [1.8, 0.75, 1.0], variant: 2 }),
+  decor('officeChair', [-7.5, L3, -43.85], { rotY: 168, variant: 2 }),
+  decor('officeChair', [-6.45, L3, -43.9], { rotY: 196, variant: 0 }),
+  decor('officeChair', [-7.0, L3, -45.4], { rotY: -8, variant: 1 }),
+  decor('whiteboardStand', [-5.0, L3, -46.6], { rotY: -30, variant: 0 }),
+  decor('pendantLamp', [-7.0, DECK_SOFFIT - 1.1, -44.6], { size: [0.6, 2.2, 0.6], variant: 2 }),
+  decor('tvScreen', [8.0, 9.4, WAR.z0 + 0.03], { size: [3.2, 1.6, 0.06], variant: 1, label: { en: 'STATUS: FINE', ko: '상태: 괜찮음' } }),
+
+  // ── Rooftop: the CEO's corner (desk set, rug, chair, a sofa by the west window), a lounge facing
+  //    the view over the atrium, the Board's portraits.
+  decor('rug', [-9.25, DECK, -44.8], { size: [3.3, 0.012, 2.8], variant: 0 }),
+  onTop('monitor', CEO_DESK, -0.68, -0.35, { rotY: 170, variant: 3 }),
+  onTop('laptop', CEO_DESK, -0.6, 0.12, { rotY: 200, variant: 0 }),
+  onTop('deskLamp', CEO_DESK, 0.82, -0.36, { rotY: 160, variant: 0 }),
+  onTop('paperStack', CEO_DESK, 0.75, 0.2, { rotY: -6, variant: 1 }),
+  decor('officeChair', [-9.6, DECK, -45.62], { size: [0.72, 1.25, 0.72], rotY: 4, color: '#2b2b30', variant: 0 }),
+  decor('floorLamp', [-10.75, DECK, -43.4], { variant: 0 }),
+  decor('rug', [-9.3, DECK, -40.0], { size: [3.2, 0.012, 2.8], rotY: 90, variant: 1 }),
+  decor('sofa', [-10.52, DECK, -40.0], { size: [2.2, 0.82, 0.9], rotY: 90, variant: 3 }),
+  decor('coffeeTable', [-9.35, DECK, -40.0], { size: [1.1, 0.42, 0.6], rotY: 90, variant: 1 }),
+  decor('armchair', [-8.0, DECK, -40.0], { rotY: -90, variant: 3 }),
+  decor('rug', [-0.8, DECK, -34.1], { size: [5.0, 0.012, 2.7], variant: 2 }),
+  decor('sofa', [-0.8, DECK, -34.8], { size: [2.2, 0.82, 0.9], variant: 1 }),
+  decor('coffeeTable', [-0.8, DECK, -33.75], { size: [1.1, 0.42, 0.6], variant: 1 }),
+  decor('armchair', [-2.85, DECK, -33.95], { rotY: 70, variant: 1 }),
+  decor('armchair', [1.25, DECK, -33.95], { rotY: -70, variant: 1 }),
+  decor('floorLamp', [-3.3, DECK, -35.1], { variant: 1 }),
+  ...[
+    { en: 'Chair of the Board', ko: '이사회 의장' },
+    { en: 'Board member', ko: '이사' },
+    { en: 'Board member (remote)', ko: '이사 (원격)' },
+  ].map((label, i) => wallDecor(DECKR, 'n', 'pictureFrame', 2.5 + i * 1.3, DECK + 2.2, { size: [1.0, 1.3, 0.05], variant: i, label })),
+);
 
 // ───────────────────────────── elements ─────────────────────────────
 const elements: ElementDef[] = [
@@ -309,11 +501,17 @@ const elements: ElementDef[] = [
   // (north of the high laser's emitter at z −7.5, so the laser doesn't come out of the poster)
   wallSign(RC, 'w', -9.8, 4.6, [2.4, 3.2], { en: 'VISION\nLook up. Way up.', ko: '비전\n위를 보세요. 훨씬 더 위를.' }, 'poster'),
   wallSign(RC, 'e', -1.9, 3.6, [4.6, 0.9], { en: '[coral]PARALLAX & PARTNERS', ko: '[coral]패럴랙스 앤 파트너스' }, 'neon'),
-  { type: 'sign', pos: [8.6, 0.6, -2.62], rotY: 0, size: [2.0, 0.36], text: { en: 'RECEPTION', ko: '안내 데스크' }, style: 'label' },
+  // on the reception desk's slatted front (it faces the room), under its logo plate
+  { type: 'sign', pos: [8.6, 0.3, -2.47], rotY: 180, size: [2.0, 0.36], text: { en: 'RECEPTION', ko: '안내 데스크' }, style: 'label' },
   wallSign(RC, 's', 0, 3.2, [3.2, 0.7], {
     en: 'Last ticket of the backlog. Probably.',
     ko: '백로그의 마지막 티켓입니다. 아마도요.',
   }, 'label'),
+  // under the world clocks
+  wallSign(RC, 's', -3.6, 4.3, [1.2, 0.28], { en: 'NEW YORK', ko: '뉴욕' }, 'label'),
+  wallSign(RC, 's', -1.2, 4.3, [1.2, 0.28], { en: 'LONDON', ko: '런던' }, 'label'),
+  wallSign(RC, 's', 1.2, 4.3, [1.2, 0.28], { en: 'SEOUL', ko: '서울' }, 'label'),
+  wallSign(RC, 's', 3.6, 4.3, [1.2, 0.28], { en: 'HERE (aligned)', ko: '여기 (정렬됨)' }, 'label'),
 
   // ── signs: atrium & L1
   { type: 'sign', pos: [-6.2, 2.9, -21.98], rotY: 0, size: [6.4, 1.1], text: { en: '[teal]THE FINAL SPRINT', ko: '[teal]마지막 스프린트' }, style: 'neon' },
@@ -335,7 +533,8 @@ const elements: ElementDef[] = [
   }, style: 'poster' },
 
   // ── signs: L2 / L3
-  { type: 'sign', pos: [-6, L2 + 0.5, -34.38], rotY: 0, size: [2.2, 0.32], text: { en: 'THE BIG RULER · measures gaps', ko: '큰 자 · 틈을 재는 도구' }, style: 'label' },
+  // on the work table's modesty panel
+  { type: 'sign', pos: [-6, L2 + 0.68, -34.45], rotY: 0, size: [2.2, 0.32], text: { en: 'THE BIG RULER · measures gaps', ko: '큰 자 · 틈을 재는 도구' }, style: 'label' },
   { type: 'sign', pos: [8.2, L3 + 3.2, WAR.z1 + 0.04], rotY: 0, size: [2.2, 0.45], text: { en: 'WAR ROOM', ko: '워룸' }, style: 'label' },
   { type: 'sign', pos: [5.6, L3 + 2.2, WAR.z1 + 0.04], rotY: 0, size: [1.5, 1.25], text: {
     en: 'Downsized to a closet in Q3.\nDeliveries through the hatch.\n300 kg minimum.\nSign-off opens the rooftop.',
@@ -348,11 +547,15 @@ const elements: ElementDef[] = [
     en: '[cyan]SCOPE FREEZE ZONE\nNothing new comes up here.\nNothing leaves.',
     ko: '[cyan]스코프 동결 구역\n새로 들어오는 것 없음.\n나가는 것도 없음.',
   }, style: 'memo' },
-  { type: 'sign', pos: [-9.6, DECK + 0.45, -44.08], rotY: 0, size: [2.0, 0.3], text: { en: "CEO'S DUCK · DO NOT ENLARGE", ko: 'CEO의 오리 · 절대 키우지 마시오' }, style: 'label' },
+  // on the desk's modesty panel
+  { type: 'sign', pos: [-9.6, DECK + 0.54, -44.15], rotY: 0, size: [2.0, 0.3], text: { en: "CEO'S DUCK · DO NOT ENLARGE", ko: 'CEO의 오리 · 절대 키우지 마시오' }, style: 'label' },
   { type: 'sign', pos: [-1.0, DECK + 2.4, -49.97], rotY: 0, size: [3.2, 1.7], text: {
     en: 'THE BOARD wants 50 000 kg of results by EOD.\n\nScope creep is iterative:\ngrow it, grab it again, grow it more.',
     ko: '이사회는 오늘 안에 성과 50,000kg을 원합니다.\n\n스코프 크립은 점진적입니다:\n키우고, 다시 집고, 더 키우세요.',
   }, style: 'memo' },
+  // the Board's backdrop: one big neon over the dais so the finale's 10 m wall isn't a blank field
+  // (on the north wall, behind where the grown duck ends up — it frames the duck, never blocks it)
+  { type: 'sign', pos: [-1.0, DECK + 6.4, -49.9], rotY: 0, size: [7.2, 1.7], text: { en: '[pink]THE BOARD', ko: '[pink]이사회' }, style: 'neon' },
   { type: 'sign', pos: [SHAFT.x0 - 0.12, DECK + 5.2, -44], rotY: -90, size: [4.4, 1.1], text: { en: '[amber]NEXT SPRINT', ko: '[amber]다음 스프린트' }, style: 'neon' },
   { type: 'sign', pos: [(SHAFT.x0 + SHAFT.x1) / 2, DECK + 7.5, SHAFT.z1 + 0.22], rotY: 0, size: [3.4, 0.9], text: { en: '[amber]NEXT SPRINT ↑', ko: '[amber]다음 스프린트 ↑' }, style: 'neon' },
   { type: 'sign', pos: [10.95, DECK + 1.7, -45.9], rotY: -90, size: [1.1, 0.9], text: {
@@ -390,6 +593,11 @@ const elements: ElementDef[] = [
   { type: 'light', pos: [-2, DECK_SOFFIT - 0.6, -45.5], color: '#e6f0ff', intensity: 10, distance: 14 },
   { type: 'light', pos: [7.8, DECK_SOFFIT - 0.8, -47], color: '#9ff0e6', intensity: 8, distance: 8 },
   { type: 'light', pos: [-9.6, DECK + 2.6, -44.7], color: '#fff0c8', intensity: 7, distance: 7 },
+  // warm practical over the L1 workstations
+  { type: 'light', pos: [-8.0, L1 + 2.7, -24.9], color: '#ffe2b8', intensity: 6, distance: 7 },
+
+  // furniture & set dressing (visual only)
+  ...DECOR,
 ];
 
 // ───────────────────────────── level ─────────────────────────────
