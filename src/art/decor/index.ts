@@ -1,15 +1,310 @@
 /**
- * Decor library — detailed procedural furniture & set-dressing models (owned by the DECOR module).
- * STUB: returns a plain box fitted to `size`. Contract: the returned object is centred at the
- * origin, fitted inside size (x,y,z) with its front facing +Z, casts/receives shadows, and shares
- * geometry/materials across calls where possible (flag shared resources `userData.shared = true`).
+ * Decor library — detailed procedural furniture & set-dressing models.
+ *
+ * Contract (DecorDef in src/types.ts): every model is fitted into `def.size` (centred at the origin,
+ * front = +Z) by building it PARAMETRICALLY for that size (a longer desk gets longer, not stretched),
+ * `variant` picks colours / shapes deterministically, `color` tints the accent, `label` prints text on
+ * screens / exit signs / picture captions.
+ *
+ * Resources: templates are cached per (kind, variant, size bucket, colour, label, detail) and contain one
+ * merged geometry per material slot. Geometries, slot materials and textures are flagged
+ * `userData.shared` (never dispose them per instance). `buildDecorParts()` exposes the raw template
+ * parts so the level can batch every decor item into a few draw calls (see game/elements/decor.ts).
  */
 import * as THREE from 'three';
-import type { DecorDef } from '../../types';
+import type { DecorDef, DecorKind, Quality } from '../../types';
+import { tx } from '../../i18n';
+import { artQuality } from '../geom';
+import { Kit, type TemplatePart } from './kit';
+import { slotMaterial, decorTime, preloadDecorMaterials, setDecorBlobStrength } from './materials';
+import type { Model, ModelOpts } from './models/common';
+import * as W from './models/workspace';
+import * as L from './models/lounge';
+import * as Pl from './models/plants';
+import * as U from './models/utility';
+import * as Wa from './models/wall';
 
-export function buildDecor(def: DecorDef): THREE.Object3D {
-  const m = new THREE.Mesh(new THREE.BoxGeometry(def.size[0], def.size[1], def.size[2]), new THREE.MeshStandardMaterial({ color: def.color ?? '#b9b2a6' }));
-  m.castShadow = true;
-  m.receiveShadow = true;
-  return m;
+export { decorTime, preloadDecorMaterials };
+export { decorTextureStats } from './textures';
+export type { TemplatePart };
+
+const MODELS: Record<DecorKind, Model> = {
+  desk: W.desk,
+  officeChair: W.officeChair,
+  monitor: W.monitor,
+  laptop: W.laptop,
+  deskLamp: W.deskLamp,
+  paperStack: W.paperStack,
+  deskClutter: W.deskClutter,
+  cubicleWall: W.cubicleWall,
+  filingCabinet: W.filingCabinet,
+  bookshelf: W.bookshelf,
+  shelfUnit: W.shelfUnit,
+  locker: W.locker,
+  printer: W.printer,
+  sofa: L.sofa,
+  armchair: L.armchair,
+  coffeeTable: L.coffeeTable,
+  meetingTable: L.meetingTable,
+  counter: L.counter,
+  barStool: L.barStool,
+  waterCooler: L.waterCooler,
+  coffeeMachine: L.coffeeMachine,
+  vendingMachine: L.vendingMachine,
+  fridge: L.fridge,
+  tvScreen: L.tvScreen,
+  whiteboardStand: L.whiteboardStand,
+  rug: L.rug,
+  plant: Pl.plant,
+  tallPlant: Pl.tallPlant,
+  planter: Pl.planter,
+  hangingPlant: Pl.hangingPlant,
+  serverRack: U.serverRack,
+  workbench: U.workbench,
+  toolPegboard: U.toolPegboard,
+  pallet: U.pallet,
+  boxStack: U.boxStack,
+  trolley: U.trolley,
+  trashBin: U.trashBin,
+  fireExtinguisher: U.fireExtinguisher,
+  ductPipe: U.ductPipe,
+  column: U.column,
+  railing: U.railing,
+  bench: U.bench,
+  reception: U.reception,
+  wallClock: Wa.wallClock,
+  pictureFrame: Wa.pictureFrame,
+  pendantLamp: Wa.pendantLamp,
+  floorLamp: Wa.floorLamp,
+  exitSign: Wa.exitSign,
+  ventGrille: Wa.ventGrille,
+  blinds: Wa.blinds,
+};
+
+/** Every decor kind (registry order). */
+export const DECOR_KINDS = Object.keys(MODELS) as DecorKind[];
+
+/**
+ * Kinds modelled along X that turn to follow the longest horizontal axis of their box (so a
+ * [0.1, 1, 6] railing still runs along Z). Their front/back are symmetric.
+ */
+const ALONG_LONGEST: ReadonlySet<DecorKind> = new Set<DecorKind>(['ductPipe', 'railing', 'cubicleWall', 'planter', 'bench', 'pallet']);
+
+/**
+ * Ceiling-hung kinds never cast SUN shadows (the key light is a fake skylight that passes through
+ * ceilings — a duct would otherwise paint a long dark band across the floor and fight the held
+ * prop's shadow, the key depth cue).
+ */
+const NO_SUN_SHADOW: ReadonlySet<DecorKind> = new Set<DecorKind>(['ductPipe', 'pendantLamp', 'ventGrille', 'hangingPlant', 'blinds']);
+
+/** Kinds that use a label (others ignore it so templates stay shared). */
+const LABELLED: ReadonlySet<DecorKind> = new Set<DecorKind>(['monitor', 'laptop', 'tvScreen', 'exitSign', 'pictureFrame']);
+
+// ───────────────────────────── quality ─────────────────────────────
+let qualityOverride: Quality | null = null;
+
+/**
+ * Detail tier used for templates built from now on (call before building a level). Without a call
+ * the shared art tier is used (setArtQuality() / saved settings, else 'high').
+ */
+export function setDecorQuality(q: Quality | null): void {
+  qualityOverride = q;
+}
+
+/** Tune tier-dependent shared material settings (contact-shadow strength) for a level built at `q`. */
+export function applyDecorTier(q: Quality): void {
+  setDecorBlobStrength(detailOf(q));
+}
+
+export function getDecorQuality(): Quality {
+  return qualityOverride ?? artQuality();
+}
+
+function detailOf(q: Quality): number {
+  return q === 'low' ? 0 : q === 'medium' ? 1 : q === 'high' ? 2 : 3;
+}
+
+// ───────────────────────────── templates ─────────────────────────────
+export interface DecorTemplate {
+  kind: DecorKind;
+  parts: TemplatePart[];
+  /** Clock: needs per-instance animated hands. */
+  clock?: { w: number; h: number; d: number; v: number; q: number };
+  triangles: number;
+}
+
+const templates = new Map<string, DecorTemplate>();
+const buildStats = { templates: 0, ms: 0 };
+const now = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+
+/** Cumulative template build count / CPU ms since start (diagnostics, probes). */
+export function decorBuildStats(): { templates: number; ms: number; cached: number } {
+  return { templates: buildStats.templates, ms: Math.round(buildStats.ms * 10) / 10, cached: templates.size };
+}
+const SIZE_BUCKET = 0.01; // 1 cm
+
+function bucket(n: number): number {
+  return Math.max(SIZE_BUCKET, Math.round(n / SIZE_BUCKET) * SIZE_BUCKET);
+}
+
+function hashKey(s: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
+/** Resolve (and cache) the template for a decor definition. */
+export function decorTemplate(def: DecorDef, q: Quality = getDecorQuality()): DecorTemplate {
+  const kind = MODELS[def.kind] ? def.kind : 'boxStack';
+  const label = LABELLED.has(kind) && def.label !== undefined ? tx(def.label).trim() : '';
+  const v = Math.max(0, Math.floor(def.variant ?? 0));
+  let [w, h, d] = def.size.map(bucket) as [number, number, number];
+  const detail = detailOf(q);
+  const key = `${kind}|${v}|${w.toFixed(2)},${h.toFixed(2)},${d.toFixed(2)}|${def.color ?? ''}|${label}|${detail}`;
+  const hit = templates.get(key);
+  if (hit) return hit;
+
+  const t0 = now();
+  // orientation: long-axis kinds and side-facing vent grilles are built rotated
+  let turn = false;
+  if (ALONG_LONGEST.has(kind) && d > w) turn = true;
+  if (kind === 'ventGrille' && w < d && w < h) turn = true;
+  if (turn) [w, d] = [d, w];
+
+  const k = new Kit(w, h, d, detail, hashKey(key));
+  const o: ModelOpts = { v, color: def.color, label: label || undefined };
+  MODELS[kind](k, o);
+  const parts = k.finish();
+  if (turn) {
+    // model built along X → rotate so it runs along Z (front +Z → +X)
+    for (const p of parts) {
+      p.geometry.rotateY(Math.PI / 2);
+      p.geometry.computeBoundingBox();
+      p.geometry.computeBoundingSphere();
+    }
+  }
+  let tris = 0;
+  for (const p of parts) {
+    if (NO_SUN_SHADOW.has(kind)) {
+      p.cast = false;
+      p.strict = true;
+    }
+    p.geometry.userData.shared = true;
+    tris += (p.geometry.index ? p.geometry.index.count : p.geometry.getAttribute('position').count) / 3;
+  }
+  const tpl: DecorTemplate = { kind, parts, triangles: Math.round(tris) };
+  if (kind === 'wallClock') tpl.clock = { w, h, d, v, q: detail };
+  templates.set(key, tpl);
+  buildStats.templates++;
+  buildStats.ms += now() - t0;
+  return tpl;
+}
+
+/** Material used to draw a template part. */
+export function partMaterial(p: TemplatePart): THREE.Material {
+  return p.material ?? slotMaterial(p.slot);
+}
+
+// ───────────────────────────── animated parts ─────────────────────────────
+export interface DecorDynamic {
+  object: THREE.Object3D;
+  update(time: number): void;
+}
+
+const handCache = new Map<string, { hour: TemplatePart[]; minute: TemplatePart[]; second: TemplatePart[] }>();
+
+/** Per-instance clock hands (shared geometry) that follow the real time. */
+export function makeClockHands(tpl: DecorTemplate): DecorDynamic | null {
+  const c = tpl.clock;
+  if (!c) return null;
+  const key = `${c.w}|${c.h}|${c.d}|${c.v}|${c.q}`;
+  let hands = handCache.get(key);
+  if (!hands) {
+    const h = Wa.clockHands(c.w, c.h, c.d, c.q, c.v);
+    hands = { hour: h.hour.finish(), minute: h.minute.finish(), second: h.second.finish() };
+    for (const list of Object.values(hands)) for (const p of list) p.geometry.userData.shared = true;
+    handCache.set(key, hands);
+  }
+  const group = new THREE.Group();
+  group.name = 'decor:clockHands';
+  const mk = (parts: TemplatePart[]): THREE.Group => {
+    const g = new THREE.Group();
+    for (const p of parts) {
+      const m = new THREE.Mesh(p.geometry, partMaterial(p));
+      m.castShadow = false;
+      m.receiveShadow = true;
+      g.add(m);
+    }
+    group.add(g);
+    return g;
+  };
+  const hourG = mk(hands.hour);
+  const minG = mk(hands.minute);
+  const secG = mk(hands.second);
+  let lastSec = -1;
+  return {
+    object: group,
+    update(): void {
+      const now = new Date();
+      const s = now.getSeconds();
+      if (s === lastSec) return;
+      lastSec = s;
+      const m = now.getMinutes() + s / 60;
+      const hr = (now.getHours() % 12) + m / 60;
+      secG.rotation.z = -(s / 60) * Math.PI * 2;
+      minG.rotation.z = -(m / 60) * Math.PI * 2;
+      hourG.rotation.z = -(hr / 12) * Math.PI * 2;
+    },
+  };
+}
+
+// ───────────────────────────── public builders ─────────────────────────────
+
+/** Template parts of a decor def (shared geometry in model space) — for batching. */
+export function buildDecorParts(def: DecorDef, q?: Quality): DecorTemplate {
+  return decorTemplate(def, q ?? getDecorQuality());
+}
+
+/**
+ * A standalone decor object (one mesh per material slot, shared geometry/materials), centred at the
+ * origin of its fitted box, front +Z. Animated parts (clock hands) update through
+ * `userData.update(timeSeconds)`.
+ */
+export function buildDecor(def: DecorDef, q?: Quality): THREE.Object3D {
+  const tpl = decorTemplate(def, q ?? getDecorQuality());
+  const g = new THREE.Group();
+  g.name = `decor:${tpl.kind}`;
+  for (const p of tpl.parts) {
+    const m = new THREE.Mesh(p.geometry, partMaterial(p));
+    m.name = `decor:${tpl.kind}:${p.slot}`;
+    m.castShadow = p.cast;
+    m.receiveShadow = p.receive;
+    if (p.slot === 'blob' || p.slot === 'clear') m.renderOrder = p.slot === 'blob' ? -1 : 1;
+    g.add(m);
+  }
+  const dyn = makeClockHands(tpl);
+  if (dyn) {
+    g.add(dyn.object);
+    dyn.update(0);
+    g.userData.update = (t: number) => dyn.update(t);
+  }
+  g.userData.kind = tpl.kind;
+  g.userData.triangles = tpl.triangles;
+  return g;
+}
+
+/** Drop every cached template (geometries are disposed). Materials/atlases stay cached. */
+export function clearDecorCache(): void {
+  for (const t of templates.values()) for (const p of t.parts) p.geometry.dispose();
+  templates.clear();
+  for (const h of handCache.values()) for (const list of Object.values(h)) for (const p of list) p.geometry.dispose();
+  handCache.clear();
+}
+
+/** Number of cached templates (diagnostics). */
+export function decorCacheSize(): number {
+  return templates.size;
 }

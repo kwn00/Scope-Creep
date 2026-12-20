@@ -1,24 +1,109 @@
 /**
- * Exterior: what the player sees outside the building — through skyWindow panels (a view-direction
- * shader, parallax-correct at infinity) and through real glass (scene.background).
+ * Exterior: the world outside the building — a real 3-D city under a physically-inspired sky,
+ * captured once per level into an HDR cube map and shown
+ *   (a) through every skyWindow panel (view-direction sampling = parallax-correct at infinity, with
+ *       glass tint, Fresnel interior reflection, faint dirt and a blooming sun), and
+ *   (b) as scene.background, so real glass (atrium roof, interior glazing) shows the same outside.
  *
- * Owned by the EXTERIOR module. `buildExterior` is called by Game.load() after setupEnvironment()
- * and disposed on unload. Current implementation: painted cylindrical panorama (day / dusk).
+ * Owned by the EXTERIOR module (this file + src/art/exterior/**). `buildExterior` is called by
+ * Game.load() after setupEnvironment() and disposed on unload; `update` runs every rendered frame
+ * (no per-frame work: the cube is static, so the outside costs one texture fetch per window pixel).
+ *
+ * Time of day follows the lighting preset; the sky's sun takes its azimuth (and, by day, its
+ * elevation) from the level's 'env:sun' light so shadows indoors and the sun outside agree.
  */
 import * as THREE from 'three';
 import type { LightingPreset, Quality } from '../types';
-import { paintSkyPanorama, SKY_EL_MAX, SKY_EL_MIN } from './textures';
-import { markShared, toTexture } from './util';
+import { hashString } from './util';
+import { ATMO } from './exterior/glsl';
+import { CITY_U } from './exterior/materials';
+import { buildCity, makeSkyDome } from './exterior/city';
+import { captureCube, cubeSlot } from './exterior/capture';
+import { LOOKS, tierOf, type ExteriorLook } from './exterior/presets';
+import { chooseCloudOffset } from './exterior/clouds';
+import { makeWindowMaterial, WINDOW_U, windowPlaceholder } from './exterior/window';
 
 export interface ExteriorHandle {
-  /** Called every rendered frame with the camera (optional animation: clouds, blinking lights…). */
+  /** Called every rendered frame with the camera (no-op today: the exterior is a static capture). */
   update(camera: THREE.Camera, dt: number): void;
   dispose(): void;
+  /** The captured exterior cube (HDR, linear) — also scene.background. Null if capture failed. */
+  readonly cube: THREE.Texture | null;
+  /** Unit vector toward the sky's sun (world space). */
+  readonly sunDirection: THREE.Vector3;
 }
+
+const SUN_LIGHT_NAME = 'env:sun';
+
+/** Unit vector toward the sun from the level's sun light (falls back to the preset table). */
+function levelSun(scene: THREE.Scene, look: ExteriorLook): { az: number; el: number } {
+  const l = scene.getObjectByName(SUN_LIGHT_NAME) as THREE.DirectionalLight | undefined;
+  if (l && l.isDirectionalLight) {
+    l.updateMatrixWorld();
+    l.target.updateMatrixWorld();
+    const d = new THREE.Vector3().setFromMatrixPosition(l.matrixWorld).sub(new THREE.Vector3().setFromMatrixPosition(l.target.matrixWorld));
+    if (d.lengthSq() > 1e-6) {
+      d.normalize();
+      return { az: Math.atan2(d.x, d.z), el: Math.asin(THREE.MathUtils.clamp(d.y, -1, 1)) };
+    }
+  }
+  return { az: THREE.MathUtils.degToRad(look.fallbackSun.azimuth), el: THREE.MathUtils.degToRad(look.fallbackSun.elevation) };
+}
+
+function applyLook(look: ExteriorLook, sun: THREE.Vector3, cloudOffset: [number, number]): void {
+  const s = look.sky;
+  ATMO.uSunDir.value.copy(sun);
+  ATMO.uSkyZenith.value.set(s.zenith);
+  ATMO.uSkyMid.value.set(s.mid);
+  ATMO.uSkyHorizon.value.set(s.horizon);
+  ATMO.uSkySunHorizon.value.set(s.sunHorizon);
+  ATMO.uSkyGround.value.set(s.ground);
+  ATMO.uSkyIntensity.value = s.intensity;
+  ATMO.uSkyBand.value = s.band;
+  ATMO.uGlow.value.set(s.glow);
+  ATMO.uGlowParams.value.set(s.glowStrength, s.glowG);
+  ATMO.uSunDisc.value.set(look.sun.disc).multiplyScalar(look.sun.discIntensity);
+  const rad = THREE.MathUtils.degToRad(look.sun.radius);
+  ATMO.uSunCos.value.set(Math.cos(rad * 0.8), Math.cos(rad * 1.15));
+  ATMO.uSunOn.value = 1;
+  const c = look.clouds;
+  ATMO.uCloud.value.set(c.coverage, c.opacity, c.altitude, c.scale);
+  ATMO.uCloudLit.value.set(c.lit);
+  ATMO.uCloudShade.value.set(c.shade);
+  ATMO.uCloudOffset.value.set(cloudOffset[0], cloudOffset[1]);
+  ATMO.uCirrus.value = c.cirrus;
+  ATMO.uHaze.value.set(look.haze.density, look.haze.height);
+  CITY_U.uLitChance.value = look.city.litChance;
+  CITY_U.uLitIntensity.value = look.city.litIntensity;
+  CITY_U.uNight.value = look.city.nightLights ? 1 : 0;
+  const w = look.window;
+  WINDOW_U.uWinTint.value.set(w.tint);
+  WINDOW_U.uReflect.value.set(w.reflect);
+  WINDOW_U.uReflectStrength.value = w.reflectStrength;
+  WINDOW_U.uSunBoost.value = w.sunBoost;
+}
+
+
+/** Last capture timings (ms) — for probes. */
+export const exteriorStats = {
+  genMs: 0,
+  captureMs: 0,
+  size: 0,
+  buildings: 0,
+  trees: 0,
+  cars: 0,
+  lights: 0,
+  reused: false,
+  /** Draw calls / triangles of the whole one-off capture (all faces & tiles). */
+  captureCalls: 0,
+  captureTris: 0,
+};
+// probes read it as window.__scopeExterior (harmless, like window.__scope)
+if (typeof window !== 'undefined') (window as unknown as { __scopeExterior?: typeof exteriorStats }).__scopeExterior = exteriorStats;
 
 /**
  * Build the outside world for a level. `bounds` = world AABB of the level's solids (the building).
- * May set scene.background / render cube maps with `renderer`. Must undo everything in dispose().
+ * Sets scene.background to the captured cube; dispose() restores it.
  */
 export function buildExterior(
   scene: THREE.Scene,
@@ -27,72 +112,202 @@ export function buildExterior(
   bounds: THREE.Box3,
   quality: Quality,
 ): ExteriorHandle {
-  void scene; void renderer; void bounds; void quality;
+  const look = LOOKS[preset] ?? LOOKS.office;
+  const tier = tierOf(quality);
   setSkyMode(preset === 'evening' ? 'dusk' : 'day');
-  return { update() {}, dispose() {} };
+
+  const { az, el } = levelSun(scene, look);
+  const skyEl = look.sunElevation !== null ? THREE.MathUtils.degToRad(look.sunElevation) : el;
+  const sunDir = new THREE.Vector3(Math.cos(skyEl) * Math.sin(az), Math.sin(skyEl), Math.cos(skyEl) * Math.cos(az)).normalize();
+
+  const size = new THREE.Vector3();
+  const centre = new THREE.Vector3();
+  if (!bounds.isEmpty()) {
+    bounds.getSize(size);
+    bounds.getCenter(centre);
+  }
+  const seed = hashString(`${preset}|${size.x.toFixed(1)}|${size.y.toFixed(1)}|${size.z.toFixed(1)}|${centre.x.toFixed(1)}|${centre.z.toFixed(1)}`);
+  const exclR = Math.max(18, 0.5 * Math.hypot(Math.min(size.x, 70), Math.min(size.z, 70)));
+  applyLook(look, sunDir, chooseCloudOffset(look, seed, preset === 'atrium'));
+  WINDOW_U.uFx.value = tier.windowFx ? 1 : 0;
+
+  let cube: THREE.Texture | null = null;
+  let hdr = false;
+  try {
+    const slot = cubeSlot(renderer, tier.size);
+    const key = `${preset}|${quality}|${seed}|${sunDir.toArray().map((v) => v.toFixed(3)).join(',')}`;
+    hdr = slot.hdr;
+    exteriorStats.reused = slot.key === key;
+    if (slot.key !== key) {
+      const t0 = performance.now();
+      const owned: Array<{ dispose(): void }> = [];
+      const ext = new THREE.Scene();
+      ext.name = 'exterior';
+      try {
+        const yaw = (((seed >>> 7) % 1000) / 1000 - 0.5) * THREE.MathUtils.degToRad(64);
+        const city = buildCity({ seed, look, tier, exclR });
+        owned.push(city);
+        city.group.rotation.y = yaw;
+        ext.add(makeSkyDome(), city.group);
+
+        // sky-only PMREM: ambient light + reflections for the city (no disc: the sun light carries it)
+        const skyOnly = new THREE.Scene();
+        skyOnly.add(makeSkyDome());
+        const pmrem = new THREE.PMREMGenerator(renderer);
+        ATMO.uSunOn.value = 0;
+        ATMO.uPmremGround.value = 1;
+        try {
+          const env = pmrem.fromScene(skyOnly, 0, 1, 70000, { size: tier.size >= 1024 ? 256 : 128, position: new THREE.Vector3(0, look.city.eyeAboveStreet, 0) });
+          owned.push(env);
+          ext.environment = env.texture;
+          ext.environmentIntensity = look.ambient;
+        } finally {
+          ATMO.uSunOn.value = 1;
+          ATMO.uPmremGround.value = 0;
+          pmrem.dispose();
+          skyOnly.clear();
+        }
+
+        const eye = new THREE.Vector3(0, look.city.eyeAboveStreet, 0);
+        const light = new THREE.DirectionalLight(look.sun.light, look.sun.lightIntensity);
+        owned.push(light);
+        const keyEl = Math.min(skyEl, THREE.MathUtils.degToRad(look.cityLightMaxElevation));
+        const keyDir = new THREE.Vector3(Math.cos(keyEl) * Math.sin(az), Math.sin(keyEl), Math.cos(keyEl) * Math.cos(az)).normalize();
+        light.position.copy(keyDir).multiplyScalar(6000).add(eye);
+        light.target.position.copy(eye);
+        ext.add(light, light.target);
+        if (tier.shadow > 0) {
+          light.castShadow = true;
+          light.shadow.mapSize.set(tier.shadow, tier.shadow);
+          // low viewpoints see the street up close: a tighter (sharper) shadow region
+          const shadowR = look.city.eyeAboveStreet < 25 ? 650 : 1300;
+          fitShadow(light, keyDir, shadowR, city.maxH);
+          light.shadow.radius = 3;
+          light.shadow.autoUpdate = false;
+          light.shadow.needsUpdate = true;
+        }
+        exteriorStats.genMs = performance.now() - t0;
+        exteriorStats.buildings = city.stats.buildings;
+        exteriorStats.trees = city.stats.trees;
+        exteriorStats.cars = city.stats.cars;
+        exteriorStats.lights = city.stats.lights;
+
+        const t1 = performance.now();
+        slot.key = '';
+        const work = captureCube(renderer, ext, slot, { eye, near: 1.5, far: 60000, tile: tier.tile, samples: tier.samples });
+        exteriorStats.captureMs = performance.now() - t1;
+        exteriorStats.captureCalls = work.calls;
+        exteriorStats.captureTris = work.triangles;
+        exteriorStats.size = tier.size;
+        slot.key = key;
+      } finally {
+        // the cube is static: everything that built it goes away right after the capture
+        for (const o of owned) o.dispose();
+        ext.clear();
+      }
+    }
+    cube = slot.rt.texture;
+    WINDOW_U.uCube.value = cube;
+    WINDOW_U.uFlipX.value = 1;
+    WINDOW_U.uWinExposure.value = look.window.exposure * slot.scale;
+  } catch (err) {
+    console.warn('[exterior] capture failed; windows fall back to a flat sky', err);
+    cube = null;
+    WINDOW_U.uCube.value = windowPlaceholder();
+    WINDOW_U.uFlipX.value = -1;
+    WINDOW_U.uWinExposure.value = 1.2;
+  }
+
+  // real glass shows the same outside (HDR cube only: three skips tone mapping for sRGB backgrounds)
+  const prevBackground = scene.background;
+  const prevIntensity = scene.backgroundIntensity;
+  const ownBackground = cube !== null && hdr;
+  if (ownBackground) {
+    scene.background = cube;
+    scene.backgroundIntensity = look.window.exposure;
+  }
+
+  let disposed = false;
+  return {
+    cube,
+    sunDirection: sunDir.clone(),
+    update(): void {
+      /* static capture: nothing to animate per frame */
+    },
+    dispose(): void {
+      if (disposed) return;
+      disposed = true;
+      if (ownBackground && scene.background === cube) {
+        scene.background = prevBackground;
+        scene.backgroundIntensity = prevIntensity;
+      }
+      // the cube itself is cached per renderer and reused by the next level
+    },
+  };
+}
+
+/** Fit the exterior sun's ortho shadow box around the near city (radius R, heights 0…maxH). */
+function fitShadow(light: THREE.DirectionalLight, sunDir: THREE.Vector3, R: number, maxH: number): void {
+  const fwd = sunDir.clone().negate();
+  const up0 = Math.abs(fwd.y) > 0.99 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(0, 1, 0);
+  const right = new THREE.Vector3().crossVectors(fwd, up0).normalize();
+  const up = new THREE.Vector3().crossVectors(right, fwd).normalize();
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  const H = Math.min(maxH, 420);
+  const p = new THREE.Vector3();
+  for (const x of [-R, R]) {
+    for (const y of [0, H]) {
+      for (const z of [-R, R]) {
+        p.set(x, y, z).sub(light.position);
+        const px = p.dot(right);
+        const py = p.dot(up);
+        const pz = p.dot(fwd);
+        minX = Math.min(minX, px);
+        maxX = Math.max(maxX, px);
+        minY = Math.min(minY, py);
+        maxY = Math.max(maxY, py);
+        minZ = Math.min(minZ, pz);
+        maxZ = Math.max(maxZ, pz);
+      }
+    }
+  }
+  const cam = light.shadow.camera;
+  // the light looks along fwd with up ≈ +Y; three's shadow camera uses lookAt(target) ⇒ same basis
+  cam.left = minX;
+  cam.right = maxX;
+  cam.top = maxY;
+  cam.bottom = minY;
+  cam.near = Math.max(1, minZ - 50);
+  cam.far = maxZ + 50;
+  cam.updateProjectionMatrix();
+  const texel = (maxX - minX) / light.shadow.mapSize.x;
+  light.shadow.bias = -0.0004 * (200 / Math.max(200, cam.far - cam.near));
+  light.shadow.normalBias = Math.max(0.4, texel * 0.8);
 }
 
 // ───────────────────────────── sky window ─────────────────────────────
-/**
- * The "outside" is a cylindrical panorama sampled by view direction, so windows behave like real
- * openings onto an infinitely distant city (parallax-correct), whatever the box's size/UVs.
- */
-const skyTextures: Partial<Record<'day' | 'dusk', THREE.Texture>> = {};
 let skyMode: 'day' | 'dusk' = 'day';
-let skyMaterial: THREE.ShaderMaterial | null = null;
 
-function skyTexture(mode: 'day' | 'dusk'): THREE.Texture {
-  let t = skyTextures[mode];
-  if (!t) {
-    t = markShared(toTexture(paintSkyPanorama(mode, mode === 'day' ? 4242 : 4343), { mipmaps: false }));
-    t.wrapT = THREE.ClampToEdgeWrapping;
-    skyTextures[mode] = t;
-  }
-  return t;
-}
-
+/** The skyWindow material (shared uniforms: every instance shows the current level's exterior). */
 export function makeSkyWindow(): THREE.Material {
-  const m = new THREE.ShaderMaterial({
-    name: 'sc:skyWindow',
-    uniforms: {
-      uPano: { value: skyTexture(skyMode) },
-      uBrightness: { value: skyMode === 'dusk' ? 1.05 : 1.12 },
-      uElRange: { value: new THREE.Vector2((SKY_EL_MIN * Math.PI) / 180, (SKY_EL_MAX * Math.PI) / 180) },
-    },
-    vertexShader: /* glsl */ `
-      varying vec3 vWorldPos;
-      void main() {
-        vec4 wp = modelMatrix * vec4(position, 1.0);
-        vWorldPos = wp.xyz;
-        gl_Position = projectionMatrix * viewMatrix * wp;
-      }`,
-    fragmentShader: /* glsl */ `
-      uniform sampler2D uPano;
-      uniform float uBrightness;
-      uniform vec2 uElRange;
-      varying vec3 vWorldPos;
-      void main() {
-        vec3 d = normalize(vWorldPos - cameraPosition);
-        float az = atan(d.x, -d.z);
-        float el = asin(clamp(d.y, -1.0, 1.0));
-        vec2 uv = vec2(az / 3.14159265, clamp((el - uElRange.x) / (uElRange.y - uElRange.x), 0.002, 0.998));
-        vec3 col = texture2D(uPano, uv).rgb * uBrightness;
-        gl_FragColor = vec4(col, 1.0);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-      }`,
-    fog: false,
-    lights: false,
-  });
-  skyMaterial = m;
-  return m;
+  return makeWindowMaterial();
 }
 
-/** Switch every skyWindow to a day or dusk panorama (called by setupEnvironment). */
+/** Day / dusk hint from setupEnvironment (kept for compatibility; buildExterior sets the real look). */
 export function setSkyMode(mode: 'day' | 'dusk'): void {
   skyMode = mode;
-  if (skyMaterial) {
-    skyMaterial.uniforms.uPano.value = skyTexture(mode);
-    skyMaterial.uniforms.uBrightness.value = mode === 'dusk' ? 1.05 : 1.12;
+  if (WINDOW_U.uCube.value === null || WINDOW_U.uCube.value === windowPlaceholder()) {
+    WINDOW_U.uWinTint.value.set(skyMode === 'dusk' ? '#c9b4c8' : '#eef4f6');
   }
+}
+
+/** The cube currently shown by windows (null before the first capture). */
+export function getExteriorCube(): THREE.Texture | null {
+  const v = WINDOW_U.uCube.value;
+  return v && v !== windowPlaceholder() ? v : null;
 }

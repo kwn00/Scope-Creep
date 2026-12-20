@@ -146,7 +146,10 @@ export const S = {
   qualityMedium: { en: 'Medium', ko: '중간' },
   qualityHigh: { en: 'High', ko: '높음' },
   qualityUltra: { en: 'Ultra', ko: '최고' },
-  qualityHint: { en: 'Low turns off anti-aliasing and halves shadow detail.', ko: '낮음은 안티에일리어싱을 끄고 그림자 품질을 낮춰요.' },
+  qualityHint: {
+    en: 'Low is fastest, with no effects. Medium adds soft corner shadows and glow (laptops); High adds reflections and smooth edges; Ultra has the sharpest shadows and bounce light (strong GPUs). Resolution adapts to stay smooth.',
+    ko: '낮음은 효과 없이 가장 빨라요. 중간은 구석 그림자와 빛 번짐(노트북용), 높음은 반사와 매끄러운 윤곽까지, 최고는 가장 선명한 그림자와 반사광(고성능 그래픽카드용)이에요. 해상도는 자동으로 조절돼요.',
+  },
   volume: { en: 'Master volume', ko: '전체 볼륨' },
   music: { en: 'Music', ko: '음악' },
   showTimer: { en: 'Show timer', ko: '타이머 표시' },

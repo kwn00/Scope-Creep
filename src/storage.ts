@@ -3,7 +3,7 @@
  * Every read is validated/sanitised so a corrupted or hand-edited save can never crash the game, and
  * every write is best-effort (private mode / blocked storage just means nothing persists).
  */
-import type { Lang, Progress, Settings } from './types';
+import type { Lang, Progress, Quality, Settings } from './types';
 import { getLang } from './i18n';
 
 export const STORAGE_KEY = 'scope-creep:v1';
@@ -100,8 +100,16 @@ function storage(): Storage | null {
   }
 }
 
+export interface LoadSaveOptions {
+  /**
+   * First boot only (no settings saved yet): pick the graphics tier, e.g. from the GPU
+   * (src/render/quality.ts detectQuality). A saved choice is never overridden.
+   */
+  detectQuality?: () => Quality;
+}
+
 /** Load (and sanitise) the save. Never throws. */
-export function loadSave(): SaveData {
+export function loadSave(opts: LoadSaveOptions = {}): SaveData {
   let raw: unknown = null;
   try {
     const txt = storage()?.getItem(STORAGE_KEY);
@@ -117,7 +125,17 @@ export function loadSave(): SaveData {
     playerName: sanitizeName(r.playerName),
     clientId,
   };
-  if (r.clientId !== clientId) writeSave(data);
+  const savedQuality = !!r.settings && typeof r.settings === 'object' && (r.settings as Record<string, unknown>).quality !== undefined;
+  let dirty = r.clientId !== clientId;
+  if (!savedQuality && opts.detectQuality) {
+    try {
+      data.settings.quality = opts.detectQuality();
+      dirty = true;
+    } catch {
+      /* keep the default tier */
+    }
+  }
+  if (dirty) writeSave(data);
   return data;
 }
 

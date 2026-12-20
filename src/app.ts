@@ -18,6 +18,8 @@ import { initPhysics } from './game/physics';
 import { Game } from './game/Game';
 import { createDebugAPI } from './game/debug';
 import { loadSave, writeSave, recordCompletion, sanitizeSettings, sanitizeName, type SaveData } from './storage';
+import { detectQuality, isQuality } from './render';
+import { warmArt } from './art';
 import type {
   AudioEngine, EndingSummary, LeaderboardClient, LevelMeta, LevelModule, ScopeDebugAPI, Settings, SolveStep,
   Txt, UIController, UIEvents,
@@ -50,7 +52,8 @@ class App implements UIEvents {
   private readonly root: HTMLElement;
   private readonly params = new URLSearchParams(location.search);
   private readonly testMode = this.params.get('test') === '1';
-  private readonly save: SaveData = loadSave();
+  // First boot picks a graphics tier from the GPU; a saved choice always wins (test mode: see boot()).
+  private readonly save: SaveData = loadSave(this.testMode ? {} : { detectQuality });
   private readonly ui: UIController = createUI();
   private readonly audio: AudioEngine;
   private readonly lb: LeaderboardClient = createLeaderboard();
@@ -89,7 +92,13 @@ class App implements UIEvents {
     try {
       await initPhysics();
       this.ui.setLoading(0.55);
-      this.game = new Game(stage, { settings: this.save.settings, ui: this.ui, audio: this.audio, testMode: this.testMode });
+      // Test mode renders the tier from ?q= (default 'high' so e2e screenshots show the full pipeline).
+      const q = this.params.get('q');
+      const settings = this.testMode ? { ...this.save.settings, quality: isQuality(q) ? q : 'high' as const } : this.save.settings;
+      this.game = new Game(stage, { settings, ui: this.ui, audio: this.audio, testMode: this.testMode });
+      // One-time art generation (texture sets on workers, canvases on the main thread) behind the
+      // loading bar, so level loads don't pay for it.
+      await warmArt((f) => this.ui.setLoading(0.55 + 0.35 * f));
     } catch (err) {
       console.error(err);
       this.ui.setLoading(null);

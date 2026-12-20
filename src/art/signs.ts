@@ -9,6 +9,7 @@
  */
 import * as THREE from 'three';
 import { tx } from '../i18n';
+import { merge, paperNormal, qualityLevel } from './geom';
 import type { SignStyle, Vec2 } from '../types';
 import {
   ACCENTS,
@@ -101,6 +102,119 @@ export function makeSign(opts: { text: string; style: SignStyle; size: Vec2 }): 
   const [cw, ch] = canvasSize(w, h);
   const c = makeCanvas(cw, ch);
   const seed = hashString(`${style}|${opts.text}`);
+  const q = qualityLevel();
+  if (q === 0) return makeFlatSign(c, p, style, seed, w, h);
+  const group = new THREE.Group();
+  group.name = `sign:${style}`;
+  group.userData = { sign: true, style };
+  const cs = Math.min(cw, ch); // canvas px of the short side
+  /** Canvas px rect → shape in metres (plane centred, y up). */
+  const rectM = (x: number, y: number, rw: number, rh: number, r: number): [number, number, number, number, number] => [
+    (x / cw - 0.5) * w, (0.5 - (y + rh) / ch) * h, (rw / cw) * w, (rh / ch) * h, (r / cw) * w,
+  ];
+  switch (style) {
+    case 'memo': {
+      drawMemo(c, p, seed);
+      const mat = faceMaterial(toTexture(c, { repeat: false }), { emissive: 0.22, roughness: 0.86, transparent: true, normal: paperRepeat(w, h) });
+      const face = new THREE.Mesh(curledPlane(w, h), mat);
+      face.name = 'sign-face';
+      face.receiveShadow = true;
+      group.add(face);
+      const m = Math.min(w, h) * 0.07;
+      group.add(pushPin(p.accent ?? '#e8453c', Math.min(w, h), [0, h / 2 - m - Math.min(w, h) * 0.07]));
+      break;
+    }
+    case 'poster': {
+      drawPoster(c, p, seed);
+      const tex = toTexture(c, { repeat: false });
+      const face = new THREE.Mesh(new THREE.PlaneGeometry(w, h), faceMaterial(tex, { emissive: 0.2, roughness: 0.45, clearcoat: 0.28 }));
+      face.name = 'sign-face';
+      face.receiveShadow = true;
+      group.add(face);
+      // black aluminium frame (proud of the print) + backing board — all within 2 cm of the wall
+      const fw = Math.max(0.018, Math.min(0.045, Math.min(w, h) * 0.028));
+      const frameMat = new THREE.MeshStandardMaterial({ color: 0x1a1c20, roughness: 0.32, metalness: 0.7 });
+      const fz = 0.008, fd = 0.02;
+      const bars = [
+        new THREE.BoxGeometry(w, fw, fd).translate(0, h / 2 - fw / 2, fz - fd / 2),
+        new THREE.BoxGeometry(w, fw, fd).translate(0, -h / 2 + fw / 2, fz - fd / 2),
+        new THREE.BoxGeometry(fw, h - 2 * fw, fd).translate(w / 2 - fw / 2, 0, fz - fd / 2),
+        new THREE.BoxGeometry(fw, h - 2 * fw, fd).translate(-w / 2 + fw / 2, 0, fz - fd / 2),
+      ];
+      bars.push(new THREE.BoxGeometry(w - 0.004, h - 0.004, 0.01).translate(0, 0, -0.0056)); // backing board
+      const frame = new THREE.Mesh(merge(bars), frameMat);
+      frame.name = 'sign-frame';
+      frame.castShadow = true;
+      frame.receiveShadow = true;
+      group.add(frame);
+      break;
+    }
+    case 'ticket': {
+      drawTicket(c, p, seed, false);
+      const [x, y, rw, rh, r] = rectM(cs * 0.035, cs * 0.03, cw - cs * 0.07, ch - cs * 0.07, cs * 0.045);
+      const face = faceMaterial(toTexture(c, { repeat: false }), { emissive: 0.2, roughness: 0.55 });
+      addCard(group, w, h, x, y, rw, rh, r, 0.004, face, new THREE.MeshStandardMaterial({ color: 0xe8ecf1, roughness: 0.6 }));
+      group.add(pushPin(p.accent ?? '#2f80ed', Math.min(w, h), [0, y + rh - Math.min(w, h) * 0.06]));
+      break;
+    }
+    case 'arrow': {
+      drawArrowSign(c, p, false);
+      const [x, y, rw, rh, r] = rectM(cs * 0.03, cs * 0.03, cw - cs * 0.06, ch - cs * 0.07, cs * 0.12);
+      const bg = p.accent ? mixHex(p.accent, '#101820', 0.35) : '#1f3b4d';
+      const face = faceMaterial(toTexture(c, { repeat: false }), { emissive: 0.7, roughness: 0.35, clearcoat: 0.5 });
+      addCard(group, w, h, x, y, rw, rh, r, 0.016, face, new THREE.MeshStandardMaterial({ color: new THREE.Color(mixHex(bg, '#000000', 0.35)), roughness: 0.4, metalness: 0.3 }));
+      break;
+    }
+    case 'label': {
+      drawLabel(c, p, seed);
+      const face = faceMaterial(toTexture(c, { repeat: false }), { emissive: 0.22, roughness: 0.36, metalness: 0.45 });
+      addCard(group, w, h, -w / 2, -h / 2, w, h, Math.min(w, h) * 0.06, 0.008, face, new THREE.MeshStandardMaterial({ color: 0x9aa2aa, roughness: 0.3, metalness: 0.85 }));
+      break;
+    }
+    case 'neon':
+    default: {
+      if (style !== 'neon') {
+        drawMemo(c, p, seed);
+        group.add(new THREE.Mesh(new THREE.PlaneGeometry(w, h), faceMaterial(toTexture(c, { repeat: false }), { emissive: 0.22, roughness: 0.85, transparent: true })));
+        break;
+      }
+      drawNeonBoard(c, p, seed);
+      const [x, y, rw, rh, r] = rectM(cs * 0.02, cs * 0.02, cw - cs * 0.04, ch - cs * 0.04, cs * 0.1);
+      const board = faceMaterial(toTexture(c, { repeat: false }), { emissive: 0.45, roughness: 0.3, clearcoat: 0.5, color: '#8a8f99' });
+      addCard(group, w, h, x, y, rw, rh, r, 0.012, board, new THREE.MeshStandardMaterial({ color: 0x0d0f15, roughness: 0.2, metalness: 0.1 }));
+      // tubes on standoffs, 1.6 cm in front of the board: HDR so bloom picks them up
+      const tc = makeCanvas(cw, ch);
+      drawNeonTubes(tc, p, seed, 0.3);
+      // medium+ render through the HDR post pipeline (bloom threshold ≈ 1.6, max channel): push the
+      // tube cores past it so they bloom; the pipeline's tone mapping keeps them saturated.
+      const k = q >= 1 ? 1.75 : 1;
+      const tubes = new THREE.Mesh(new THREE.PlaneGeometry(w, h).translate(0, 0, 0.016), new THREE.MeshBasicMaterial({
+        map: toTexture(tc, { repeat: false }),
+        color: new THREE.Color(k, k, k),
+        transparent: true,
+        depthWrite: false,
+        toneMapped: false,
+      }));
+      tubes.name = 'sign-tubes';
+      tubes.renderOrder = 5;
+      group.add(tubes);
+      const so: THREE.BufferGeometry[] = [];
+      const sx = w / 2 - (cs * 0.09 / cw) * w, sy = h / 2 - (cs * 0.09 / ch) * h;
+      const sr = Math.max(0.004, (cs * 0.016 / cw) * w);
+      for (const [px, py] of [[-sx, sy], [sx, sy], [-sx, -sy], [sx, -sy]]) {
+        so.push(new THREE.CylinderGeometry(sr, sr, 0.016, 12).rotateX(Math.PI / 2).translate(px, py, 0.008));
+      }
+      const standoffs = new THREE.Mesh(merge(so), new THREE.MeshStandardMaterial({ color: 0xd6dbe0, roughness: 0.2, metalness: 1 }));
+      standoffs.castShadow = true;
+      group.add(standoffs);
+      break;
+    }
+  }
+  return group;
+}
+
+/** Low tier: the original single-plane sign (cheapest). */
+function makeFlatSign(c: Canvas2D, p: Parsed, style: SignStyle, seed: number, w: number, h: number): THREE.Object3D {
   switch (style) {
     case 'memo': drawMemo(c, p, seed); break;
     case 'poster': drawPoster(c, p, seed); break;
@@ -165,6 +279,126 @@ export function makeSign(opts: { text: string; style: SignStyle; size: Vec2 }): 
   }
   group.userData = { sign: true, style };
   return group;
+}
+
+// ───────────────────────────── 3D sign helpers ─────────────────────────────
+/** Canvas-faced material: lit (so it sits in the scene) with a self-lit floor so text stays readable. */
+function faceMaterial(
+  tex: THREE.Texture,
+  o: { emissive: number; roughness: number; metalness?: number; transparent?: boolean; clearcoat?: number; normal?: THREE.Texture | null; color?: string },
+): THREE.MeshStandardMaterial {
+  const params: THREE.MeshPhysicalMaterialParameters = {
+    map: tex,
+    emissiveMap: tex,
+    emissive: new THREE.Color('#ffffff'),
+    emissiveIntensity: o.emissive,
+    roughness: o.roughness,
+    metalness: o.metalness ?? 0,
+    transparent: !!o.transparent,
+    alphaTest: o.transparent ? 0.02 : 0,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -2,
+  };
+  if (o.color) params.color = new THREE.Color(o.color);
+  if (o.normal) {
+    params.normalMap = o.normal;
+    params.normalScale = new THREE.Vector2(0.6, 0.6);
+  }
+  if (o.clearcoat && qualityLevel() >= 2) {
+    return new THREE.MeshPhysicalMaterial({ ...params, clearcoat: o.clearcoat, clearcoatRoughness: 0.12 });
+  }
+  if (o.clearcoat) params.roughness = Math.max(0.15, o.roughness * 0.8);
+  return new THREE.MeshStandardMaterial(params);
+}
+
+/** Paper-fibre normal map tiled ≈ every 25 cm (a clone of the shared texture: one GPU upload). */
+function paperRepeat(w: number, h: number): THREE.Texture | null {
+  const base = paperNormal();
+  if (!base) return null;
+  const t = base.clone();
+  t.repeat.set(Math.max(1, w / 0.25), Math.max(1, h / 0.25));
+  t.needsUpdate = true;
+  return t;
+}
+
+/** Plane with a gently lifted bottom-right corner (matches the painted curl on memos). */
+function curledPlane(w: number, h: number): THREE.BufferGeometry {
+  const g = new THREE.PlaneGeometry(w, h, 10, 10);
+  const pos = g.getAttribute('position') as THREE.BufferAttribute;
+  const lift = Math.min(w, h) * 0.035;
+  for (let i = 0; i < pos.count; i++) {
+    const u = pos.getX(i) / w + 0.5;
+    const v = 0.5 - pos.getY(i) / h; // 0 top … 1 bottom
+    const t = Math.max(0, u + v - 1.55) / 0.45;
+    pos.setZ(i, lift * t * t);
+  }
+  g.computeVertexNormals();
+  return g;
+}
+
+/** Rounded rect shape (metres): lower-left (x, y), size (w, h), corner radius r, shrunk by `inset`. */
+function roundedShape(x: number, y: number, w: number, h: number, r: number, inset = 0): THREE.Shape {
+  const x0 = x + inset, y0 = y + inset, x1 = x + w - inset, y1 = y + h - inset;
+  const rr = Math.max(0.0005, Math.min(r - inset, (x1 - x0) / 2, (y1 - y0) / 2));
+  const s = new THREE.Shape();
+  s.moveTo(x0 + rr, y0);
+  s.lineTo(x1 - rr, y0);
+  s.quadraticCurveTo(x1, y0, x1, y0 + rr);
+  s.lineTo(x1, y1 - rr);
+  s.quadraticCurveTo(x1, y1, x1 - rr, y1);
+  s.lineTo(x0 + rr, y1);
+  s.quadraticCurveTo(x0, y1, x0, y1 - rr);
+  s.lineTo(x0, y0 + rr);
+  s.quadraticCurveTo(x0, y0, x0 + rr, y0);
+  return s;
+}
+
+/**
+ * A card / panel with real depth: bevelled slab (sides + back in `sideMat`) from z = −depth to 0
+ * and a canvas-mapped front face (the sign's w × h canvas, UV = position) at z ≈ 0.
+ */
+function addCard(
+  group: THREE.Group, w: number, h: number, x: number, y: number, rw: number, rh: number, r: number,
+  depth: number, faceMat: THREE.Material, sideMat: THREE.Material,
+): void {
+  const bev = Math.min(depth * 0.35, 0.003);
+  const slabGeo = new THREE.ExtrudeGeometry(roundedShape(x, y, rw, rh, r, bev), {
+    depth: Math.max(0.0005, depth - 2 * bev), bevelEnabled: true, bevelThickness: bev, bevelSize: bev, bevelSegments: 2, curveSegments: 6,
+  });
+  slabGeo.translate(0, 0, -(depth - bev));
+  const slab = new THREE.Mesh(slabGeo, sideMat);
+  slab.name = 'sign-slab';
+  slab.castShadow = true;
+  slab.receiveShadow = true;
+  group.add(slab);
+  const faceGeo = new THREE.ShapeGeometry(roundedShape(x, y, rw, rh, r), 6);
+  const pos = faceGeo.getAttribute('position') as THREE.BufferAttribute;
+  const uv = faceGeo.getAttribute('uv') as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) uv.setXY(i, pos.getX(i) / w + 0.5, pos.getY(i) / h + 0.5);
+  uv.needsUpdate = true;
+  faceGeo.translate(0, 0, 0.0004);
+  const face = new THREE.Mesh(faceGeo, faceMat);
+  face.name = 'sign-face';
+  face.receiveShadow = true;
+  group.add(face);
+}
+
+/** Glossy push-pin (head + collar) at (x, y) on the sign face; size scales with the sign. */
+function pushPin(color: string, minSide: number, at: [number, number]): THREE.Mesh {
+  const r = Math.max(0.01, Math.min(0.034, minSide * 0.036));
+  const head = new THREE.CylinderGeometry(r, r * 0.92, r * 0.9, 20).rotateX(Math.PI / 2).translate(at[0], at[1], r * 1.25);
+  const cap = new THREE.SphereGeometry(r, 20, 10, 0, Math.PI * 2, 0, Math.PI / 2).rotateX(Math.PI / 2).translate(at[0], at[1], r * 1.7);
+  const neck = new THREE.CylinderGeometry(r * 0.45, r * 0.6, r * 0.8, 14).rotateX(Math.PI / 2).translate(at[0], at[1], r * 0.4);
+  const col = new THREE.Color(color);
+  const mat = qualityLevel() >= 2
+    ? new THREE.MeshPhysicalMaterial({ color: col, roughness: 0.3, clearcoat: 1, clearcoatRoughness: 0.08 })
+    : new THREE.MeshStandardMaterial({ color: col, roughness: 0.25 });
+  const m = new THREE.Mesh(merge([head, cap, neck]), mat);
+  m.name = 'sign-pin';
+  m.castShadow = false; // too small to matter in the shadow map; saves a draw per sign
+  m.receiveShadow = true;
+  return m;
 }
 
 // ───────────────────────────── memo (sticky note) ─────────────────────────────
@@ -443,7 +677,7 @@ function drawPosterArt(
 }
 
 // ───────────────────────────── ticket (JIRA-like card) ─────────────────────────────
-function drawTicket(c: Canvas2D, p: Parsed, seed: number): void {
+function drawTicket(c: Canvas2D, p: Parsed, seed: number, flat = true): void {
   const { ctx, w, h } = c;
   const s = Math.min(w, h);
   const lines = p.text.split('\n');
@@ -455,7 +689,7 @@ function drawTicket(c: Canvas2D, p: Parsed, seed: number): void {
   const pad = s * 0.08;
   // card with shadow
   ctx.save();
-  ctx.shadowColor = 'rgba(9,30,66,0.28)';
+  if (flat) ctx.shadowColor = 'rgba(9,30,66,0.28)';
   ctx.shadowBlur = s * 0.05;
   ctx.shadowOffsetY = s * 0.015;
   ctx.fillStyle = '#ffffff';
@@ -561,13 +795,13 @@ function drawTicket(c: Canvas2D, p: Parsed, seed: number): void {
 }
 
 // ───────────────────────────── arrow (wayfinding) ─────────────────────────────
-function drawArrowSign(c: Canvas2D, p: Parsed): void {
+function drawArrowSign(c: Canvas2D, p: Parsed, flat = true): void {
   const { ctx, w, h } = c;
   const s = Math.min(w, h);
   const bg = p.accent ? mixHex(p.accent, '#101820', 0.35) : '#1f3b4d';
   const r = s * 0.12;
   ctx.save();
-  ctx.shadowColor = 'rgba(0,0,0,0.3)';
+  if (flat) ctx.shadowColor = 'rgba(0,0,0,0.3)';
   ctx.shadowBlur = s * 0.04;
   ctx.shadowOffsetY = s * 0.015;
   ctx.fillStyle = bg;
@@ -726,7 +960,8 @@ function drawLabel(c: Canvas2D, p: Parsed, seed: number): void {
 // ───────────────────────────── neon ─────────────────────────────
 const NEON_DEFAULTS = [ACCENTS.pink, ACCENTS.cyan, ACCENTS.amber, ACCENTS.lime, ACCENTS.coral];
 
-function drawNeon(c: Canvas2D, p: Parsed, seed: number): void {
+/** Smoked-acrylic backboard with coloured spill, edge highlight and standoff screws. */
+function drawNeonBoard(c: Canvas2D, p: Parsed, seed: number): void {
   const { ctx, w, h } = c;
   const col = p.accent ?? NEON_DEFAULTS[seed % NEON_DEFAULTS.length];
   const s = Math.min(w, h);
@@ -757,6 +992,13 @@ function drawNeon(c: Canvas2D, p: Parsed, seed: number): void {
     ctx.arc(x, y, s * 0.022, 0, TAU);
     ctx.fill();
   }
+}
+
+/** The glowing tubes (bloom stroke, tube, hot core) on a transparent canvas. */
+function drawNeonTubes(c: Canvas2D, p: Parsed, seed: number, halo = 0.5): void {
+  const { ctx, w, h } = c;
+  const col = p.accent ?? NEON_DEFAULTS[seed % NEON_DEFAULTS.length];
+  const s = Math.min(w, h);
   const pad = s * 0.17;
   const neonFont = (px: number): string => `700 ${px}px ${FONT_ROUND}`;
   const neonOpts = { maxPx: h * 0.62, lineHeight: 1.15 };
@@ -772,7 +1014,7 @@ function drawNeon(c: Canvas2D, p: Parsed, seed: number): void {
   ctx.shadowColor = col;
   ctx.shadowBlur = fit.px * 0.55;
   ctx.strokeStyle = col;
-  ctx.globalAlpha = 0.5;
+  ctx.globalAlpha = halo;
   ctx.lineWidth = lw * 2.2;
   drawLines(ctx, fit, w / 2, h / 2, 'center', true);
   ctx.restore();
@@ -788,4 +1030,9 @@ function drawNeon(c: Canvas2D, p: Parsed, seed: number): void {
   ctx.strokeStyle = mixHex(col, '#ffffff', 0.7);
   ctx.lineWidth = lw * 0.42;
   drawLines(ctx, fit, w / 2, h / 2, 'center', true);
+}
+
+function drawNeon(c: Canvas2D, p: Parsed, seed: number): void {
+  drawNeonBoard(c, p, seed);
+  drawNeonTubes(c, p, seed);
 }

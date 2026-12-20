@@ -8,7 +8,7 @@
  */
 import * as THREE from 'three';
 import { CONFIG } from '../config';
-import { setupEnvironment, type EnvironmentHandle } from '../art';
+import { setArtTier, setupEnvironment, type EnvironmentHandle } from '../art';
 import type { AudioEngine, CrosshairState, LevelDef, Quality, Settings, Txt, UIController, Vec3 } from '../types';
 import { RAPIER } from './physics';
 import { Input, type Actions, type MoveInput } from './input';
@@ -20,6 +20,7 @@ import { createElement, DoorElement, Phase, SignalBus, type ElementCtx, type Gam
 import { DEG, DisposeBin, clamp, forwardFromYawPitch } from './util';
 import { buildExterior, type ExteriorHandle } from '../art/exterior';
 import { buildDetail, type DetailHandle } from './detail';
+import { DynamicResolution, RenderPipeline, qualityProfile, supportsHdr, type GradeParams, type PipelineStats } from '../render';
 
 export type GameMode = 'idle' | 'attract' | 'playing' | 'paused' | 'complete';
 
@@ -100,6 +101,13 @@ export class Game {
   private running = false;
   private rafId = 0;
   private resizeObs: ResizeObserver | null = null;
+  /** HDR post pipeline (null on 'low' or without half-float render targets). */
+  private pipeline: RenderPipeline | null = null;
+  private readonly dynres = new DynamicResolution(0.6);
+  /** devicePixelRatio cap of the current tier (dynamic resolution scales below it on 'low'). */
+  private basePixelRatio = 1;
+  private cssW = 1;
+  private cssH = 1;
 
   // scratch
   private readonly look = { yaw: 0, pitch: 0 };
@@ -121,8 +129,10 @@ export class Game {
 
     this.camera = new THREE.PerspectiveCamera(opts.settings.fov, 16 / 9, 0.03, 400);
     this.camera.rotation.order = 'YXZ';
+    setArtTier(opts.settings.quality);
     this.renderer = this.createRenderer(opts.settings.quality);
     container.appendChild(this.renderer.domElement);
+    this.buildPipeline();
 
     this.input = new Input(container);
     this.input.sensitivity = opts.settings.sensitivity;
@@ -133,6 +143,12 @@ export class Game {
     this.input.onFirstInput = () => { if (this.mode === 'playing' && !this.complete) this.timerRunning = true; };
 
     this.resize();
+    // Render diagnostics for debugging (dynamic-resolution scale, tier, pipeline sizes). Harmless.
+    const stats = () => this.renderDebug();
+    (window as unknown as { __scopeRender?: unknown }).__scopeRender = {
+      stats,
+      get scale(): number { return stats().scale; },
+    };
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObs = new ResizeObserver(() => this.resize());
       this.resizeObs.observe(container);
@@ -141,11 +157,17 @@ export class Game {
     }
   }
 
+  /**
+   * The canvas never multisamples: 'low' renders directly without AA (cheapest, as before) and the
+   * other tiers anti-alias inside the HDR pipeline (MSAA target or FXAA). So quality changes never
+   * need a new GL context — see applyQuality().
+   */
   private createRenderer(quality: Quality): THREE.WebGLRenderer {
     const r = new THREE.WebGLRenderer({
-      antialias: quality !== 'low',
+      antialias: false,
       powerPreference: 'high-performance',
       stencil: false,
+      depth: true,
       preserveDrawingBuffer: this.testMode,
     });
     r.toneMapping = THREE.ACESFilmicToneMapping;
@@ -153,7 +175,8 @@ export class Game {
     r.shadowMap.enabled = true;
     r.shadowMap.type = THREE.PCFShadowMap; // PCFSoftShadowMap was folded into PCF in r18x
     r.localClippingEnabled = true;
-    r.setPixelRatio(Math.min(window.devicePixelRatio || 1, quality === 'low' ? 1 : 2));
+    this.basePixelRatio = this.pixelRatioFor(quality);
+    r.setPixelRatio(this.basePixelRatio);
     const c = r.domElement;
     c.style.display = 'block';
     c.style.width = '100%';
@@ -162,13 +185,121 @@ export class Game {
     return r;
   }
 
+  /**
+   * Pixel ratio for a tier: devicePixelRatio capped by the tier, and by its pixel budget so a
+   * high-DPI / 4K screen can't multiply the cost (and the MSAA HDR memory) beyond what the tier allows.
+   */
+  private pixelRatioFor(q: Quality): number {
+    const P = qualityProfile(q);
+    const w = Math.max(1, this.container.clientWidth || window.innerWidth);
+    const h = Math.max(1, this.container.clientHeight || window.innerHeight);
+    const budget = Math.sqrt(P.maxPixels / (w * h));
+    return Math.max(0.5, Math.min(window.devicePixelRatio || 1, P.maxPixelRatio, budget));
+  }
+
+  /** (Re)create the post pipeline for the current quality ('low' / no HDR support ⇒ none). */
+  private buildPipeline(): void {
+    this.pipeline?.dispose();
+    this.pipeline = null;
+    const q = this.settings.quality;
+    const profile = qualityProfile(q);
+    if (profile.post && supportsHdr(this.renderer)) {
+      try {
+        this.pipeline = new RenderPipeline(this.renderer, q);
+        if (this.rt) this.pipeline.setGrade(this.rt.env.grade);
+      } catch (err) {
+        console.warn('[render] post pipeline unavailable, rendering directly', err);
+        this.pipeline = null;
+      }
+    }
+    this.dynres.reset();
+  }
+
   private resize(): void {
     const w = Math.max(1, this.container.clientWidth || window.innerWidth);
     const h = Math.max(1, this.container.clientHeight || window.innerHeight);
+    this.cssW = w;
+    this.cssH = h;
+    const pr = this.pixelRatioFor(this.settings.quality);
+    if (Math.abs(pr - this.basePixelRatio) > 1e-3) {
+      this.basePixelRatio = pr;
+      this.renderer.setPixelRatio(pr * (this.pipeline ? 1 : this.dynres.scale));
+    }
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    this.resizePipeline();
     this.dirty = true;
+  }
+
+  private resizePipeline(): void {
+    if (!this.pipeline) return;
+    const pr = this.renderer.getPixelRatio();
+    this.pipeline.setSize(Math.floor(this.cssW * pr), Math.floor(this.cssH * pr));
+  }
+
+  /** Apply a dynamic-resolution scale: pipeline tiers scale their internal targets, 'low' its pixels. */
+  private applyRenderScale(scale: number): void {
+    if (this.pipeline) {
+      this.pipeline.setScale(scale);
+    } else {
+      const pr = this.basePixelRatio * scale;
+      if (Math.abs(this.renderer.getPixelRatio() - pr) > 1e-3) {
+        this.renderer.setPixelRatio(pr);
+        this.renderer.setSize(this.cssW, this.cssH, false);
+      }
+    }
+  }
+
+  /** Current internal render scale (dynamic resolution; 1 = full). */
+  get renderScale(): number {
+    return this.dynres.scale;
+  }
+
+  /** Render diagnostics for probes / debugging. */
+  renderDebug(): { quality: Quality; scale: number; frameMs: number; pixelRatio: number; pipeline: PipelineStats | null } {
+    return {
+      quality: this.settings.quality,
+      scale: this.dynres.scale,
+      frameMs: Math.round(this.dynres.frameMs * 10) / 10,
+      pixelRatio: this.renderer.getPixelRatio(),
+      pipeline: this.pipeline ? this.pipeline.stats() : null,
+    };
+  }
+
+  /** Debug: linear HDR scene colour at a canvas pixel (pipeline tiers only). */
+  debugReadHdr(x: number, y: number): [number, number, number] | null {
+    return this.pipeline ? this.pipeline.readHdr(x, y) : null;
+  }
+
+  /** Debug: override parts of the current preset's pipeline look (tuning aid). */
+  debugGrade(partial: Partial<GradeParams>): void {
+    if (this.rt && this.pipeline) this.pipeline.setGrade({ ...this.rt.env.grade, ...partial });
+    this.dirty = true;
+  }
+
+  /** Debug: show a pipeline buffer (0 final, 1 AO, 2 bloom). */
+  setRenderDebugView(view: number): void {
+    this.pipeline?.setDebugView(view);
+    this.dirty = true;
+  }
+
+  /** Capture the per-level environment probe (eye height at spawn; dynamic props hidden). */
+  private captureEnvironment(): void {
+    const rt = this.rt;
+    if (!rt) return;
+    const s = rt.def.spawn.pos;
+    const at = new THREE.Vector3(s[0], s[1] + CONFIG.EYE_HEIGHT, s[2]);
+    const props = rt.props.list.map((p) => p.mesh);
+    // GI grid bake sees the architecture only (static world + lights); everything else — set
+    // dressing, elements, the exterior skyline — is hidden for it (cube faces stay ~20 draw calls).
+    const gridHide = [
+      ...rt.root.children.filter((c) => c !== rt.stat.group),
+      ...this.scene.children.filter((c) => c !== rt.root && !(c as THREE.Light).isLight && !c.name.startsWith('env:')),
+      ...props,
+    ];
+    rt.env.captureProbe?.(at, props, rt.stat.bounds, gridHide);
+    this.pipeline?.setGrade(rt.env.grade);
   }
 
   // ───────────────────────────── lifecycle ─────────────────────────────
@@ -201,6 +332,8 @@ export class Game {
   /** Build a level from its definition. Leaves the game in 'attract' mode (not yet playing). */
   load(def: LevelDef): void {
     this.unload();
+    // Every art module builds this level at the current tier (materials, props, elements, decor).
+    setArtTier(this.settings.quality);
     const world = new RAPIER.World({ x: 0, y: CONFIG.GRAVITY, z: 0 });
     world.timestep = CONFIG.FIXED_DT;
     world.numSolverIterations = 8;
@@ -265,6 +398,7 @@ export class Game {
     this.mode = 'attract';
     this.dirty = true;
     this.updateCamera(1);
+    this.captureEnvironment();
     try {
       this.renderer.compile(this.scene, this.camera);
     } catch {
@@ -322,21 +456,35 @@ export class Game {
     this.input.invertY = s.invertY;
     this.camera.fov = s.fov;
     this.camera.updateProjectionMatrix();
-    if (s.quality !== prevQuality) this.rebuildRenderer();
+    if (s.quality !== prevQuality) this.applyQuality();
     this.dirty = true;
   }
 
-  private rebuildRenderer(): void {
-    const old = this.renderer;
-    const next = this.createRenderer(this.settings.quality);
-    old.domElement.replaceWith(next.domElement);
-    this.renderer = next;
-    if (this.rt) {
-      this.rt.env.dispose();
-      this.rt.env = setupEnvironment(this.scene, next, this.rt.def.lighting ?? 'office', this.settings.quality);
+  /**
+   * Live quality switch (no new GL context): pixel ratio, post pipeline, shadow map / lighting look,
+   * the quality-dependent visual layers (detail, exterior) and the environment probe are rebuilt.
+   */
+  private applyQuality(): void {
+    const q = this.settings.quality;
+    // World materials switch in place (same objects, new textures / lobes); props, elements and decor
+    // templates pick the new tier up on the next level load (rebuilding them would reset the puzzle).
+    setArtTier(q);
+    this.basePixelRatio = this.pixelRatioFor(q);
+    this.renderer.setPixelRatio(this.basePixelRatio);
+    this.buildPipeline();
+    const rt = this.rt;
+    if (rt) {
+      const preset = rt.def.lighting ?? 'office';
+      rt.exterior.dispose();
+      rt.detail.dispose();
+      rt.root.remove(rt.detail.group);
+      rt.env.dispose();
+      rt.env = setupEnvironment(this.scene, this.renderer, preset, q);
+      rt.detail = buildDetail(rt.def, q);
+      rt.root.add(rt.detail.group);
+      rt.exterior = buildExterior(this.scene, this.renderer, preset, rt.stat.bounds, q);
+      this.captureEnvironment();
     }
-    old.dispose();
-    old.forceContextLoss();
     this.resize();
   }
 
@@ -421,7 +569,8 @@ export class Game {
   // ───────────────────────────── frame ─────────────────────────────
 
   private frame(now: number): void {
-    const frameDt = clamp((now - this.last) / 1000, 0, 0.1);
+    const rawMs = now - this.last;
+    const frameDt = clamp(rawMs / 1000, 0, 0.1);
     this.last = now;
     if (this.suspended) return;
     this.renderClock += frameDt;
@@ -453,10 +602,15 @@ export class Game {
       this.dirty = true;
     }
 
-    // In test mode, only re-render when something changed (or periodically for animations).
-    if (this.testMode && !this.dirty && this.frameCount % 15 !== 0) return;
+    // Test mode never renders on its own: frames are drawn only by __scope.render() (e2e calls it
+    // before every screenshot) and __scope.load(), which keeps the automated suite fast.
+    if (this.testMode) return;
     // Paused: the scene sits still under a blurred overlay; ~15 fps keeps ambient animation alive.
     if (this.mode === 'paused' && !this.dirty && this.frameCount % 4 !== 0) return;
+    // Dynamic resolution follows the real frame interval of realtime play only.
+    if (this.mode === 'playing' && this.realtime && qualityProfile(this.settings.quality).dynamicRes) {
+      if (this.dynres.update(rawMs)) this.applyRenderScale(this.dynres.scale);
+    }
     this.renderFrame(frameDt, alpha);
   }
 
@@ -465,7 +619,7 @@ export class Game {
     const rt = this.rt;
     this.dirty = false;
     if (!rt) {
-      this.renderer.render(this.scene, this.camera);
+      this.draw(frameDt);
       return;
     }
     this.updateCamera(alpha);
@@ -475,13 +629,23 @@ export class Game {
     rt.props.render(alpha);
     rt.grab.render(eye, dir, yaw, alpha);
     for (const el of rt.elements) el.render?.(frameDt, this.renderClock);
-    rt.env.update(rt.player.feet);
+    rt.env.update(rt.player.feet, dir);
     rt.exterior.update(this.camera, frameDt);
     if (this.mode === 'playing') {
       this.updateCrosshair(eye, dir);
       this.ui.setTimer(this.time);
     }
-    this.renderer.render(this.scene, this.camera);
+    this.draw(frameDt);
+  }
+
+  /** Final draw: through the HDR pipeline when the tier has one, else straight to the canvas. */
+  private draw(frameDt: number): void {
+    if (this.pipeline) {
+      this.camera.updateMatrixWorld();
+      this.pipeline.render(this.scene, this.camera, frameDt);
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
   }
 
   private updateCamera(alpha: number): void {
@@ -551,6 +715,8 @@ export class Game {
     this.unload();
     this.input.dispose();
     this.resizeObs?.disconnect();
+    this.pipeline?.dispose();
+    this.pipeline = null;
     this.renderer.dispose();
   }
 }

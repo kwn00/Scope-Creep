@@ -24,6 +24,7 @@ import { propHalfHeight } from '../catalog';
 import type {
   DoorDef, ExitDef, MaterialName, PlateDef, PropDef, PropKind, SignDef, SignStyle, SolidDef, Txt, Vec2, Vec3,
 } from '../types';
+import type { DecorDef, DecorKind } from '../types';
 
 export type Side = 'n' | 's' | 'e' | 'w';
 
@@ -532,4 +533,194 @@ export function wallSign(
     case 'w': return { type: 'sign', pos: [r.x0 + off, y, at], rotY: 90, size, text, style };
     case 'e': return { type: 'sign', pos: [r.x1 - off, y, at], rotY: -90, size, text, style };
   }
+}
+
+// ───────────────────────────── decor (set dressing) ─────────────────────────────
+// Visual-only furniture from src/art/decor. Decor never collides unless `collide: true`; to keep an
+// existing box collider but give it a furniture look, use `dress()`.
+
+/** Typical real-world sizes (x, y, z in metres) per decor kind — the default box for `decor()`. */
+export const DECOR_SIZE: Readonly<Record<DecorKind, Vec3>> = {
+  desk: [1.6, 0.75, 0.8],
+  officeChair: [0.66, 1.1, 0.66],
+  monitor: [0.6, 0.45, 0.22],
+  laptop: [0.34, 0.24, 0.27],
+  deskLamp: [0.22, 0.48, 0.36],
+  paperStack: [0.32, 0.1, 0.24],
+  deskClutter: [0.46, 0.16, 0.28],
+  cubicleWall: [1.6, 1.4, 0.06],
+  filingCabinet: [0.46, 1.32, 0.62],
+  bookshelf: [0.9, 1.8, 0.32],
+  shelfUnit: [1.0, 1.8, 0.45],
+  locker: [0.9, 1.8, 0.5],
+  printer: [0.6, 1.1, 0.6],
+  sofa: [2.0, 0.82, 0.9],
+  armchair: [0.86, 0.82, 0.86],
+  coffeeTable: [1.1, 0.42, 0.6],
+  meetingTable: [2.8, 0.75, 1.2],
+  counter: [2.4, 0.92, 0.65],
+  barStool: [0.42, 0.76, 0.42],
+  waterCooler: [0.34, 1.3, 0.36],
+  coffeeMachine: [0.36, 0.45, 0.42],
+  vendingMachine: [0.95, 1.85, 0.85],
+  fridge: [0.7, 1.8, 0.72],
+  tvScreen: [1.4, 0.82, 0.06],
+  whiteboardStand: [1.5, 1.9, 0.6],
+  rug: [2.4, 0.012, 1.7],
+  plant: [0.55, 0.95, 0.55],
+  tallPlant: [0.8, 1.9, 0.8],
+  planter: [1.6, 0.9, 0.45],
+  hangingPlant: [0.55, 0.9, 0.55],
+  serverRack: [0.6, 2.0, 1.0],
+  workbench: [1.8, 0.9, 0.75],
+  toolPegboard: [1.2, 0.9, 0.06],
+  pallet: [1.2, 0.144, 1.0],
+  boxStack: [1.0, 1.0, 0.8],
+  trolley: [0.6, 1.0, 0.9],
+  trashBin: [0.36, 0.6, 0.36],
+  fireExtinguisher: [0.24, 0.62, 0.24],
+  ductPipe: [6, 0.6, 0.45],
+  column: [0.5, 3.0, 0.5],
+  railing: [4, 1.05, 0.08],
+  bench: [1.6, 0.45, 0.45],
+  reception: [2.6, 1.1, 0.9],
+  wallClock: [0.36, 0.36, 0.06],
+  pictureFrame: [0.6, 0.8, 0.04],
+  pendantLamp: [0.5, 1.0, 0.5],
+  floorLamp: [0.46, 1.65, 0.46],
+  exitSign: [0.4, 0.2, 0.06],
+  ventGrille: [0.6, 0.04, 0.6],
+  blinds: [1.2, 1.5, 0.07],
+};
+
+export interface DecorOpts {
+  /** Box size; default DECOR_SIZE[kind]. */
+  size?: Vec3;
+  rotY?: number;
+  variant?: number;
+  color?: string;
+  label?: Txt;
+  collide?: boolean;
+  /**
+   * true (default for floor-standing kinds): `pos[1]` is the FLOOR height and the box sits on it.
+   * false: `pos` is the box centre (wall / ceiling items, items on a desk use `onTop`).
+   */
+  onFloor?: boolean;
+}
+
+/** Kinds that hang on walls / ceilings: `decor()` treats their pos as the box centre by default. */
+const DECOR_MOUNTED: ReadonlySet<DecorKind> = new Set<DecorKind>([
+  'wallClock', 'pictureFrame', 'pendantLamp', 'exitSign', 'ventGrille', 'blinds', 'tvScreen', 'toolPegboard', 'hangingPlant', 'ductPipe',
+]);
+
+/**
+ * A decor element. For floor-standing kinds `pos` = [x, floorY, z] (the box is lifted onto the floor);
+ * for mounted kinds (clock, frame, lamp, sign, vent, blinds, TV, pegboard, hanging plant, duct) `pos`
+ * is the box centre. Override with `opts.onFloor`.
+ */
+export function decor(kind: DecorKind, pos: Vec3, opts: DecorOpts = {}): DecorDef {
+  const size = opts.size ?? DECOR_SIZE[kind];
+  const lift = opts.onFloor ?? !DECOR_MOUNTED.has(kind);
+  const d: DecorDef = {
+    type: 'decor',
+    kind,
+    pos: [r4(pos[0]), r4(lift ? pos[1] + size[1] / 2 : pos[1]), r4(pos[2])],
+    size: [r4(size[0]), r4(size[1]), r4(size[2])],
+  };
+  if (opts.rotY !== undefined) d.rotY = opts.rotY;
+  if (opts.variant !== undefined) d.variant = opts.variant;
+  if (opts.color !== undefined) d.color = opts.color;
+  if (opts.label !== undefined) d.label = opts.label;
+  if (opts.collide !== undefined) d.collide = opts.collide;
+  return d;
+}
+
+/** Floor-standing decor at (x, z) on a floor at `floorY`. */
+export function onFloor(kind: DecorKind, x: number, z: number, floorY = 0, opts: Omit<DecorOpts, 'onFloor'> = {}): DecorDef {
+  return decor(kind, [x, floorY, z], { ...opts, onFloor: true });
+}
+
+/** Decor standing on top of another box (e.g. a monitor on a desk decor / solid): `under` = its pos & size. */
+export function onTop(kind: DecorKind, under: { pos: Vec3; size: Vec3 }, dx = 0, dz = 0, opts: Omit<DecorOpts, 'onFloor'> = {}): DecorDef {
+  return decor(kind, [under.pos[0] + dx, under.pos[1] + under.size[1] / 2, under.pos[2] + dz], { ...opts, onFloor: true });
+}
+
+/**
+ * Swap the LOOK of an existing box solid for a decor model without touching gameplay: the solid
+ * keeps colliding but is hidden, and a decor with the same pos/size draws the furniture.
+ * (Unrotated boxes only; a box's `rot` Y is carried over as rotY.)
+ */
+export function dress(solid: SolidDef, kind: DecorKind, opts: Omit<DecorOpts, 'size' | 'onFloor' | 'collide'> = {}): { solid: SolidDef; decor: DecorDef } {
+  const d = decor(kind, solid.pos, { ...opts, size: solid.size, onFloor: false });
+  if (opts.rotY === undefined && solid.rot && solid.rot[1] !== 0) d.rotY = solid.rot[1];
+  return { solid: { ...solid, visible: false }, decor: d };
+}
+
+/**
+ * Mounted decor flush against the INSIDE face of a room wall, facing into the room (like wallSign).
+ * `at` = position along the wall, `y` = box centre height.
+ */
+export function wallDecor(
+  r: Pick<RoomSpec, 'x0' | 'z0' | 'x1' | 'z1'>,
+  side: Side,
+  kind: DecorKind,
+  at: number,
+  y: number,
+  opts: Omit<DecorOpts, 'onFloor'> = {},
+): DecorDef {
+  const size = opts.size ?? DECOR_SIZE[kind];
+  const off = size[2] / 2 + 0.005;
+  const rot = side === 'n' ? 0 : side === 's' ? 180 : side === 'w' ? 90 : -90;
+  const pos: Vec3 =
+    side === 'n' ? [at, y, r.z0 + off] : side === 's' ? [at, y, r.z1 - off] : side === 'w' ? [r.x0 + off, y, at] : [r.x1 - off, y, at];
+  return decor(kind, pos, { ...opts, size, rotY: opts.rotY ?? rot, onFloor: false });
+}
+
+/** Floor-standing decor with its back against a room wall, facing into the room. */
+export function againstWall(
+  r: Pick<RoomSpec, 'x0' | 'z0' | 'x1' | 'z1'> & { y?: number },
+  side: Side,
+  kind: DecorKind,
+  at: number,
+  opts: Omit<DecorOpts, 'onFloor'> & { gap?: number } = {},
+): DecorDef {
+  const size = opts.size ?? DECOR_SIZE[kind];
+  const off = size[2] / 2 + (opts.gap ?? 0.02);
+  const rot = side === 'n' ? 0 : side === 's' ? 180 : side === 'w' ? 90 : -90;
+  const fy = r.y ?? 0;
+  const pos: Vec3 =
+    side === 'n' ? [at, fy, r.z0 + off] : side === 's' ? [at, fy, r.z1 - off] : side === 'w' ? [r.x0 + off, fy, at] : [r.x1 - off, fy, at];
+  return decor(kind, pos, { ...opts, size, rotY: opts.rotY ?? rot, onFloor: true });
+}
+
+/**
+ * A furnished workstation at (x, z) on floor `floorY`: desk, chair, monitor(s), lamp / clutter.
+ * `rotY` turns the whole set (0 = the sitter faces −Z, i.e. the desk front faces +Z).
+ */
+export function deskSet(x: number, z: number, opts: { rotY?: number; floorY?: number; variant?: number; monitors?: 1 | 2; width?: number; label?: Txt } = {}): DecorDef[] {
+  const rot = opts.rotY ?? 0;
+  const fy = opts.floorY ?? 0;
+  const v = opts.variant ?? 0;
+  const W = opts.width ?? 1.6;
+  const c = Math.cos((rot * Math.PI) / 180), s = Math.sin((rot * Math.PI) / 180);
+  // local (lx, lz) → world, rotating like three.js rotation.y
+  const at = (lx: number, lz: number): [number, number] => [x + lx * c + lz * s, z - lx * s + lz * c];
+  const deskSize: Vec3 = [W, 0.75, 0.8];
+  const top = fy + deskSize[1];
+  const out: DecorDef[] = [];
+  const [dx, dz] = at(0, 0);
+  out.push(decor('desk', [dx, fy, dz], { size: deskSize, rotY: rot, variant: v }));
+  const [cx, cz] = at(-0.05, 0.62);
+  out.push(decor('officeChair', [cx, fy, cz], { rotY: rot + 180 + ((v * 23) % 30) - 15, variant: v }));
+  const n = opts.monitors ?? (W >= 1.6 ? 2 : 1);
+  for (let i = 0; i < n; i++) {
+    const lx = n === 1 ? -0.05 : (i === 0 ? -0.36 : 0.26);
+    const [mx, mz] = at(lx, -0.18);
+    out.push(decor('monitor', [mx, top, mz], { rotY: rot + (n === 2 ? (i === 0 ? 8 : -8) : 0), variant: v + i, label: i === 0 ? opts.label : undefined, onFloor: true }));
+  }
+  const [lx, lz] = at(W / 2 - 0.16, -0.2);
+  out.push(decor('deskLamp', [lx, top, lz], { rotY: rot - 25, variant: v, onFloor: true }));
+  const [kx, kz] = at(-W / 2 + 0.3, 0.1);
+  out.push(decor('deskClutter', [kx, top, kz], { rotY: rot + 10, variant: v, onFloor: true }));
+  return out;
 }
