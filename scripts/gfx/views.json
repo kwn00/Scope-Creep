@@ -1,0 +1,117 @@
+{
+"sc-101": [
+  {"name": "r-waiting", "pos": [3.2, 0, 4.2], "yaw": 95, "pitch": -6},
+  {"name": "r-counter", "pos": [0.2, 0, 3.0], "yaw": -75, "pitch": -4},
+  {"name": "o-south", "pos": [-1, 0, -0.8], "yaw": 0, "pitch": 2},
+  {"name": "o-north", "pos": [0, 0, -20.8], "yaw": 180, "pitch": -2},
+  {"name": "o-west", "pos": [-1.5, 0, -14], "yaw": 105, "pitch": -10},
+  {"name": "o-kitchen", "pos": [2.4, 0, -1.4], "yaw": -60, "pitch": -6},
+  {"name": "c-entry", "pos": [0, 0, -23.2], "yaw": 0, "pitch": 2},
+  {"name": "c-back", "pos": [0.5, 0, -28.4], "yaw": 170, "pitch": -4},
+  {"name": "l-lobby", "pos": [-5.6, 0, -26.6], "yaw": 90, "pitch": 0},
+  {"name": "reception-win", "pos": [0.6, 0, 4.4], "yaw": 90, "pitch": 4}
+],
+"sc-102": [
+  {"name": "g-up", "pos": [0, 0, 4.0], "yaw": 0, "pitch": 22},
+  {"name": "g-west", "pos": [1.5, 0, 1.5], "yaw": 80, "pitch": -8},
+  {"name": "g-east", "pos": [-1.5, 0, 1.5], "yaw": -80, "pitch": -8},
+  {"name": "g-back", "pos": [0, 0, -3.5], "yaw": 180, "pitch": -4},
+  {"name": "m-front", "pos": [0, 2.22, -6.2], "yaw": 0, "pitch": 12},
+  {"name": "m-bar", "pos": [-1.5, 2.22, -9.8], "yaw": -70, "pitch": -10},
+  {"name": "k-closet", "pos": [-8.6, 2.22, -7.2], "yaw": 115, "pitch": -12},
+  {"name": "b-balcony", "pos": [0, 5.62, -12.0], "yaw": 180, "pitch": -20},
+  {"name": "b-exit", "pos": [-7.0, 5.62, -11.8], "yaw": -80, "pitch": -8}
+],
+"sc-103": [
+  {"name": "closet-back", "pos": [0.3, 0.0, -1.9], "yaw": 180, "pitch": -12},
+  {"name": "hall-doorway", "pos": [0, 0.0, -5.4], "yaw": 20, "pitch": -6},
+  {"name": "hall-sw", "pos": [-7.2, 0.0, -5.4], "yaw": -40, "pitch": -6},
+  {"name": "hall-se", "pos": [7.3, 0.0, -9.6], "yaw": 35, "pitch": -6},
+  {"name": "desk", "pos": [5.0, 0.0, -7.6], "yaw": -140, "pitch": -22},
+  {"name": "hall-plate", "pos": [3.0, 0.0, -9.5], "yaw": -40, "pitch": -14},
+  {"name": "hall-n2s", "pos": [0.5, 0.0, -14.8], "yaw": 175, "pitch": -6},
+  {"name": "hall-west-wall", "pos": [2.0, 0.0, -11.0], "yaw": 90, "pitch": -4},
+  {"name": "windows", "pos": [0, 0.0, -7], "yaw": 0, "pitch": 14}
+],
+"sc-104": [
+  {"name": "bench", "pos": [-1.2, 0.0, -3.2], "yaw": 105, "pitch": -14},
+  {"name": "workshop-east", "pos": [-2.0, 0.0, -2.0], "yaw": -65, "pitch": -10},
+  {"name": "workshop-back", "pos": [0.0, 0.0, -7.4], "yaw": 180, "pitch": -6},
+  {"name": "gap1", "pos": [0.0, 0.0, -7.2], "yaw": 0, "pitch": -8},
+  {"name": "landing-back", "pos": [0.0, 0.0, -14.5], "yaw": 180, "pitch": -8},
+  {"name": "landing-east", "pos": [-2.6, 0.0, -15.2], "yaw": -75, "pitch": -4},
+  {"name": "trench", "pos": [4.8, 0.0, -16.0], "yaw": -90, "pitch": -6},
+  {"name": "trench-back", "pos": [15.4, 0.0, -16.0], "yaw": 90, "pitch": -6},
+  {"name": "up", "pos": [0, 0.0, -3], "yaw": 0, "pitch": 62}
+],
+"sc-105": [
+  {"name": "recep-south", "pos": [0, 0, -6.8], "yaw": 180, "pitch": 2},
+  {"name": "recep-west", "pos": [3.8, 0, -3.0], "yaw": 100, "pitch": 0},
+  {"name": "recep-east", "pos": [-4.0, 0, -2.0], "yaw": -70, "pitch": 0},
+  {"name": "express", "pos": [2.6, 0, -6.8], "yaw": 0, "pitch": -8},
+  {"name": "archive-in", "pos": [6.4, 0, -4.0], "yaw": -60, "pitch": 12},
+  {"name": "archive-north", "pos": [11.5, 0, -0.6], "yaw": 0, "pitch": 18},
+  {"name": "archive-west", "pos": [15.5, 0, -2.0], "yaw": 80, "pitch": 8},
+  {"name": "under-mezz", "pos": [11.2, 0, -7.0], "yaw": 0, "pitch": 6},
+  {"name": "mezz-west", "pos": [14.0, 3.6, -9.0], "yaw": 90, "pitch": -6},
+  {"name": "mezz-over", "pos": [9.0, 3.6, -7.8], "yaw": 170, "pitch": -25},
+  {"name": "stairs", "pos": [13.0, 0, -1.6], "yaw": -60, "pitch": 18}
+],
+"sc-106": [
+  {"name": "lobby-south", "pos": [0, 0, -8.6], "yaw": 180, "pitch": 2},
+  {"name": "lobby-west", "pos": [4.5, 0, -4.4], "yaw": 95, "pitch": 0},
+  {"name": "lobby-east", "pos": [-4.5, 0, -2.4], "yaw": -60, "pitch": 0},
+  {"name": "server-in", "pos": [3.0, 0, -11.2], "yaw": 18, "pitch": 14},
+  {"name": "server-aisle", "pos": [-0.5, 0, -11.0], "yaw": 0, "pitch": 6},
+  {"name": "server-back", "pos": [5.0, 0, -22.8], "yaw": 150, "pitch": 8},
+  {"name": "vault-north", "pos": [15.0, 0, -22.8], "yaw": 0, "pitch": 10},
+  {"name": "vault-chart", "pos": [15.2, 0, -15.4], "yaw": -95, "pitch": 10},
+  {"name": "vault-mf", "pos": [12.0, 0, -20.5], "yaw": -55, "pitch": 6},
+  {"name": "server-hall-wide", "pos": [8.8, 0, -11.0], "yaw": 40, "pitch": 12},
+  {"name": "confiscated", "pos": [-3.2, 0, -7.4], "yaw": 10, "pitch": 2}
+],
+"sc-107": [
+  {"name": "bay-sw", "pos": [5.5, 0, -1.5], "yaw": 45, "pitch": 4},
+  {"name": "bay-ne", "pos": [-5.5, 0, -12.5], "yaw": -135, "pitch": 2},
+  {"name": "bay-windows", "pos": [0, 0, -4], "yaw": 0, "pitch": 50},
+  {"name": "rec-south", "pos": [0, 0, -26.5], "yaw": 180, "pitch": 2},
+  {"name": "rec-east", "pos": [-5, 0, -16], "yaw": -90, "pitch": 2},
+  {"name": "rec-west", "pos": [5, 0, -16], "yaw": 90, "pitch": 2},
+  {"name": "vault", "pos": [-4, 0, -23], "yaw": 0, "pitch": 0}
+],
+"sc-108": [
+  {"name": "studio-sw", "pos": [5.5, 0, -1.5], "yaw": 45, "pitch": 4},
+  {"name": "studio-ne", "pos": [-5.5, 0, -12.5], "yaw": -135, "pitch": 2},
+  {"name": "studio-west", "pos": [3, 0, -6], "yaw": 90, "pitch": 4},
+  {"name": "board", "pos": [0, 0, -15], "yaw": 0, "pitch": -4},
+  {"name": "board-west", "pos": [6, 0, -16], "yaw": 60, "pitch": 0},
+  {"name": "glass", "pos": [-4.5, 0, -15.5], "yaw": 0, "pitch": 5}
+],
+"sc-109": [
+  {"name": "back", "pos": [0, 0, -9], "yaw": 180, "pitch": 6},
+  {"name": "sw", "pos": [6, 0, -1], "yaw": 45, "pitch": 2},
+  {"name": "ne", "pos": [-6, 0, -11], "yaw": -135, "pitch": 2},
+  {"name": "safe", "pos": [-5, 0, -6], "yaw": 90, "pitch": 0},
+  {"name": "legal", "pos": [4, 0, -6], "yaw": -90, "pitch": 0},
+  {"name": "lobby", "pos": [10.5, 0, -2.5], "yaw": 90, "pitch": 6},
+  {"name": "bay", "pos": [0, 0, -11], "yaw": 0, "pitch": 0}
+],
+"sc-110": [
+  {"name": "rc-ne", "pos": [-8, 0, -9], "yaw": -135, "pitch": 2},
+  {"name": "rc-back", "pos": [0, 0, -6], "yaw": 180, "pitch": 4},
+  {"name": "atrium", "pos": [0, 0, -13.6], "yaw": 0, "pitch": 28},
+  {"name": "atrium-w", "pos": [8, 0, -18], "yaw": 90, "pitch": 10},
+  {"name": "l1", "pos": [0, 4.5, -23.5], "yaw": 0, "pitch": 12},
+  {"name": "l1-west", "pos": [8, 4.5, -27], "yaw": 90, "pitch": 0},
+  {"name": "l1-east", "pos": [-8, 4.5, -27], "yaw": -90, "pitch": 0},
+  {"name": "l2", "pos": [0, 6.6, -34], "yaw": 90, "pitch": 0},
+  {"name": "warroom", "pos": [2.5, 6.6, -39.5], "yaw": -40, "pitch": 8},
+  {"name": "l3", "pos": [-3, 6.6, -42], "yaw": -60, "pitch": 0},
+  {"name": "deck", "pos": [0, 12, -34], "yaw": 0, "pitch": 6},
+  {"name": "deck-ceo", "pos": [-5, 12, -38], "yaw": 120, "pitch": -4},
+  {"name": "deck-lounge", "pos": [2, 12, -37], "yaw": 180, "pitch": -6}
+],
+"sc-000": [
+
+]
+}

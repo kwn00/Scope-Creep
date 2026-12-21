@@ -6,3 +6,7 @@ dist
 test-results
 e2e-artifacts
 .vercel
+.bake
+target
+__pycache__
+*.blend1

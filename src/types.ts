@@ -70,6 +70,41 @@ export interface LevelDef {
   props: PropDef[];
   elements: ElementDef[];
   parSeconds?: number;   // "par" time shown on completion
+  /** Look only (docs/GRAPHICS.md §5): reflection zones, sun override, bake-only lights. Never gameplay. */
+  visual?: VisualDef;
+}
+
+/** Bake-only light: costs nothing at runtime, so there is no cap on how many a level uses. */
+export interface BakedLightDef {
+  kind: 'point' | 'spot' | 'rect';
+  pos: Vec3;
+  /** Emission direction (spot / rect), default straight down. */
+  dir?: Vec3;
+  /** Rect: extent along `right` and along the third axis (m). */
+  size?: Vec2;
+  /** Rect: world direction of the first size axis, default +X (or +Z when dir is along X). */
+  right?: Vec3;
+  color?: string;
+  /** point / spot: candela (three.js units, like LightDef); rect: radiance. */
+  intensity: number;
+  /** Spot half-angle in degrees (default 40) and soft edge 0..1 (default 0.5). */
+  angle?: number;
+  penumbra?: number;
+  /** Emitter radius for soft shadows (point / spot), default 0.06 m. */
+  radius?: number;
+}
+
+export interface VisualDef {
+  /** Rooms, used for box-projected reflection probes. Overlaps resolve to the smallest zone. */
+  zones?: { min: Vec3; max: Vec3; probe?: Vec3 }[];
+  /** Override parts of the lighting preset's sun (degrees, preset units). */
+  sun?: { azimuth?: number; elevation?: number; intensity?: number; color?: string };
+  /** Multipliers (default 1): sky radiance, ceiling-panel emission, exposure, haze / light shafts. */
+  sky?: number;
+  panels?: number;
+  exposure?: number;
+  volumetric?: number;
+  lights?: BakedLightDef[];
 }
 
 export type LightingPreset = 'office' | 'evening' | 'basement' | 'atrium';
