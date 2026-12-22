@@ -625,6 +625,7 @@ export const DECOR_SIZE: Readonly<Record<DecorKind, Vec3>> = {
   tree: [2.4, 4.2, 2.4],
   greenWall: [2.0, 2.4, 0.24],
   sculpture: [1.0, 2.0, 1.0],
+  landmark: [2.0, 2.0, 2.0],
   mobile: [2.4, 2.0, 2.4],
   cardCatalog: [1.0, 1.25, 0.5],
   libraryLadder: [0.55, 2.6, 0.8],
@@ -647,6 +648,8 @@ export interface DecorOpts {
   color?: string;
   label?: Txt;
   collide?: boolean;
+  /** Stops the player only (docs/LEVEL_KIT.md §6): furniture without a collider of its own that one could walk into. */
+  blocksPlayer?: boolean;
   /**
    * true (default for floor-standing kinds): `pos[1]` is the FLOOR height and the box sits on it.
    * false: `pos` is the box centre (wall / ceiling items, items on a desk use `onTop`).
@@ -657,6 +660,7 @@ export interface DecorOpts {
 /** Kinds that hang on walls / ceilings: `decor()` treats their pos as the box centre by default. */
 const DECOR_MOUNTED: ReadonlySet<DecorKind> = new Set<DecorKind>([
   'wallClock', 'pictureFrame', 'pendantLamp', 'exitSign', 'ventGrille', 'blinds', 'tvScreen', 'toolPegboard', 'hangingPlant', 'ductPipe',
+  'wallSconce', 'banner', 'mobile', 'cctvCamera',
 ]);
 
 /**
@@ -678,6 +682,7 @@ export function decor(kind: DecorKind, pos: Vec3, opts: DecorOpts = {}): DecorDe
   if (opts.color !== undefined) d.color = opts.color;
   if (opts.label !== undefined) d.label = opts.label;
   if (opts.collide !== undefined) d.collide = opts.collide;
+  if (opts.blocksPlayer) d.blocksPlayer = true;
   return d;
 }
 

@@ -124,7 +124,7 @@ impl Cache {
                     let a = (t[1] - t[0]).cross(t[2] - t[0]).len() * 0.5;
                     let n = if skip { 0 } else { ((a * density).ceil() as u32).clamp(1, 60000) };
                     let gn = w.gn[i];
-                    let two = m.two_sided;
+                    let two = m.two_sided || w.thru[i] == 0.0;
                     (0..n).flat_map(move |k| {
                         let u = if n == 1 { [0.45, 0.5] } else { sobol2(k, i as u32) };
                         let s = u[0].sqrt();
@@ -202,7 +202,8 @@ impl Cache {
                         if (h.hit.front || m.two_sided) && m.class != Class::Portal {
                             let gn = w.gn[h.hit.tri as usize];
                             let gn = if h.hit.front { gn } else { -gn };
-                            if let Some(l) = cache.find_near(o + d * h.hit.t, gn) {
+                            let (q, gn) = tracer.side(h.hit.tri, o + d * h.hit.t, gn, &mut rng);
+                            if let Some(l) = cache.find_near(q - gn * EPS, gn) {
                                 let k = m.albedo * h.tint.min(V3::ONE);
                                 let q = |x: f32| (x.sqrt() * 255.0 + 0.5) as u8;
                                 out[i as usize] = (l, [q(k.x), q(k.y), q(k.z), 0]);

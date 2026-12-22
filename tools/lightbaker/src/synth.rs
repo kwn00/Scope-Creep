@@ -10,11 +10,12 @@ pub fn mat(name: &str, albedo: f32, emissive: f32) -> Mat {
         emissive: V3::splat(emissive),
         trans: V3::ZERO,
         two_sided: false,
+        translucency: 0.0,
         class: if name == "skyWindow" { Class::Portal } else { Class::Opaque },
     }
 }
 pub fn glass(t: f32) -> Mat {
-    Mat { name: "glass".into(), albedo: V3::ZERO, emissive: V3::ZERO, trans: V3::splat(t), two_sided: false, class: Class::Filter }
+    Mat { name: "glass".into(), albedo: V3::ZERO, emissive: V3::ZERO, trans: V3::splat(t), two_sided: false, translucency: 0.0, class: Class::Filter }
 }
 
 pub fn scene(mats: Vec<Mat>) -> Scene {

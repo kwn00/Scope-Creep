@@ -26,7 +26,7 @@ def plaster(n: int = 1024, ss: int = 2, seed: int = 31):
     h = h - discs(T, p, g.uniform(0.35, 0.8, k), None, 0, 0.18, "max", 1.0)
     h = highpass(h, T, 45)
     q = norm01(peaks)
-    rough = 0.6 - 0.05 * (1 - q) + 0.015 * noise(T, seed + 5, 10, 200, 1)
+    rough = 0.575 - 0.06 * (1 - q) + 0.020 * noise(T, seed + 5, 10, 200, 1) - 0.035 * np.tanh(lap)
     N_ = normal(h, T, 1.0)
     O = ao(h, T, 3.5, 1.6, dirs=8, steps=4)
     c = np.ones(T.shape + (3,), F) * (0.985 + 0.015 * q)[..., None]
@@ -36,69 +36,33 @@ def plaster(n: int = 1024, ss: int = 2, seed: int = 31):
 # ───────────────────────────── acoustic ceiling ─────────────────────────────
 
 def ceiling(n: int = 1024, ss: int = 3, seed: int = 41):
-    """1.2 m: 2 x 2 tegular mineral-fibre tiles (fissured + pin-holed) hung in a 15 mm steel T-grid."""
-    t = Tile(n, n, 1200, 1200); T = t.scaled(ss)
-    x, y = T.grid()
+    """
+    Mineral-fibre board, 0.9 m, near white (tinted): fine open felt, pinholes, short soft fissures. Seamless: the
+    runtime cuts 600 mm tiles out of it at random and draws the steel grid.
+    """
+    t = Tile(n, n, 900, 900); T = t.scaled(ss)
     g = rng(seed)
-    cx, cy = (x % 600) - 300, (y % 600) - 300
-    ax, ay = np.abs(cx), np.abs(cy)
-    e = 300 - np.maximum(ax, ay)                     # distance to the module line
-    # corner rounding of the tile face
-    tile_e = e + 0.0
-    flange = smooth(7.9, 7.3, e)                      # the T-bar's visible face
-    face = smooth(11.5, 12.2, tile_e)                 # the tile's lowered face
-    # tile body: fine open fibre texture
-    body = 0.10 * noise(T, seed + 1, 0.8, 4, 0.4) + 0.12 * noise(T, seed + 2, 3, 18, 0.8)
-    # fissures: branching worm tracks, mostly along one direction per tile
-    fis = np.zeros(T.shape, F)
-    for j in range(2):
-        for i in range(2):
-            vert = (i + j) % 2
-            m = 700
-            lines, rad, val = [], [], []
-            pts = poisson(Tile(8, 8, 600, 600), 22.0, seed + 10 + i + 2 * j)
-            for p in pts[:m]:
-                a = (math.pi / 2 if vert else 0) + g.normal(0, 0.42)
-                L = g.gamma(1.6, 5.0) + 2.0
-                sg = 5
-                th = a + np.cumsum(g.normal(0, 0.38, sg))
-                qx = p[0] + np.concatenate([[0], np.cumsum(np.cos(th))]) * L / sg
-                qy = p[1] + np.concatenate([[0], np.cumsum(np.sin(th))]) * L / sg
-                lines.append(np.stack([qx + i * 600, qy + j * 600], -1)); rad.append(g.uniform(0.6, 1.0 + min(1.5, L * 0.1))); val.append(g.uniform(0.55, 1))
-            fis, _ = strokes(T, lines, np.array(rad), np.array(val), mode="max", profile="mask", out=fis)
-    rag = noise(T, seed + 3, 0.8, 4, 0.5)
-    fis = smooth(0.18, 0.62, fis + 0.2 * rag * (fis > 0.02))
-    for v in (0, 1):                                  # short crumbly pits between the long fissures
-        q = noise(T, seed + 30 + v, 1.8, 7, 0.4, 2.1, v * math.pi / 2)
-        q = smooth(1.85, 2.35, q + 0.25 * noise(T, seed + 32 + v, 30, 200, 1))
-        fis = np.maximum(fis, q * ((((x // 600) + (y // 600)) % 2) == v))
-    pins = poisson(T, 7.6, seed + 4)
+    felt = noise(T, seed + 1, 0.8, 4, 0.35)
+    soft = noise(T, seed + 2, 4, 24, 0.9)
+    pts = poisson(T, 13.5, seed + 10)
+    lines, rad, val = [], [], []
+    for p in pts:
+        a = g.normal(0, 0.7)
+        L = g.gamma(1.3, 2.4) + 0.8
+        th = a + np.cumsum(g.normal(0, 0.42, 5))
+        lines.append(np.stack([p[0] + np.concatenate([[0], np.cumsum(np.cos(th))]) * L / 5, p[1] + np.concatenate([[0], np.cumsum(np.sin(th))]) * L / 5], -1))
+        rad.append(g.uniform(0.45, 0.8 + min(0.9, L * 0.10))); val.append(g.uniform(0.2, 0.85))
+    fis, _ = strokes(T, lines, np.array(rad), np.array(val), mode="max", profile="mask")
+    fis = smooth(0.15, 0.7, fis + 0.22 * noise(T, seed + 3, 0.8, 4, 0.5) * (fis > 0.02))
+    pins = np.concatenate([poisson(T, 4.6, seed + 4), np.stack([g.uniform(0, 900, 9000), g.uniform(0, 900, 9000)], -1)])
     k = len(pins)
-    pin = discs(T, pins, g.uniform(0.35, 0.8, k), None, 0, g.uniform(0.4, 1, k), "max", 0.5)
-    pin = smooth(0.15, 0.7, pin)
-    keep = smooth(16, 20, e)
-    fis, pin = fis * keep, pin * keep
-    hole = np.maximum(fis, pin * 0.8)
-    # heights: flange at 0, reveal behind it, tile face 6 mm lower (towards the room = +z here)
-    bev = np.clip((tile_e - 11.8) / 3.0, 0, 1)
-    h_tile = 3.2 + 2.6 * np.sqrt(np.clip(1 - (1 - bev) ** 2, 0, 1)) + body - 1.9 * hole
-    h = np.where(tile_e > 11.6, h_tile, np.where(e < 7.6, 1.6 - 0.8 * smooth(6.6, 7.6, e), -5.0))
-    # AO: the reveal is deep, the fissures shallow
-    O = ao(h.astype(F), T, 9.0, 0.9, dirs=10, steps=6)
-    N_ = normal(h.astype(F), T, 0.55)
-    white = hexc("#efece6")
-    col = np.ones(T.shape + (3,), F) * white * (1 + 0.018 * noise(T, seed + 6, 60, 700, 1.2) + 0.012 * noise(T, seed + 7, 1, 5, 0.3))[..., None]
-    col = mix(col, hexc("#8d877c"), 0.72 * hole)
-    grid = hexc("#f2f1ee")
-    m_grid = (e < 7.6).astype(F)
-    col = mix(col, grid, m_grid)
-    gap = ((e >= 7.6) & (tile_e <= 11.6)).astype(F)
-    col = mix(col, hexc("#6f6b64"), gap)
-    # each tile aged a little differently
-    ti = (x // 600).astype(int) + 2 * (y // 600).astype(int)
-    col = col * np.array([1.0, 0.985, 1.012, 0.994], F)[ti][..., None] ** (1 - m_grid[..., None])
-    rough = np.where(m_grid > 0, 0.42, 0.93)
-    return dict(tile=t, albedo=down(np.clip(col, 0, 1), ss), normal=down(N_, ss), rough=down(rough.astype(F), ss), ao=down(O, ss), height=down(h.astype(F), ss))
+    pin = smooth(0.15, 0.7, discs(T, pins, g.uniform(0.25, 0.75, k), g.uniform(0.25, 0.55, k), g.uniform(0, 3, k), g.uniform(0.15, 1, k), "max", 0.5))
+    hole = np.maximum(fis, pin * 0.75)
+    h = 0.10 * felt + 0.09 * soft - 1.5 * hole
+    O = ao(h.astype(F), T, 4.0, 1.0, dirs=8, steps=4)
+    tone = 0.86 * (1 + 0.014 * soft + 0.022 * felt) * (1 - 0.42 * hole) * (0.8 + 0.2 * O)
+    c = np.ones(T.shape + (3,), F) * tone[..., None]
+    return dict(tile=t, albedo=down(np.clip(c, 0, 1).astype(F), ss), normal=down(normal(h.astype(F), T, 0.6), ss), rough=down(np.full(T.shape, 0.94, F), ss), ao=down(O, ss), height=down(h.astype(F), ss))
 
 
 # ───────────────────────────── concrete ─────────────────────────────
@@ -307,10 +271,10 @@ def metal(n: int = 1024, ss: int = 2, seed: int = 81):
     k = 46
     s2, _ = strokes(T, fibre_lines(T, k, (6, 70), 0.05, seed + 5, seg=5), rad=0.35, val=g.uniform(0.2, 0.8, k), profile="mask")
     smudge = smooth(0.0, 2.2, noise(T, seed + 6, 60, 300, 1.4))
-    tone = 0.80 + 0.030 * line + 0.022 * c - 0.05 * s1 + 0.05 * s2
+    tone = 0.80 + 0.018 * line + 0.007 * c - 0.035 * s1 + 0.04 * s2
     col = np.stack([tone * 1.0, tone * 0.996, tone * 0.985], -1)
-    rough = 0.335 + 0.045 * line + 0.022 * c + 0.035 * smudge - 0.05 * s1 + 0.05 * s2
-    h = 0.0085 * line - 0.03 * s1 - 0.03 * s2 + 0.05 * noise(T, seed + 8, 60, 400, 1.5)
+    rough = 0.315 + 0.034 * line + 0.008 * c + 0.030 * smudge - 0.04 * s1 + 0.05 * s2
+    h = 0.0062 * line - 0.02 * s1 - 0.02 * s2 + 0.05 * noise(T, seed + 8, 60, 400, 1.5)
     return dict(tile=t, albedo=down(np.clip(col, 0, 1), ss), normal=down(normal(h, T, 1.0), ss), rough=down(np.clip(rough, 0.15, 0.9), ss), ao=np.ones(t.shape, F), height=down(h, ss), metal=1.0)
 
 

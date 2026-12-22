@@ -1,13 +1,13 @@
 /**
  * Exterior: the world outside the building — a real 3-D city under a physically-inspired sky,
  * captured once per level into an HDR cube map and shown
- *   (a) through every skyWindow panel (view-direction sampling = parallax-correct at infinity, with
- *       glass tint, Fresnel interior reflection, faint dirt and a blooming sun), and
- *   (b) as scene.background, so real glass (atrium roof, interior glazing) shows the same outside.
+ *   (a) through every skyWindow panel (with parallax from a distance cube, glass tint, Fresnel interior
+ *       reflection, faint dirt and a blooming sun), and
+ *   (b) on a backdrop behind everything, so real glass (atrium roof, interior glazing) shows the same outside.
  *
  * Owned by the EXTERIOR module (this file + src/art/exterior/**). `buildExterior` is called by
- * Game.load() after setupEnvironment() and disposed on unload; `update` runs every rendered frame
- * (no per-frame work: the cube is static, so the outside costs one texture fetch per window pixel).
+ * Game.load() after setupEnvironment() and disposed on unload; `update` runs every rendered frame and only
+ * moves the clouds. A window pixel costs 6 cube and at most 4 cloud-map reads (one cube read on 'low').
  *
  * Time of day follows the lighting preset; the sky's sun takes its azimuth (and, by day, its
  * elevation) from the level's 'env:sun' light so shadows indoors and the sun outside agree.
@@ -15,19 +15,19 @@
 import * as THREE from 'three';
 import type { LightingPreset, Quality } from '../types';
 import { hashString } from './util';
-import { ATMO } from './exterior/glsl';
+import { ATMO, cloudTexture } from './exterior/glsl';
 import { CITY_U } from './exterior/materials';
 import { buildCity, makeSkyDome } from './exterior/city';
 import { captureCube, cubeSlot } from './exterior/capture';
 import { LOOKS, tierOf, type ExteriorLook } from './exterior/presets';
 import { chooseCloudOffset } from './exterior/clouds';
-import { makeWindowMaterial, WINDOW_U, windowPlaceholder } from './exterior/window';
+import { backdropMesh, makeWindowMaterial, setLiveOutside, WINDOW_U, windowPlaceholder } from './exterior/window';
 
 export interface ExteriorHandle {
-  /** Called every rendered frame with the camera (no-op today: the exterior is a static capture). */
+  /** Called every rendered frame: clouds drift. `dt` = 0 in test mode. */
   update(camera: THREE.Camera, dt: number): void;
   dispose(): void;
-  /** The captured exterior cube (HDR, linear) — also scene.background. Null if capture failed. */
+  /** The captured exterior cube (HDR, linear). Null if capture failed. */
   readonly cube: THREE.Texture | null;
   /** Unit vector toward the sky's sun (world space). */
   readonly sunDirection: THREE.Vector3;
@@ -103,7 +103,7 @@ if (typeof window !== 'undefined') (window as unknown as { __scopeExterior?: typ
 
 /**
  * Build the outside world for a level. `bounds` = world AABB of the level's solids (the building).
- * Sets scene.background to the captured cube; dispose() restores it.
+ * Adds the backdrop to the scene; dispose() removes it.
  */
 export function buildExterior(
   scene: THREE.Scene,
@@ -134,7 +134,7 @@ export function buildExterior(
   let cube: THREE.Texture | null = null;
   let hdr = false;
   try {
-    const slot = cubeSlot(renderer, tier.size);
+    const slot = cubeSlot(renderer, tier.size, tier.live);
     const key = `${preset}|${quality}|${seed}|${sunDir.toArray().map((v) => v.toFixed(3)).join(',')}`;
     hdr = slot.hdr;
     exteriorStats.reused = slot.key === key;
@@ -148,8 +148,10 @@ export function buildExterior(
         const city = buildCity({ seed, look, tier, exclR });
         owned.push(city);
         city.group.rotation.y = yaw;
+        CITY_U.uCityYaw.value.set(Math.cos(yaw), Math.sin(yaw));
         ext.add(makeSkyDome(), city.group);
 
+        // windows draw the cumulus themselves (they drift); the city's own reflections still need some
         // sky-only PMREM: ambient light + reflections for the city (no disc: the sun light carries it)
         const skyOnly = new THREE.Scene();
         skyOnly.add(makeSkyDome());
@@ -164,6 +166,7 @@ export function buildExterior(
         } finally {
           ATMO.uSunOn.value = 1;
           ATMO.uPmremGround.value = 0;
+          ATMO.uCumulus.value = slot.dist ? 0 : 1;
           pmrem.dispose();
           skyOnly.clear();
         }
@@ -202,6 +205,7 @@ export function buildExterior(
         slot.key = key;
       } finally {
         // the cube is static: everything that built it goes away right after the capture
+        ATMO.uCumulus.value = 1;
         for (const o of owned) o.dispose();
         ext.clear();
       }
@@ -210,37 +214,45 @@ export function buildExterior(
     WINDOW_U.uCube.value = cube;
     WINDOW_U.uFlipX.value = 1;
     WINDOW_U.uWinExposure.value = look.window.exposure * slot.scale;
+    setLiveOutside(slot.dist !== null);
+    if (slot.dist) {
+      WINDOW_U.uDist.value = slot.dist.texture;
+      WINDOW_U.uCloudMap.value = cloudTexture(renderer);
+      WINDOW_U.uEye.value.set(centre.x, 1.6, centre.z);
+    }
   } catch (err) {
     console.warn('[exterior] capture failed; windows fall back to a flat sky', err);
     cube = null;
+    setLiveOutside(false);
     WINDOW_U.uCube.value = windowPlaceholder();
     WINDOW_U.uFlipX.value = -1;
     WINDOW_U.uWinExposure.value = 1.2;
   }
 
-  // real glass shows the same outside (HDR cube only: three skips tone mapping for sRGB backgrounds)
-  const prevBackground = scene.background;
-  const prevIntensity = scene.backgroundIntensity;
+  // real glass and open roofs show the same outside
   const ownBackground = cube !== null && hdr;
-  if (ownBackground) {
-    scene.background = cube;
-    scene.backgroundIntensity = look.window.exposure;
-  }
+  const back = ownBackground ? backdropMesh() : null;
+  if (back) scene.add(back);
+  // clouds drift with a fresh breeze, a little faster than real ones so that a glance is enough to see it
+  let blown = 0;
+  const wind: [number, number] = [Math.cos(seed % 7) * 15 * look.clouds.scale, Math.sin(seed % 7) * 15 * look.clouds.scale];
+  const drift = (): void => {
+    WINDOW_U.uCloudMove.value.set(ATMO.uCloudOffset.value.x + wind[0] * blown, ATMO.uCloudOffset.value.y + wind[1] * blown, 1);
+  };
+  drift();
 
   let disposed = false;
   return {
     cube,
     sunDirection: sunDir.clone(),
-    update(): void {
-      /* static capture: nothing to animate per frame */
+    update(_camera, dt): void {
+      blown = (blown + Math.min(dt, 0.1)) % 100000;
+      drift();
     },
     dispose(): void {
       if (disposed) return;
       disposed = true;
-      if (ownBackground && scene.background === cube) {
-        scene.background = prevBackground;
-        scene.backgroundIntensity = prevIntensity;
-      }
+      if (back && back.parent === scene) scene.remove(back);
       // the cube itself is cached per renderer and reused by the next level
     },
   };

@@ -31,6 +31,8 @@ export interface SetInfo {
   maps: Array<'albedo' | 'normal' | 'orm'>;
   metal: number;
   bytes: number;
+  /** Relief and roughness maps come from this set (another colour of the same surface). */
+  share?: SetId;
 }
 
 export interface SetTextures {
@@ -42,10 +44,14 @@ export interface SetTextures {
 const TABLE = table as unknown as Record<string, Partial<SetInfo>>;
 
 export function setInfo(id: SetId): SetInfo {
-  const t = TABLE[id] ?? {};
+  let t = TABLE[id] ?? {};
+  if (t.share) {
+    const { gain, rough, ao, occ } = TABLE[t.share] ?? {};
+    t = { ...t, gain, rough, ao, occ };
+  }
   return {
     metres: t.metres ?? [1, 1], size: t.size ?? [1024, 1024], mean: t.mean ?? [0.5, 0.5, 0.5], chroma: t.chroma ?? 1, gain: t.gain ?? 1, rough: t.rough ?? [0.6, 0],
-    ao: t.ao ?? null, occ: t.occ ?? 'ao', maps: t.maps ?? [], metal: t.metal ?? 0, bytes: t.bytes ?? 0,
+    ao: t.ao ?? null, occ: t.occ ?? 'ao', maps: t.maps ?? [], metal: t.metal ?? 0, bytes: t.bytes ?? 0, share: t.share,
   };
 }
 
@@ -92,9 +98,9 @@ export function requestSet(id: SetId): Promise<boolean> {
       await loadManifest();
       let ok = false;
       if (available(id) && !missing.has(id)) {
-        const maps = setInfo(id).maps;
-        const tex = await Promise.all(maps.map((m) => loadKtx2(file(id, m))));
-        if (tex.every((t) => t !== null)) {
+        const { maps, share } = setInfo(id);
+        const [tex, base] = await Promise.all([Promise.all(maps.map((m) => loadKtx2(file(id, m)))), share ? requestSet(share) : true]);
+        if (base && tex.every((t) => t !== null)) {
           const source: Loaded['source'] = { albedo: null, normal: null, orm: null };
           maps.forEach((m, i) => (source[m] = tex[i]));
           loaded.set(id, { source, byDrop: new Map() });
@@ -130,6 +136,13 @@ export function setTextureTier(aniso: number, max: number): void {
 
 /** Base textures of a loaded set for the current tier (repeat wrapped, shared), or null. */
 export function setTextures(id: SetId): SetTextures | null {
+  const own = ownTextures(id);
+  const share = setInfo(id).share;
+  const base = own && share ? ownTextures(share) : null;
+  return own && base ? { albedo: own.albedo ?? base.albedo, normal: own.normal ?? base.normal, orm: own.orm ?? base.orm } : own;
+}
+
+function ownTextures(id: SetId): SetTextures | null {
   const l = loaded.get(id);
   if (!l) return null;
   const size = Math.max(...setInfo(id).size);
@@ -167,8 +180,45 @@ export function* residentTextures(): Generator<THREE.CompressedTexture> {
   for (const l of loaded.values()) for (const t of l.byDrop.values()) for (const x of [t.albedo, t.normal, t.orm]) if (x) yield x as THREE.CompressedTexture;
 }
 
+/** Per-material repeat clones in use: they hold a GPU upload of their own reference count. */
+const clones = new Map<SetId, Set<THREE.Texture>>();
+
+/** @internal surface.ts registers what it binds, so that `releaseSets` can free it. */
+export function trackClone(id: SetId, t: THREE.Texture): void {
+  let s = clones.get(id);
+  if (!s) clones.set(id, (s = new Set()));
+  s.add(t);
+  t.addEventListener('dispose', () => {
+    if (!releasing) clones.get(id)?.delete(t);
+  });
+}
+let releasing = false;
+
+/**
+ * Free the GPU copies of every set that is not in `keep`. The compressed files stay in memory: whatever is drawn
+ * again uploads itself again. Returns how many sets were touched.
+ */
+export function releaseSets(keep: ReadonlySet<SetId>): number {
+  const wanted = new Set(keep);
+  for (const id of keep) {
+    const share = setInfo(id).share;
+    if (share) wanted.add(share);
+  }
+  let n = 0;
+  releasing = true;
+  for (const [id, l] of loaded) {
+    if (wanted.has(id)) continue;
+    n++;
+    for (const t of l.byDrop.values()) for (const x of [t.albedo, t.normal, t.orm]) x?.dispose();
+    for (const x of clones.get(id) ?? []) x.dispose();
+  }
+  releasing = false;
+  return n;
+}
+
 /** Forget everything (tests). */
 export function resetLibrary(): void {
+  clones.clear();
   loaded.clear();
   pending.clear();
   missing.clear();

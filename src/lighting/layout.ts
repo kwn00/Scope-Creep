@@ -66,6 +66,8 @@ const MERGE = 1e-4;
 const OUTSIDE_REACH = 1.2;
 /** Gaps between solids narrower than this do not connect rooms with the outside (m). */
 const CRACK = 0.35;
+/** Visible parts of a face reach this far into the solids they end at (m). Not part of the hash. */
+const OVERLAP = 1e-3;
 
 type V3 = [number, number, number];
 
@@ -93,6 +95,8 @@ interface FaceRect {
   v0: number;
   v1: number;
   chart: Chart | null;
+  /** Edges u0, u1, v0, v1: does the face run into another solid there? */
+  into: [boolean, boolean, boolean, boolean];
 }
 
 /** The two in-plane axes of a face with normal axis `a`. */
@@ -498,7 +502,7 @@ function build(def: LayoutInput, density: number, maxSize: number): StaticLayout
       const o: V3 = local ? [0, 0, 0] : [s.pos[0], s.pos[1], s.pos[2]];
       for (let axis = 0 as 0 | 1 | 2; axis < 3; axis++) for (const sign of [1, -1] as const) {
         const ua = UAX[axis], va = VAX[axis];
-        const r: FaceRect = { axis, sign, plane: o[axis] + sign * h[axis], u0: o[ua] - h[ua], u1: o[ua] + h[ua], v0: o[va] - h[va], v1: o[va] + h[va], chart: null };
+        const r: FaceRect = { axis, sign, plane: o[axis] + sign * h[axis], u0: o[ua] - h[ua], u1: o[ua] + h[ua], v0: o[va] - h[va], v1: o[va] + h[va], chart: null, into: [false, false, false, false] };
         if (lightmapped) {
           r.chart = addChart(2 * h[ua], 2 * h[va], 1);
           area += 4 * h[ua] * h[va];
@@ -534,10 +538,22 @@ function build(def: LayoutInput, density: number, maxSize: number): StaticLayout
           const q = largestRect(mask, nu, nv, G[ua], G[va], u0, v0);
           if (!q) break;
           for (let b = q.b0; b < q.b1; b++) mask.fill(0, b * nu + q.a0, b * nu + q.a1);
-          const r: FaceRect = { axis, sign, plane, u0: G[ua][u0 + q.a0], u1: G[ua][u0 + q.a1], v0: G[va][v0 + q.b0], v1: G[va][v0 + q.b1], chart: null };
+          const r: FaceRect = { axis, sign, plane, u0: G[ua][u0 + q.a0], u1: G[ua][u0 + q.a1], v0: G[va][v0 + q.b0], v1: G[va][v0 + q.b1], chart: null, into: [false, false, false, false] };
           const A = (r.u1 - r.u0) * (r.v1 - r.v0);
           if (seen) {
             r.chart = addChart(r.u1 - r.u0, r.v1 - r.v0, dens);
+            const solidAt = (a: number, b: number): boolean => {
+              const c: V3 = [0, 0, 0];
+              c[axis] = layer;
+              c[ua] = u0 + a;
+              c[va] = v0 + b;
+              return layer >= 0 && layer < n[axis] && c[ua] >= 0 && c[ua] < n[ua] && c[va] >= 0 && c[va] < n[va] && state[at(c[0], c[1], c[2])] === 1;
+            };
+            const span = (from: number, to: number, f: (k: number) => boolean): boolean => {
+              for (let k = from; k < to; k++) if (!f(k)) return false;
+              return true;
+            };
+            r.into = [span(q.b0, q.b1, (b) => solidAt(q.a0 - 1, b)), span(q.b0, q.b1, (b) => solidAt(q.a1, b)), span(q.a0, q.a1, (a) => solidAt(a, q.b0 - 1)), span(q.a0, q.a1, (a) => solidAt(a, q.b1))];
             area += A;
           } else hiddenArea += A;
           rects.push(r);
@@ -616,6 +632,27 @@ function build(def: LayoutInput, density: number, maxSize: number): StaticLayout
       } else {
         const m = loop.length - 1;
         for (let k = 0; k < m; k++) tri(m, k, (k + 1) % m);
+      }
+      // Where a visible part ends at another solid (a floor at a wall) two edges merely touch, and single pixels stay
+      // open between them: a strip of a millimetre runs on into the neighbour. It hangs on the very same edge
+      // vertices, so it cannot open a crack of its own.
+      const rim = extra ? loop.length - 1 : loop.length;
+      for (let k = 0; k < rim; k++) {
+        const A = loop[k];
+        const B = loop[(k + 1) % rim];
+        const side = A[1] === B[1] ? (A[1] === r.v0 ? 2 : 3) : A[0] === r.u1 ? 1 : 0;
+        if (!r.into[side]) continue;
+        const du = side === 0 ? -OVERLAP : side === 1 ? OVERLAP : 0;
+        const dv = side === 2 ? -OVERLAP : side === 3 ? OVERLAP : 0;
+        const at = position.length / 3 - base;
+        for (const [q, src] of [[A, k], [B, (k + 1) % rim]] as const) {
+          const p = facePoint(r.axis, r.plane, q[0] + du, q[1] + dv);
+          position.push(p[0] - org[0], p[1] - org[1], p[2] - org[2]);
+          normal.push(N[0], N[1], N[2]);
+          uv1.push(uv1[(base + src) * 2], uv1[(base + src) * 2 + 1]);
+        }
+        tri(k, at, at + 1);
+        tri(k, at + 1, (k + 1) % rim);
       }
     }
     out.push({

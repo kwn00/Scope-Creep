@@ -15,36 +15,38 @@
  * Every progress door latches, so nothing can be undone into a softlock. Nothing can be lost: no pits,
  * no high shelves, every room is sealed and nothing scales below a findable size.
  *
- * Set dressing: every furniture box below still collides exactly as before but is hidden
- * (`hide`), and a detailed decor model fitted to its bounds draws it (`fit`). Everything else added
- * (desk clutter, frames, lamps, blinds…) is visual-only decor kept clear of the plates, the
- * aisle sightline to the CEO's window and the crate's drop line onto the loading bay.
+ * Look (docs/ART_BIBLE.md): warm mid-century. One low sun from the west crosses reception onto the sign-in plate and
+ * lays bars over the open-plan office; the far end of the office glows; the CEO's office is dark walnut with one golden
+ * pool of light on the coaster; the lift lobby is green zellige and brass.
+ *   colliders   furniture boxes, unchanged and hidden (`hide`); a decor model fitted to their bounds draws them (`fit`)
+ *   the rest    decor without colliders (`blocksPlayer` where one could walk into it), `visual.arch`, `visual.lights`,
+ *               all kept clear of the plates, the aisle to the CEO's window and the crate's drop line onto the loading bay
  */
-import type { DecorDef, DecorKind, LevelDef, SolidDef, SolveStep, Txt, Vec3 } from '../types';
+import type { ArchDef, DecorDef, DecorKind, LevelDef, SolidDef, SolveStep, Txt, Vec3, VisualDef } from '../types';
+import { arch, archRoom, lettering, pane, run, spotLights, wallTrack } from './arch';
 import {
   againstWall, box, decor, doorFor, exitAt, onFloor, plate, prop, room, wallDecor, wallSign, type DecorOpts, type RoomSpec,
 } from './builders';
 
 // ───────────────────────────── rooms ─────────────────────────────
+// Every surface gets a finish below, so the rooms are all plain 'wall': a material that never shows would still be loaded.
 
 /** Reception: small, bright, tiled. Shares its north wall with the open-plan office. */
 const A: RoomSpec = {
-  x0: -3, z0: 0.2, x1: 7, z1: 7.6, height: 3.4, omit: ['n'], floor: 'tile',
-  wallBySide: { e: 'wallAccent' }, lights: 3.4,
+  x0: -3, z0: 0.2, x1: 7, z1: 7.6, height: 3.4, omit: ['n'], floor: 'wall', ceiling: 'wall', lights: false,
 };
 /** Open-plan office ("the bullpen"): long north–south room, the sightline that matters. */
 const B: RoomSpec = {
-  x0: -7, z0: -22, x1: 7, z1: 0, height: 4.2, lights: 4.4,
+  x0: -7, z0: -22, x1: 7, z1: 0, height: 4.2, floor: 'wall', ceiling: 'wall', lights: false,
   doors: [{ side: 's', at: -1, width: 1.4, height: 2.4 }, { side: 'n', at: 0, width: 1.4, height: 2.4 }],
 };
 /** CEO office: plush, wood-panelled, and (deliberately) not deep enough. */
 const C: RoomSpec = {
-  x0: -5, z0: -31, x1: 5, z1: -22.2, height: 3.6, omit: ['s'], floor: 'carpetDark',
-  wallBySide: { n: 'wood' }, lights: 4.4,
+  x0: -5, z0: -31, x1: 5, z1: -22.2, height: 3.6, omit: ['s'], floor: 'wall', ceiling: 'wall', lights: false,
   doors: [{ side: 'w', at: -24.4, width: 1.4, height: 2.4 }],
 };
 /** Elevator lobby. */
-const D: RoomSpec = { x0: -11, z0: -30.4, x1: -5.2, z1: -23.2, height: 3.6, omit: ['e'], floor: 'tile', wallBySide: { w: 'wallAccent' } };
+const D: RoomSpec = { x0: -11, z0: -30.4, x1: -5.2, z1: -23.2, height: 3.6, omit: ['e'], floor: 'wall', ceiling: 'wall', lights: false };
 
 // ───────────────────────────── set dressing helpers ─────────────────────────────
 
@@ -148,33 +150,12 @@ function sofa(x: number, z: number, w: number, back: 'n' | 's' | 'e' | 'w'): Sol
 }
 
 /**
- * Fake window on a wall's inner face: a sky panel (parallax city view) with a metal frame + mullion.
- * `side` = which wall of room r; `at` = centre along the wall; sill/height in metres above the floor.
- */
-function windowOn(r: RoomSpec, side: 'n' | 's' | 'e' | 'w', at: number, width: number, sill: number, height: number, y0 = 0): SolidDef[] {
-  const inward = side === 'n' || side === 'w' ? 1 : -1;
-  const face = side === 'n' ? r.z0 : side === 's' ? r.z1 : side === 'w' ? r.x0 : r.x1;
-  const alongX = side === 'n' || side === 's';
-  const cy = y0 + sill + height / 2;
-  const P = (along: number, off: number, y: number): Vec3 => (alongX ? [along, y, face + inward * off] : [face + inward * off, y, along]);
-  const S = (len: number, h: number, th: number): Vec3 => (alongX ? [len, h, th] : [th, h, len]);
-  return [
-    box(P(at, 0.012, cy), S(width, height, 0.02), 'skyWindow', NC),
-    box(P(at, 0.03, y0 + sill - 0.04), S(width + 0.16, 0.08, 0.06), 'metal', NC),
-    box(P(at, 0.03, y0 + sill + height + 0.04), S(width + 0.16, 0.08, 0.06), 'metal', NC),
-    box(P(at - width / 2 - 0.04, 0.03, cy), S(0.08, height, 0.06), 'metal', NC),
-    box(P(at + width / 2 + 0.04, 0.03, cy), S(0.08, height, 0.06), 'metal', NC),
-  ];
-}
-
-/**
- * A 12 cm static glass top over a pressure plate. Originally an engine workaround (the player used to
- * stall on a plate's kinematic pad; fixed in the engine since — pads are fixed bodies at rest); kept
- * because it reads fine. Props resting on the cover still count (the plate accepts a prop bottom up
- * to 9 cm above its pad), and the plate's rim glow and readout stay visible through the glass.
+ * A 12 cm static slab over a pressure plate. Originally an engine workaround (the player used to stall on a plate's
+ * kinematic pad; fixed since). Invisible: the plate element sees it and draws itself as a taller weighbridge whose tread
+ * lies on top of the slab (`plateCover` in src/game/elements/plate.ts). Props resting on it still count.
  */
 function plateCover(x: number, z: number, sx: number, sz: number): SolidDef {
-  return box([x, 0.06, z], [sx + 0.06, 0.12, sz + 0.06], 'glass');
+  return box([x, 0.06, z], [sx + 0.06, 0.12, sz + 0.06], 'glass', { visible: false });
 }
 
 /** Bookshelf against a west wall (x = back face), 2 m wide along z, facing east. */
@@ -225,14 +206,6 @@ function sofaLook(x: number, z: number, w: number, back: 'n' | 's' | 'e' | 'w', 
 
 /** y of a box's top face. */
 const topOf = (s: SolidDef): number => s.pos[1] + s.size[1] / 2;
-
-/**
- * Venetian blinds pulled two-thirds up a windowOn() window: hung inside its frame from the head,
- * `drop` metres deep, so the city view (and every sightline) stays open below.
- */
-function blindsOn(r: RoomSpec, side: 'n' | 's' | 'e' | 'w', at: number, width: number, sill: number, height: number, drop: number, variant = 0): DecorDef {
-  return wallDecor(r, side, 'blinds', at, sill + height - drop / 2, { size: [width, drop, 0.07], variant });
-}
 
 // ───────────────────────────── key props & points ─────────────────────────────
 
@@ -297,137 +270,291 @@ const SOFA_C = sofa(2.4, -22.65, 2.4, 's');
 const COFFEE_C = box([2.4, 0.2, -23.75], [1.3, 0.4, 0.65], 'wood');
 const SHELF_C = bookshelf(-5.0, -28.9);
 
-/** A rug decal box hidden in favour of a woven rug model. */
-const hiddenDecal = (pos: Vec3, size: Vec3): SolidDef => box(pos, size, 'wallAccent', { collide: false, visible: false });
+// ───────────────────────────── palette ─────────────────────────────
+
+const WALNUT = 'walnut' as const, OAK = 'oak#d2a878' as const, BLACK = 'paint#17181a' as const, BRASS = 'brass' as const;
+const SAND = '#dfcaa8', CREAM = '#eadfc9', PETROL = '#1d4f52', CORAL = '#e0694f', OCHRE = '#dca03a', TEAL = '#1f7a74', BOTTLE = '#21392f';
 
 // ───────────────────────────── decor ─────────────────────────────
 
 const RECEPTION_DECOR: DecorDef[] = [
-  // Counter: teal shaker cabinets facing the visitors, set back 8 cm so the RECEPTION plate reads in front.
-  decor('counter', [4.99, 0, 3.3], { size: [3.36, 1.05, 0.78], rotY: -90, color: '#2a7c78' }),
-  onFloor('plant', 4.86, 1.95, 1.05, { size: [0.26, 0.4, 0.26], variant: 2 }),
-  onFloor('paperStack', 4.84, 4.6, 1.05, { rotY: -80, variant: 1 }),
-  // Receptionist's desk, monitor, chair and the usual drift of paper.
-  fit(RECEPTION_DESK, 'desk', { variant: 0 }),
+  // Walnut tambour desk with a travertine leaf that carries the house mark. Only its front half is high: it stands
+  // 17 cm behind the front of its collider so that the kit rests on the ledge and not in the air behind it.
+  decor('reception', [5.12, 0, 3.3], { size: [3.36, 1.05, 0.86], rotY: -90, variant: 0 }),
+  onFloor('plant', 4.93, 1.97, 1.05, { size: [0.26, 0.4, 0.26], variant: 1 }),
+  onFloor('paperStack', 4.9, 4.5, 1.05, { rotY: -80, variant: 1 }),
+  // Receptionist's desk and the usual drift of paper.
+  fit(RECEPTION_DESK, 'desk', { variant: 1 }),
   decor('monitor', [RECEPTION_MONITOR.pos[0], topOf(RECEPTION_DESK[0]), RECEPTION_MONITOR.pos[2]], { size: [0.6, 0.45, 0.2], variant: 3 }),
-  onFloor('deskLamp', 6.72, 2.62, topOf(RECEPTION_DESK[0]), { rotY: 200, variant: 1 }),
-  onFloor('deskClutter', 5.98, 2.75, topOf(RECEPTION_DESK[0]), { rotY: 8, variant: 2 }),
+  onFloor('deskLamp', 6.72, 2.62, topOf(RECEPTION_DESK[0]), { rotY: 200, variant: 4 }),
+  onFloor('deskClutter', 5.98, 2.75, topOf(RECEPTION_DESK[0]), { rotY: 8, variant: 5 }),
   onFloor('paperStack', 6.62, 3.35, topOf(RECEPTION_DESK[0]), { rotY: 12 }),
-  chairLook(6.3, 4.75, 'n', 1, 8),
-  againstWall(A, 'e', 'filingCabinet', 1.1, { variant: 1 }),
-  againstWall(A, 'e', 'printer', 5.65),
-  onFloor('trashBin', 5.95, 1.95, 0, { variant: 1 }),
-  // Waiting area: coral sofa, oak coffee table with magazines, rug, a lamp and a pendant.
-  sofaLook(-1.6, 5.6, 2.2, 'w', { variant: 1 }),
+  chairLook(6.3, 4.75, 'n', 3, 8),
+  againstWall(A, 'e', 'cardCatalog', 1.0, { size: [1.1, 1.2, 0.45], variant: 1, blocksPlayer: true }),
+  onFloor('typewriter', 6.74, 0.82, 1.2, { rotY: -98, variant: 1, color: CORAL }),
+  onFloor('coatRack', 6.62, 1.92, 0, { rotY: -70, variant: 0, blocksPlayer: true }),
+  onFloor('trashBin', 5.7, 5.05, 0, { variant: 3 }),
+  // Waiting area in front of the window: coral sofa, oak table, cut-out rug, tapestry behind the lamp.
+  sofaLook(-1.6, 5.6, 2.2, 'w', { variant: 0, color: '#c4553a' }),
   fit([COFFEE_R], 'coffeeTable', { rotY: 90, variant: 0 }),
-  decor('rug', [-1.0, 0, 5.6], { size: [2.8, 0.008, 2.4], variant: 2 }),
-  onFloor('floorLamp', -1.55, 7.22, 0, { variant: 1 }),
-  decor('pendantLamp', [-0.4, 2.85, 5.6], { size: [0.42, 1.1, 0.42], variant: 0 }),
-  fit(plant(-2.4, 7.0), 'plant', { variant: 0 }),
-  fit(plant(-2.4, 1.0, 1.15), 'tallPlant', { variant: 0 }),
-  fit(plant(6.4, 6.9), 'plant', { variant: 1 }),
+  decor('rug', [-0.75, 0, 5.6], { size: [3.4, 0.012, 2.9], rotY: 90, variant: 0, color: '#d9c7a3' }),
+  onFloor('floorLamp', -1.45, 7.2, 0, { variant: 0 }),
+  onFloor('pouf', 0.75, 6.5, 0, { variant: 0, color: '#b9793a', blocksPlayer: true }),
+  onFloor('sideTable', -2.35, 4.15, 0, { variant: 0 }),
+  onFloor('deskClutter', -2.35, 4.15, 0.5, { size: [0.3, 0.14, 0.24], rotY: 60, variant: 1 }),
+  onFloor('tallPlant', -2.4, 1.0, 0, { size: [1.15, 2.5, 1.15], variant: 0, color: '#e9e0d0' }),
+  onFloor('plant', -2.4, 7.0, 0, { size: [0.95, 1.45, 0.95], variant: 3 }),
+  onFloor('tallPlant', 6.35, 6.9, 0, { size: [0.95, 2.1, 0.95], variant: 3 }),
+  againstWall(A, 's', 'magazineRack', 2.2, { variant: 2 }),
   // Walls.
-  blindsOn(A, 'w', 4.4, 2.2, 0.8, 1.8, 0.7),
-  wallDecor(A, 'w', 'pictureFrame', 2.2, 1.8, { size: [0.6, 0.8, 0.04], variant: 1 }),
-  wallDecor(A, 's', 'pictureFrame', -0.3, 1.75, { size: [1.1, 0.75, 0.04], variant: 0 }),
-  againstWall(A, 's', 'waterCooler', 1.2),
-  wallDecor(A, 'n', 'wallClock', 2.65, 2.55),
-  wallDecor(A, 'n', 'fireExtinguisher', 0.15, 0.75),
+  wallDecor(A, 'n', 'wallClock', 2.65, 2.6, { size: [0.42, 0.42, 0.06], variant: 1 }),
+  wallDecor(A, 'n', 'fireExtinguisher', 0.12, 0.75, { variant: 3 }),
 ];
 
+/** Work places of the open plan: four people, four characters. */
 const OPEN_PLAN_DECOR: DecorDef[] = [
-  // West cubicles: fabric partitions with a glass top strip.
-  fit(partition([-4.0, -20.5], [-4.0, -7.5]), 'cubicleWall', { variant: 1 }),
-  fit(partition([-7, -16.8], [-4.0, -16.8]), 'cubicleWall', { variant: 1 }),
-  fit(partition([-7, -12.2], [-4.0, -12.2]), 'cubicleWall', { variant: 1 }),
+  // West cubicles: petrol fabric with a glass top strip.
+  fit(partition([-4.0, -20.5], [-4.0, -7.5]), 'cubicleWall', { variant: 1, color: '#2c6d70' }),
+  fit(partition([-7, -16.8], [-4.0, -16.8]), 'cubicleWall', { variant: 0, color: '#c9785a' }),
+  fit(partition([-7, -12.2], [-4.0, -12.2]), 'cubicleWall', { variant: 0, color: '#2c6d70' }),
+  // the one with deadlines
   ...deskLook(-5.5, -20.6, { variant: 0 }),
-  onFloor('deskLamp', -4.92, -20.82, 0.76, { rotY: -20, variant: 0 }),
+  onFloor('deskLamp', -4.92, -20.82, 0.76, { rotY: -20, variant: 0, color: CORAL }),
   onFloor('deskClutter', -6.0, -20.5, 0.76, { rotY: 6, variant: 0 }),
-  onFloor('trashBin', -6.62, -20.3),
+  onFloor('paperStack', -6.62, -20.75, 0, { size: [0.4, 0.46, 0.34], rotY: 9 }),
   chairLook(-5.5, -19.6, 'n', 0, -12),
-  againstWall(B, 'w', 'filingCabinet', -18.0, { variant: 1 }),
-  wallDecor(B, 'w', 'pictureFrame', -18.0, 2.05, { size: [0.5, 0.65, 0.04], variant: 2 }),
+  againstWall(B, 'w', 'filingCabinet', -18.6, { size: [0.92, 1.05, 0.55], variant: 1, color: '#c9a24a', blocksPlayer: true }),
+  onFloor('plant', -6.66, -18.42, 1.05, { size: [0.42, 0.6, 0.42], variant: 0 }),
+  // the one who read about plants
   ...deskLook(-5.5, -16.0, { variant: 2 }),
   onFloor('laptop', -5.0, -15.95, 0.76, { rotY: -14, variant: 1 }),
   onFloor('paperStack', -6.05, -15.9, 0.76, { rotY: 20 }),
-  onFloor('plant', -4.86, -16.25, 0.76, { size: [0.22, 0.3, 0.22], variant: 4 }),
+  onFloor('plant', -4.86, -16.25, 0.76, { size: [0.22, 0.3, 0.22], variant: 6 }),
   chairLook(-5.5, -15.0, 'n', 2, 10),
-  againstWall(B, 'w', 'bookshelf', -13.1, { variant: 2 }),
+  againstWall(B, 'w', 'bookshelf', -13.35, { size: [1.5, 1.2, 0.34], variant: 2, blocksPlayer: true }),
+  onFloor('plant', -6.8, -12.92, 1.2, { size: [0.36, 0.5, 0.36], variant: 4 }),
+  onFloor('plant', -6.8, -13.8, 1.2, { size: [0.3, 0.42, 0.3], variant: 7 }),
+  onFloor('tallPlant', -6.4, -16.2, 0, { size: [0.8, 1.7, 0.8], variant: 1 }),
+  // the one with two screens
   ...deskLook(-5.5, -11.4, { variant: 0 }),
   decor('monitor', [-4.9, 0.76, -11.6], { size: [0.6, 0.45, 0.2], rotY: -12, variant: 1 }),
-  onFloor('deskClutter', -6.0, -11.3, 0.76, { rotY: -4, variant: 1 }),
-  onFloor('trashBin', -6.62, -11.1, 0, { variant: 2 }),
+  onFloor('deskClutter', -6.0, -11.3, 0.76, { rotY: -4, variant: 4 }),
+  onFloor('trashBin', -6.62, -11.1, 0, { variant: 1 }),
   chairLook(-5.5, -10.4, 'n', 1, 6),
-  onFloor('tallPlant', -6.45, -8.25, 0, { size: [0.8, 1.7, 0.8], variant: 2 }),
+  onFloor('tallPlant', -6.35, -8.3, 0, { size: [1.0, 2.1, 1.0], variant: 1 }),
   // East desk pod behind its partition: printer and shelving against the north wall.
-  fit(partition([3.4, -19.75], [6.9, -19.75]), 'cubicleWall', { variant: 3 }),
+  fit(partition([3.4, -19.75], [6.9, -19.75]), 'cubicleWall', { variant: 1, color: '#c9785a' }),
   ...deskLook(4.25, -19.2, { variant: 2 }),
   onFloor('laptop', 4.82, -19.12, 0.76, { rotY: -10, variant: 0 }),
-  onFloor('deskLamp', 3.68, -19.45, 0.76, { rotY: 25, variant: 3 }),
-  chairLook(4.25, -18.3, 'n', 2, -6),
+  onFloor('deskLamp', 3.68, -19.45, 0.76, { rotY: 25, variant: 4 }),
+  chairLook(4.25, -18.3, 'n', 3, -6),
   ...deskLook(5.95, -19.2, { variant: 0 }),
   onFloor('deskClutter', 6.42, -19.15, 0.76, { rotY: -8, variant: 2 }),
   onFloor('paperStack', 5.42, -19.05, 0.76, { rotY: -15, variant: 1 }),
-  chairLook(5.95, -18.3, 'n', 3, 14),
-  onFloor('trashBin', 3.25, -18.9),
-  againstWall(B, 'n', 'printer', 4.0),
-  againstWall(B, 'n', 'shelfUnit', 5.75, { variant: 1 }),
-  fit(plant(6.4, -15.4, 1.1), 'tallPlant', { variant: 1 }),
-  fit(plant(-2.6, -21.3, 0.9), 'plant', { variant: 2 }),
-  fit(plant(2.6, -21.3, 0.9), 'plant', { variant: 2 }),
-  // Kitchenette (south-east): teal cabinets with a sink, coffee machine, water cooler, vending machine.
-  fit(KITCHEN_COUNTER, 'counter', { rotY: -90, variant: 1 }),
-  onFloor('coffeeMachine', 6.74, -2.15, topOf(KITCHEN_COUNTER[1]), { rotY: -90 }),
-  fit(COOLER, 'waterCooler', { rotY: -90 }),
-  fit(plant(6.4, -0.7), 'plant', { variant: 0 }),
-  againstWall(B, 's', 'vendingMachine', 4.2, { variant: 1 }),
-  onFloor('trashBin', 5.0, -0.3, 0, { variant: 1 }),
+  chairLook(5.95, -18.3, 'n', 0, 14),
+  onFloor('trashBin', 3.25, -18.9, 0, { variant: 4 }),
+  againstWall(B, 'n', 'printer', 4.3, { variant: 0, blocksPlayer: true }),
+  againstWall(B, 'n', 'bookshelf', 5.95, { size: [1.6, 2.1, 0.34], variant: 6, blocksPlayer: true }),
+  // The far end: two big plants frame the way to the CEO.
+  onFloor('tallPlant', -2.6, -21.3, 0, { size: [1.15, 2.7, 1.15], variant: 0, color: '#2b2d30' }),
+  onFloor('tallPlant', 2.6, -21.3, 0, { size: [1.15, 2.7, 1.15], variant: 0, color: '#2b2d30' }),
+  // Informal meetings, formally scheduled: under the big number.
+  decor('rug', [5.25, 0, -15.0], { size: [3.1, 0.012, 3.1], variant: 3, color: '#d5bf95' }),
+  onFloor('coffeeTable', 5.25, -14.95, 0, { size: [0.95, 0.4, 0.95], variant: 3, color: CREAM, blocksPlayer: true }),
+  onFloor('paperStack', 5.3, -14.9, 0.4, { size: [0.3, 0.05, 0.22], rotY: 30, variant: 5 }),
+  onFloor('pouf', 4.35, -14.2, 0, { size: [0.62, 0.44, 0.62], variant: 2, color: '#c65a41', blocksPlayer: true }),
+  onFloor('pouf', 6.25, -14.0, 0, { size: [0.62, 0.44, 0.62], variant: 2, color: '#d6a449', blocksPlayer: true }),
+  onFloor('pouf', 4.6, -15.9, 0, { variant: 3, color: TEAL, blocksPlayer: true }),
+  onFloor('tallPlant', 6.4, -15.4, 0, { size: [1.05, 2.2, 1.05], variant: 3 }),
+  // Kitchenette (south-east): petrol cabinets, zellige, terrazzo underfoot.
+  fit(KITCHEN_COUNTER, 'counter', { rotY: -90, variant: 1, color: '#27585a' }),
+  onFloor('coffeeMachine', 6.74, -2.15, topOf(KITCHEN_COUNTER[1]), { rotY: -90, variant: 0 }),
+  onFloor('plant', 6.8, -4.45, topOf(KITCHEN_COUNTER[1]), { size: [0.24, 0.34, 0.24], variant: 4 }),
+  fit(COOLER, 'waterCooler', { rotY: -90, variant: 0, color: CORAL }),
+  onFloor('plant', 6.4, -0.7, 0, { size: [0.85, 1.35, 0.85], variant: 3 }),
+  againstWall(B, 's', 'vendingMachine', 4.35, { variant: 1, blocksPlayer: true }),
+  onFloor('trashBin', 5.2, -0.3, 0, { variant: 4 }),
+  // Green over the partitions, hung from the beam.
+  ...[-10.4, -13.4, -19.0].map((z, i) => decor('hangingPlant', [-2.6, 3.26, z], { size: [0.62, 1.2, 0.62], variant: [0, 1, 0][i], rotY: 40 * i })),
+  // Two booths for calls that could have been a memo.
+  onFloor('phoneBooth', 1.25, -0.6, 0, { rotY: 180, variant: 0, color: '#d9694c', blocksPlayer: true }),
+  onFloor('phoneBooth', 2.45, -0.6, 0, { rotY: 180, variant: 0, color: '#2c6d70', blocksPlayer: true }),
   // Structure & walls.
-  ...COLUMNS.map((c) => decor('column', [c.pos[0], 0, c.pos[2]], { size: [0.62, 4.2, 0.62], variant: 1 })),
-  fit(WHITEBOARD_STAND, 'whiteboardStand'),
-  blindsOn(B, 'e', -5.4, 3.0, 0.9, 2.2, 0.8),
-  blindsOn(B, 'e', -14.6, 2.0, 1.2, 1.9, 0.75, 2),
-  blindsOn(B, 'w', -5.7, 2.0, 1.4, 2.0, 0.8),
-  wallDecor(B, 'n', 'wallClock', -5.2, 2.9, { size: [0.42, 0.42, 0.06] }),
-  wallDecor(B, 'w', 'pictureFrame', -9.6, 2.2, { size: [0.8, 0.6, 0.04], variant: 1 }),
-  wallDecor(B, 'e', 'pictureFrame', -17.3, 2.1, { size: [0.6, 0.8, 0.04], variant: 3 }),
-  wallDecor(B, 's', 'pictureFrame', -4.6, 2.0, { size: [0.8, 0.6, 0.04], variant: 0 }),
-  wallDecor(B, 's', 'exitSign', -1, 2.85),
-  wallDecor(B, 's', 'fireExtinguisher', -6.5, 0.75),
+  fit(WHITEBOARD_STAND, 'whiteboardStand', { variant: 0 }),
+  wallDecor(B, 'e', 'pictureFrame', -1.0, 2.25, { size: [0.95, 1.25, 0.04], variant: 1 }),
+  wallDecor(B, 's', 'exitSign', -1, 2.95, { variant: 1 }),
+  wallDecor(B, 's', 'fireExtinguisher', -2.35, 0.75, { variant: 3 }),
+  wallDecor(B, 'n', 'wallClock', 4.3, 2.35, { size: [0.42, 0.42, 0.06], variant: 1 }),
   // The "loading bay" gets a pallet (well clear of the plate and its hazard border).
-  onFloor('pallet', 6.3, -7.75, 0, { size: [1.0, 0.144, 1.2] }),
+  onFloor('pallet', 6.3, -7.75, 0, { size: [1.0, 0.144, 1.2], variant: 1 }),
 ];
 
 const CEO_DECOR: DecorDef[] = [
-  // Walnut executive desk (sitter on the east side), monitor, banker's lamp, papers — the mug stays alone.
+  // Walnut executive desk (sitter on the east side), banker's lamp, papers — the mug stays alone.
   fit(CEO_DESK, 'desk', { rotY: 90, variant: 1 }),
   decor('monitor', [CEO_MONITOR.pos[0], topOf(CEO_DESK[0]), CEO_MONITOR.pos[2]], { size: [0.62, 0.44, 0.2], rotY: 90, variant: 0 }),
-  onFloor('deskLamp', 3.3, -25.5, topOf(CEO_DESK[0]), { rotY: 120, variant: 3 }),
-  onFloor('paperStack', 3.18, -26.15, topOf(CEO_DESK[0]), { rotY: 75 }),
-  chairLook(4.4, -26.6, 'w', 0, 0, [0.7, 1.16, 0.7]),
-  wallDecor(C, 'e', 'pictureFrame', -26.6, 2.15, { size: [1.0, 0.72, 0.04], variant: 5, label: { en: 'CEO OF THE MONTH', ko: '이달의 CEO' } }),
-  // Lounge corner, rug, bookshelf, plants, a reading nook by the lobby door.
-  decor('rug', [0.6, 0, -25.2], { size: [5.2, 0.008, 3.0], variant: 1 }),
-  sofaLook(2.4, -22.65, 2.4, 's', { variant: 3 }),
-  fit([COFFEE_C], 'coffeeTable', { variant: 1 }),
-  fit(SHELF_C, 'bookshelf', { rotY: 90, variant: 1 }),
-  fit(plant(-4.4, -30.4, 1.2), 'tallPlant', { variant: 0 }),
-  fit(plant(4.4, -30.4, 1.2), 'tallPlant', { variant: 2 }),
-  fit(plant(4.4, -22.75, 1.0), 'plant', { variant: 1 }),
-  onFloor('armchair', -4.25, -22.68, 0, { rotY: 200, variant: 0, color: '#e3a93a' }),
-  onFloor('floorLamp', -3.42, -22.52, 0, { variant: 0 }),
-  wallDecor(C, 'n', 'wallClock', -4.1, 2.65, { variant: 1 }),
+  onFloor('deskLamp', 3.3, -25.5, topOf(CEO_DESK[0]), { rotY: 120, variant: 1, color: '#1f6a4c' }),
+  onFloor('paperStack', 3.18, -26.15, topOf(CEO_DESK[0]), { rotY: 75, variant: 2 }),
+  onFloor('globe', 4.45, -28.75, 0, { variant: 0, blocksPlayer: true }),
+  chairLook(4.4, -26.6, 'w', 2, 0, [0.7, 1.16, 0.7]),
+  wallDecor(C, 'e', 'pictureFrame', -26.6, 1.95, { size: [0.95, 1.2, 0.05], variant: 3, label: { en: 'CEO OF THE MONTH', ko: '이달의 CEO' } }),
+  wallDecor(C, 'e', 'wallSconce', -26.6, 2.72, { size: [0.6, 0.12, 0.22], variant: 5 }),
+  // Lounge corner, rug, trophies for nothing in particular, a reading nook by the lobby door.
+  decor('rug', [0.35, 0, -25.4], { size: [4.6, 0.012, 3.0], variant: 2, color: '#93897a' }),
+  sofaLook(2.4, -22.65, 2.4, 's', { variant: 0, color: '#8f4a2f' }),
+  fit([COFFEE_C], 'coffeeTable', { variant: 0 }),
+  onFloor('deskClutter', 2.2, -23.75, 0.4, { size: [0.4, 0.14, 0.26], rotY: 14, variant: 1 }),
+  fit(SHELF_C, 'trophyCase', { rotY: 90, variant: 0, color: '#6e2f25' }),
+  onFloor('tallPlant', -4.4, -30.35, 0, { size: [1.05, 2.3, 1.05], variant: 0, color: '#2b2d30' }),
+  onFloor('tallPlant', 4.4, -30.35, 0, { size: [1.05, 2.3, 1.05], variant: 2, color: '#2b2d30' }),
+  onFloor('plant', 4.4, -22.75, 0, { size: [0.85, 1.4, 0.85], variant: 2 }),
+  onFloor('armchair', -4.2, -22.72, 0, { rotY: 200, variant: 0, color: '#c98f35', blocksPlayer: true }),
+  onFloor('floorLamp', -3.35, -22.52, 0, { variant: 0 }),
+  onFloor('sculpture', -4.35, -26.75, 0, { size: [0.7, 1.75, 0.7], rotY: 60, variant: 0, blocksPlayer: true }),
+  // Heavy curtains on both sides of the view.
+  decor('curtain', [-3.62, 0, -30.86], { size: [1.05, 3.24, 0.22], variant: 0, color: '#c98a45' }),
+  decor('curtain', [3.62, 0, -30.86], { size: [1.05, 3.24, 0.22], variant: 0, color: '#c98a45' }),
 ];
 
 const LOBBY_DECOR: DecorDef[] = [
-  fit(plant(-6.0, -29.8), 'tallPlant', { variant: 1 }),
-  fit(plant(-6.0, -23.8), 'plant', { variant: 0 }),
-  againstWall(D, 'n', 'bench', -7.6, { variant: 1 }),
-  onFloor('trashBin', -8.75, -30.1),
-  blindsOn(D, 's', -8.6, 2.4, 0.9, 1.8, 0.7, 2),
-  wallDecor(D, 'n', 'fireExtinguisher', -10.4, 0.75),
-  wallDecor(D, 's', 'pictureFrame', -6.4, 1.9, { size: [0.6, 0.8, 0.04], variant: 2 }),
+  onFloor('tallPlant', -6.0, -29.8, 0, { size: [1.0, 2.3, 1.0], variant: 3 }),
+  onFloor('plant', -6.0, -23.8, 0, { size: [0.85, 1.4, 0.85], variant: 3 }),
+  againstWall(D, 'n', 'bench', -7.75, { size: [1.9, 0.45, 0.48], variant: 1, color: '#b9502f', blocksPlayer: true }),
+  onFloor('trashBin', -9.15, -30.1, 0, { variant: 3 }),
+  wallDecor(D, 'n', 'fireExtinguisher', -10.4, 0.75, { variant: 3 }),
+  wallDecor(D, 's', 'pictureFrame', -6.6, 1.95, { size: [0.7, 0.95, 0.04], variant: 0 }),
+  onFloor('infoTotem', -6.05, -25.4 - 0.1, 0, { size: [0.6, 1.9, 0.28], rotY: -90, variant: 1, color: BOTTLE, blocksPlayer: true }),
+  wallDecor(D, 'n', 'wallSconce', -8.75, 2.0, { variant: 0 }),
+  wallDecor(D, 'n', 'wallSconce', -6.75, 2.0, { variant: 0 }),
 ];
+
+// ───────────────────────────── architecture ─────────────────────────────
+
+const RA = archRoom(A), RB = archRoom(B), RC = archRoom(C), RD = archRoom(D);
+const tapestryTrack = wallTrack(RA, 's', { from: -1.9, to: 1.9, n: 3, h: 1.7, off: 1.3 });
+const signTrack = wallTrack(RA, 'n', { from: 0.6, to: 4.4, n: 3, h: 1.3, off: 1.25 });
+const wayTrack = wallTrack(RB, 'n', { from: -3.0, to: 3.0, n: 4, h: 1.5, off: 1.5, drop: 0.5 });
+const bayTrack = wallTrack(RB, 'e', { from: -12.4, to: -8.8, n: 3, h: 1.9, off: 1.7, drop: 0.1 });
+
+const RECEPTION_ARCH: ArchDef[] = arch(
+  RA.skin({ floor: { name: 'terrazzo', tint: '#cdc5b6' }, walls: { name: 'limewash', tint: SAND }, ceiling: { name: 'smoothCeiling', tint: '#fbf6ee' } }),
+  // walnut wraps the corner behind the desk; light falls down it from a slot
+  RA.wall('n', { kind: 'slats', mat: WALNUT, pitch: 0.08, width: 0.05, s: [0.36, 7], back: 'felt#1b1512' }),
+  RA.wall('e', { kind: 'slats', mat: WALNUT, pitch: 0.08, width: 0.05, s: [0.2, 5.4], back: 'felt#1b1512', edge: BRASS }),
+  RA.wall('n', { kind: 'cove', mat: 'paint#e8dcc7', up: false, drop: 0.18, out: 0.2, s: [0.36, 7], glow: { color: '#ffdcae', flux: 13 } }),
+  RA.wall('e', { kind: 'cove', mat: 'paint#e8dcc7', up: false, drop: 0.18, out: 0.2, s: [0.2, 5.4], glow: { color: '#ffdcae', flux: 13 } }),
+  RA.wall('nesw', { kind: 'moulding', profile: 'skirtRound', mat: WALNUT }),
+  RA.wall('n', { kind: 'surround', style: 'timber', mat: WALNUT, to: 'doors' }),
+  RA.wall('w', { kind: 'surround', style: 'timber', mat: WALNUT, to: 'windows' }, { kind: 'glazing', mat: WALNUT, cols: 4, rows: 1, transom: 2.2 }),
+  // tapestry of felt over the waiting area
+  RA.wall('s', { kind: 'tiles', pattern: 'arc', colors: ['#b5532f', OCHRE, '#1f6f66', '#e8d9bd', '#7b2f27', '#d9b48a'], size: 0.42, s: [-1.75, 1.7], y: [0.95, 2.75], thick: 0.024, seed: 5 }),
+  RA.wall('s', { kind: 'moulding', profile: 'line', mat: BRASS, s: [-1.8, 1.75], at: 0.86 }),
+  // oak raft over the desk with the ring in front of it
+  RA.part(3.5, 0.45, 6.75, 5.4).top({ kind: 'ceilingSlats', mat: OAK, along: 'z', pitch: 0.12, width: 0.032, depth: 0.09, drop: 0.04, back: 'paint#2a221c' }),
+  RA.pendants('ring', [[4.95, 3.3]], { size: 1.9, drop: 0.82, mat: BRASS, glow: { flux: 95, color: '#ffe0b4' } }),
+  RA.pendants('cluster', [[-0.5, 5.6]], { size: 0.34, drop: 1.25, n: 5, mat: BRASS, glow: { flux: 14, color: '#ffd9a6' } }),
+  // floor: a dark border, and a path of green stone from the lift you came out of to the plate and the door
+  RA.add({ kind: 'floor', finish: { name: 'terrazzo', tint: '#5d7a6b' }, border: [0.32, 0.2], edge: BRASS }),
+  tapestryTrack, signTrack,
+);
+
+const BAY = PETROL;
+const OPEN_PLAN_ARCH: ArchDef[] = arch(
+  RB.skin({ floor: { name: 'carpetPatch', tint: '#35686b' }, walls: { name: 'plaster', tint: '#e2d6c0' }, n: { name: 'plaster', tint: PETROL }, ceiling: { name: 'paintedConcrete', tint: '#dcd4c4' } }),
+  // west: windows between concrete piers, felt under the sills
+  RB.wall('w', { kind: 'field', finish: { name: 'feltPanel', tint: '#2c5f63' }, s: [-21.9, -3.0], y: [0.1, 1.27] }, { kind: 'moulding', profile: 'ledge', mat: OAK, s: [-21.9, -3.0], at: 1.27 }),
+  RB.wall('w', { kind: 'surround', style: 'steel', mat: BLACK, to: 'windows' }, { kind: 'glazing', mat: BLACK, cols: 3, rows: 2 }),
+  RB.wall('e', { kind: 'surround', style: 'steel', mat: BLACK, to: 'windows' }, { kind: 'glazing', mat: BLACK, cols: 3, rows: 2 }),
+  RB.wall('nesw', { kind: 'moulding', profile: 'skirtTall', mat: 'paint#22282b' }),
+  // the far end: a walnut portal in a wash of light
+  RB.wall('n', { kind: 'slats', mat: WALNUT, pitch: 0.1, width: 0.056, s: [-3.3, 3.3], y: [0, 3.62], back: 'felt#1b1512', edge: BRASS }),
+  RB.wall('n', { kind: 'cove', mat: 'paint#dcd4c4', up: false, drop: 0.58, out: 0.24, s: [-3.4, 3.4], glow: { color: '#ffd8a4', flux: 26 } }),
+  RB.wall('n', { kind: 'surround', style: 'bronze', to: 'doors' }),
+  RB.wall('s', { kind: 'surround', style: 'timber', mat: OAK, to: 'doors' }),
+  // structure: two concrete beams down the room, everything else hangs between them
+  RB.top({ kind: 'beams', mat: 'paintedConcrete#d3cab8', along: 'z', at: [-2.6, 2.6], w: 0.42, h: 0.34, type: 'concrete' }),
+  RB.add({ kind: 'columns', style: 'slats', mat: OAK, h: 2.5, base: BLACK, capital: BLACK }),
+  RB.part(-6.95, -21.6, -2.85, -3.4).top({ kind: 'baffles', along: 'x', shape: 'wave', colors: [CORAL, '#d9c9a8', TEAL, '#d9c9a8', TEAL], pitch: 0.62, h: 0.3, len: 3.9, drop: 0.12 }),
+  RB.part(2.85, -21.6, 6.95, -12.9).top({ kind: 'baffles', along: 'x', shape: 'wave', colors: [TEAL, '#d9c9a8', CORAL, '#d9c9a8', TEAL], pitch: 0.62, h: 0.3, len: 3.9, drop: 0.12 }),
+  run('duct', [[-1.85, 3.86, -21.7], [-1.85, 3.86, -0.3]], { r: 0.17, hang: 4.2, outlets: 3.6, mat: 'steel' }),
+  run('tray', [[1.85, 3.92, -21.7], [1.85, 3.92, -0.3]], { size: [0.3, 0.06], hang: 4.2, cables: ['#1f7a74', '#e0694f', '#2a2d30', '#2a2d30'], mat: BLACK }),
+  RB.pendants('linear', [-2.7, -6.1, -9.5, -12.9, -16.3, -19.7].map((z): [number, number] => [0, z]), { along: 'z', size: 2.6, drop: 0.72, mat: BLACK, glow: { color: '#ffeed6', flux: 17 } }),
+  // the way: a sand-coloured runner with brass lines every two metres and two lines of light
+  RB.add({ kind: 'floor', finish: { name: 'carpetPlush', tint: '#b79a6e' }, rects: [[-1.2, -21.9, 1.2, -0.1]], edge: BRASS, edgeW: 0.02 }),
+  RB.add({ kind: 'inlay', pattern: 'lines', mat: BRASS, w: 0.022, lines: Array.from({ length: 10 }, (_, i): [number, number, number, number] => [-1.18, -2 - i * 2, 1.18, -2 - i * 2]) }),
+  // three times the same words: from the door they look alike, because each is as much bigger as it is further away
+  [4, 7.6, 11.6].map((d) => RB.anamorph([-0.4, 1.62, -0.7], [0, 0, -0.7 - d],
+    [lettering('SAME SIZE', 0.031 * d, '#7a5f38', { align: 'c', width: 0.72, weight: 0.16 })], { on: ['floor'], wear: 0.05 })),
+  RB.add({ kind: 'strip', on: 'floor', w: 0.028, lines: [[-1.27, -21.8, -1.27, -0.2], [1.27, -21.8, 1.27, -0.2]], glow: { color: '#ffdca8', flux: 0.7, look: 3 } }),
+  // kitchenette: terrazzo underfoot, glazed tiles behind the counter, three globes
+  RB.add({ kind: 'floor', finish: { name: 'terrazzo', tint: '#d9cdb8' }, rects: [[4.7, -6.0, 7, 0]], edge: BRASS }),
+  RB.wall('e', { kind: 'field', finish: { name: 'zellige', tint: '#2f7d6b' }, s: [-5.9, -0.0], y: [0.1, 1.27] }, { kind: 'moulding', profile: 'ledge', mat: OAK, s: [-6.0, 0], at: 1.27 }),
+  RB.pendants('globe', [[6.1, -2.2], [6.1, -3.2], [6.1, -4.2]], { size: 0.26, drop: 1.75, mat: BRASS, glow: { flux: 17, color: '#ffd9a6' } }),
+  // one lamp too big for the table under it
+  RB.pendants('dome', [[5.25, -14.95]], { size: 1.25, drop: 1.55, mat: 'paint#c9553c', glow: { flux: 60, color: '#ffdcae' } }),
+  // the loading bay says what it wants
+  RB.paint('e', [-10.6, 0], [
+    { t: 'rect', x: -2.1, y: 0, w: 4.2, h: 3.5, color: BAY },
+    lettering('400', 1.15, CREAM, { align: 'c', y: 2.05, weight: 0.2 }),
+    lettering('KG', 0.42, CORAL, { align: 'c', y: 1.48, weight: 0.2 }),
+    { t: 'arrow', x: 0, y: 1.0, len: 0.8, w: 0.5, turn: -90, color: CORAL },
+  ], { wear: 0.03 }),
+  // the number of the floor
+  RB.paint('e', [-19.4, 0], [lettering('101', 1.95, CORAL, { align: 'c', y: 1.62, weight: 0.24 })], { wear: 0.03 }),
+  // a painted sunrise beside the way in
+  RB.paint('s', [-4.6, 0], ([[2.7, 2.15, '#7b2f27'], [2.05, 1.55, OCHRE], [1.45, 1.0, CREAM], [0.9, 0, TEAL]] as const)
+    .map(([r, hole, color]) => ({ t: 'circle' as const, x: 0, y: 0, r, hole, arc: [0, 180] as [number, number], color })), { wear: 0 }),
+  wayTrack, bayTrack,
+);
+
+const CEO_ARCH: ArchDef[] = arch(
+  RC.skin({ floor: { name: 'carpetPlush', tint: '#29503f' }, walls: { name: 'limewash', tint: '#5d7d69' }, ceiling: { name: 'limewash', tint: '#e8d8b4' } }),
+  RC.wall('nesw', { kind: 'panelling', mat: WALNUT, style: 'raised', y: [0, 2.42], rows: [1, 2.5], pitch: 0.92, bead: BRASS, cap: WALNUT }),
+  RC.wall('nesw', { kind: 'moulding', profile: 'corniceSmall', mat: WALNUT, at: 3.12 }),
+  RC.wall('n', { kind: 'surround', style: 'bronze', to: 'windows' }, { kind: 'glazing', mat: BLACK, cols: 6, rows: 1, transom: 2.35 }),
+  RC.wall('sw', { kind: 'surround', style: 'bronze', to: 'doors' }),
+  RC.top({ kind: 'coffers', mat: WALNUT, grid: [3, 3], rib: 0.42, depth: 0.3, steps: 2, field: { name: 'limewash', tint: '#e8d8b4' }, bead: BRASS, glow: { type: 'cove', color: '#ffdcae', flux: 4 } }),
+  RC.add({ kind: 'floor', finish: { name: 'carpetPlush', tint: '#b98f4a' }, border: [0.55, 0.07] }),
+);
+
+const LOBBY_ARCH: ArchDef[] = arch(
+  RD.skin({ floor: { name: 'terrazzo', tint: '#cdc5b6' }, walls: { name: 'plaster', tint: '#e9dcc0' }, ceiling: { name: 'smoothCeiling', tint: '#e8dcc7' } }),
+  RD.wall('nesw', { kind: 'field', finish: { name: 'zellige', tint: '#e4d9bd' }, y: [1.35, 2.32] }, { kind: 'field', finish: { name: 'zellige', tint: '#2f6b58' }, y: [0.1, 1.35] }),
+  RD.wall('nesw', { kind: 'moulding', profile: 'line', mat: BRASS, at: 1.34 }, { kind: 'moulding', profile: 'cap', mat: BRASS, at: 2.32 }, { kind: 'moulding', profile: 'skirtTall', mat: 'marbleGreen' }),
+  RD.wall('nesw', { kind: 'moulding', profile: 'corniceDeco', mat: 'paint#e8dcc7' }),
+  RD.wall('e', { kind: 'surround', style: 'deco', mat: BRASS, to: 'doors' }),
+  RD.wall('sw', { kind: 'surround', style: 'bronze', mat: BRASS, to: 'windows' }, { kind: 'glazing', mat: BRASS, cols: 2, rows: 3 }),
+  RD.top({ kind: 'coffers', mat: 'paint#e8dcc7', shape: 'round', grid: [1, 1], rib: 0.8, depth: 0.3, steps: 2, field: { name: 'smoothCeiling', tint: '#f0e4cc' }, bead: BRASS, glow: { type: 'cove', color: '#ffd7a0', flux: 4 } }),
+  RD.add({ kind: 'inlay', pattern: 'medallion', mat: BRASS, mat2: 'marbleGreen', mat3: 'marbleDark', at: [-7.55, -26.6], size: 1.25 }),
+);
+
+const VISUAL: VisualDef = {
+  zones: [A, B, C, D].map((r) => ({ min: [r.x0, 0, r.z0] as Vec3, max: [r.x1, r.height, r.z1] as Vec3 })),
+  // from the west, low: over the sofa onto the sign-in plate, over the partitions into the aisle, past the lift
+  sun: { azimuth: -80, elevation: 26, intensity: 8, color: '#ffe6c2' },
+  sky: 1.4,
+  exposure: 1.3,
+  volumetric: 0.7,
+  grade: { contrast: 0.92, adapt: 0.7, dust: 1 },
+  arch: arch(RECEPTION_ARCH, OPEN_PLAN_ARCH, CEO_ARCH, LOBBY_ARCH),
+  lights: [
+    ...spotLights(tapestryTrack, { intensity: 14, angle: 30 }),
+    ...spotLights(signTrack, { intensity: 8, angle: 32 }),
+    ...spotLights(wayTrack, { intensity: 60, angle: 24, profile: 'scallop' }),
+    ...spotLights(bayTrack, { intensity: 20, angle: 30 }),
+    // the golden pool on the CEO's coaster
+    { kind: 'spot', pos: [0, 3.22, -29.1], dir: [0, -1, -0.16], color: '#ffd08c', intensity: 300, angle: 26, penumbra: 0.5, profile: 'spot', beam: 1 },
+    // the mug on the desk, the portrait, the trophies
+    { kind: 'spot', pos: [2.6, 3.22, -26.6], dir: [0.28, -1, -0.2], color: '#ffd8a6', intensity: 90, angle: 30, penumbra: 0.7, profile: 'spot', beam: 0.4 },
+    { kind: 'spot', pos: [3.7, 3.22, -26.6], dir: [0.95, -1, 0], color: '#ffe0b8', intensity: 40, angle: 24, profile: 'spot', beam: 0 },
+    { kind: 'spot', pos: [-3.4, 3.22, -28.9], dir: [-0.75, -1, 0], color: '#ffe0b8', intensity: 60, angle: 32, profile: 'scallop', beam: 0 },
+    // the rug in front of the desk, the sculpture
+    { kind: 'spot', pos: [0.2, 3.22, -25.6], dir: [0, -1, 0], color: '#ffe0b8', intensity: 24, angle: 40, penumbra: 0.9, profile: 'flood', beam: 0 },
+    { kind: 'spot', pos: [-3.2, 3.22, -26.2], dir: [-0.55, -1, -0.25], color: '#ffe0b8', intensity: 60, angle: 22, profile: 'spot', beam: 0.3 },
+    // the lift
+    { kind: 'spot', pos: [-7.9, 3.25, -26.6], dir: [-0.55, -1, 0], color: '#ffe2b8', intensity: 30, angle: 30, profile: 'spot', beam: 0.5 },
+  ],
+};
 
 // ───────────────────────────── level ─────────────────────────────
 
@@ -464,9 +591,7 @@ export const level: LevelDef = {
     ...hide(plant(-2.4, 7.0)),
     ...hide(plant(-2.4, 1.0, 1.15)),
     ...hide(plant(6.4, 6.9)),
-    // Rug under the waiting area (now a rug model).
-    hiddenDecal([-1.0, 0.004, 5.6], [2.8, 0.008, 2.4]),
-    ...windowOn(A, 'w', 4.4, 2.2, 0.8, 1.8),
+    pane(A, 'w', 4.2, 5.2, 0.42, 2.42),
 
     // ── Open-plan office ───────────────────────────────────────
     // West cubicle rows; a clear central aisle x ∈ [-2.3, 2.3] runs all the way to the CEO's door —
@@ -494,17 +619,15 @@ export const level: LevelDef = {
     ...hide(plant(-2.6, -21.3, 0.9)),
     ...hide(plant(2.6, -21.3, 0.9)),
     // Columns.
-    ...hide(COLUMNS),
+    ...COLUMNS.map((c): SolidDef => ({ ...c, finish: { name: 'paintedConcrete', tint: '#d3cab8' } })),
     // Freestanding whiteboard by the moving box (the forced-perspective memo hangs on it).
     ...hide(WHITEBOARD_STAND),
     // Whiteboard on the west wall.
     box([-6.985, 1.6, -1.6], [0.03, 1.2, 2.4], 'whiteboard'),
     box([-6.95, 0.98, -1.6], [0.08, 0.04, 2.4], 'metal', NC),
-    ...windowOn(B, 'e', -5.4, 3.0, 0.9, 2.2),
-    ...windowOn(B, 'e', -14.6, 2.0, 1.2, 1.9),
-    ...windowOn(B, 'w', -5.7, 2.0, 1.4, 2.0),
-    // Floor runner along the aisle (decal).
-    box([0, 0.004, -11.0], [2.4, 0.008, 21.6], 'carpetDark', NC),
+    pane(B, 'e', -3.6, 3.0, 1.35, 2.35),
+    pane(B, 'e', -15.1, 3.2, 1.35, 2.35),
+    ...[-5.0, -9.4, -13.8, -18.2].map((z) => pane(B, 'w', z, 3.2, 1.35, 2.35)),
 
     // ── CEO office ─────────────────────────────────────────────
     // The coaster sits against the north wall under the big window (a tall backstop: aim anywhere
@@ -516,15 +639,14 @@ export const level: LevelDef = {
     box([P3[0], 0.004, P3[1] + 1.32], [2.76, 0.008, 0.12], 'hazard', NC),
     box([P3[0] - 1.32, 0.004, P3[1]], [0.12, 0.008, 2.52], 'hazard', NC),
     box([P3[0] + 1.32, 0.004, P3[1]], [0.12, 0.008, 2.52], 'hazard', NC),
-    // Plush rug (now a rug model), sofa, bookshelf, plants.
-    hiddenDecal([0.6, 0.004, -25.3], [6.0, 0.008, 3.6]),
+    // Sofa, bookshelf, plants.
     ...hide(SOFA_C),
     ...hide([COFFEE_C]),
     ...hide(SHELF_C),
     ...hide(plant(-4.4, -30.4, 1.2)),
     ...hide(plant(4.4, -30.4, 1.2)),
     ...hide(plant(4.4, -22.75, 1.0)),
-    ...windowOn(C, 'n', 0, 6.0, 0.7, 2.4),
+    pane(C, 'n', 0, 6.0, 0.5, 2.36),
 
     // Loading-bay floor markings around the 400 kg plate (open-plan office).
     box([P2[0] - 1.66, 0.004, P2[1]], [0.12, 0.008, 3.44], 'hazard', NC),
@@ -534,7 +656,9 @@ export const level: LevelDef = {
     // ── Elevator lobby ─────────────────────────────────────────
     ...hide(plant(-6.0, -29.8)),
     ...hide(plant(-6.0, -23.8)),
-    ...windowOn(D, 's', -8.6, 2.4, 0.9, 1.8),
+    pane(D, 's', -8.6, 2.2, 0.55, 2.4),
+    pane(D, 'w', -29.05, 1.2, 0.55, 2.4),
+    pane(D, 'w', -24.35, 1.2, 0.55, 2.4),
   ],
   props: [kit, crate, mug],
   elements: [
@@ -548,9 +672,9 @@ export const level: LevelDef = {
       en: 'WELCOME, CONTRACTOR!\n1. Click the welcome kit\nto pick it up.\n2. Click again to put it\ndown on the plate.',
       ko: '환영합니다, 외주님!\n1. 웰컴 키트를 클릭해서\n집어 드세요.\n2. 한 번 더 클릭해서\n발판 위에 내려놓으세요.',
     }, 'memo'),
-    { type: 'sign', pos: [4.58, 0.68, 3.3], rotY: -90, size: [0.9, 0.24], text: { en: 'RECEPTION', ko: '안내 데스크' }, style: 'label' },
+    { type: 'sign', pos: [4.67, 0.8, 4.42], rotY: -90, size: [0.72, 0.17], text: { en: 'RECEPTION', ko: '안내 데스크' }, style: 'label', finish: 'brass' },
     wallSign(A, 'n', P1[0], 1.3, [1.5, 0.42], { en: '↓ SIGN IN HERE', ko: '↓ 여기서 출입 등록' }, 'arrow'),
-    wallSign(A, 'e', 6.2, 1.8, [0.9, 1.25], { en: 'SYNERGY\nWe don’t know what it means either.', ko: '시너지\n저희도 무슨 뜻인지 모릅니다.' }, 'poster'),
+    wallSign(A, 'e', 6.25, 1.85, [0.9, 1.25], { en: 'SYNERGY\nWe don’t know what it means either.', ko: '시너지\n저희도 무슨 뜻인지 모릅니다.' }, 'poster'),
     { type: 'hint', pos: [3.0, 1, 6.2], size: [4, 2, 2.4], text: { en: 'Click (or E) to pick things up. Click again to let go.', ko: '클릭(또는 E)으로 물건을 집고, 한 번 더 클릭하면 내려놓습니다.' } },
     { type: 'light', pos: [2.6, 2.4, 3.6], color: '#ffe2bd', intensity: 5, distance: 9 },
     ...RECEPTION_DECOR,
@@ -567,14 +691,14 @@ export const level: LevelDef = {
       en: '[coral]Q3 GOALS\n• bigger  • heavier\n• 400 kg on the plate by Friday',
       ko: '[coral]3분기 목표\n• 더 크게  • 더 무겁게\n• 금요일까지 발판에 400kg',
     }, style: 'memo' },
-    wallSign(B, 'e', -2.0, 2.35, [1.0, 1.4], { en: 'VISION\nEvery task looks small from far away.', ko: '비전\n모든 업무는 멀리서 보면 작아 보입니다.' }, 'poster'),
-    wallSign(B, 'w', -14.6, 2.3, [1.0, 1.4], { en: 'AGILITY\nWe pivot. Mostly in circles.', ko: '애자일\n우리는 피벗합니다. 주로 제자리에서 빙글빙글.' }, 'poster'),
+    wallSign(B, 'e', -7.25, 2.4, [1.0, 1.4], { en: 'VISION\nEvery task looks small from far away.', ko: '비전\n모든 업무는 멀리서 보면 작아 보입니다.' }, 'poster'),
+    wallSign(B, 'w', -11.6, 2.5, [1.0, 1.4], { en: 'AGILITY\nWe pivot. Mostly in circles.', ko: '애자일\n우리는 피벗합니다. 주로 제자리에서 빙글빙글.' }, 'poster'),
     wallSign(B, 'e', P2[1], 3.75, [2.4, 0.34], { en: 'LOADING BAY · 400 kg', ko: '하역 구역 · 400kg' }, 'label'),
-    wallSign(B, 'n', -2.2, 1.6, [1.4, 0.95], {
+    wallSign(B, 'n', -2.0, 1.7, [1.4, 0.95], {
       en: 'MEMO\nPlease do not enlarge\nthe CEO’s mug again.\n— Facilities',
       ko: '공지\nCEO 머그컵 좀\n그만 키워 주세요.\n— 시설관리팀',
     }, 'memo'),
-    { type: 'sign', pos: [0, 2.95, -21.98], rotY: 0, size: [1.7, 0.26], text: { en: 'OFFICE OF THE CEO', ko: 'CEO 집무실' }, style: 'label' },
+    { type: 'sign', pos: [0, 3.05, -21.96], rotY: 0, size: [1.9, 0.29], text: { en: 'OFFICE OF THE CEO', ko: 'CEO 집무실' }, style: 'label', finish: 'brass' },
     { type: 'hint', pos: [-1, 1, -2.0], size: [3.0, 2, 3.0], text: { en: 'The plate wants 400 kg. The box weighs 19. Looking far away is free.', ko: '발판은 400kg을 원하고, 상자는 19kg이에요. 멀리 보는 건 공짜고요.' } },
     { type: 'light', pos: [0, 3.7, -6.0], color: '#fff0dc', intensity: 8, distance: 13 },
     { type: 'light', pos: [0, 3.7, -17.0], color: '#fff0dc', intensity: 8, distance: 13 },
@@ -583,8 +707,8 @@ export const level: LevelDef = {
     // ── CEO office ──
     plate('p3', 'coffee', P3[0], P3[1], 500, { size: [2.4, 2.4] }),
     doorFor(C, C.doors![0], { id: 'd3', requires: ['coffee'], latch: true }),
-    { type: 'sign', pos: [2.77, 0.5, -26.6], rotY: -90, size: [1.7, 0.19], text: { en: 'CHIEF EXECUTIVE OFFICER', ko: '최고경영자' }, style: 'label' },
-    wallSign(C, 'n', P3[0], 3.38, [2.6, 0.3], { en: 'CEO’S COASTER · 500 kg', ko: 'CEO 전용 코스터 · 500kg' }, 'label'),
+    { type: 'sign', pos: [2.77, 0.5, -26.6], rotY: -90, size: [1.7, 0.19], text: { en: 'CHIEF EXECUTIVE OFFICER', ko: '최고경영자' }, style: 'label', finish: 'brass' },
+    wallSign(C, 'n', P3[0], 3.05, [2.3, 0.24], { en: 'CEO’S COASTER · 500 kg', ko: 'CEO 전용 코스터 · 500kg' }, 'label'),
     wallSign(C, 'e', -24.0, 1.7, [1.5, 1.0], {
       en: 'Small mug.\nBig ambitions.\nThe further you stand,\nthe bigger it lands.',
       ko: '작은 머그,\n큰 야망.\n멀리 설수록\n크게 놓입니다.',
@@ -608,6 +732,7 @@ export const level: LevelDef = {
     { type: 'light', pos: [-8.2, 3.1, -26.6], color: '#cfe6ff', intensity: 6, distance: 9 },
     ...LOBBY_DECOR,
   ],
+  visual: VISUAL,
 };
 
 // ───────────────────────────── solution ─────────────────────────────

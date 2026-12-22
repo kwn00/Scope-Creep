@@ -9,7 +9,7 @@
  * solids, so every query is a brute-force scan over a coarse XZ bucket grid.
  */
 import * as THREE from 'three';
-import type { DoorDef, LevelDef, MaterialName, SolidDef, Vec3 } from '../../types';
+import type { DoorDef, Face, Finish, FinishName, LevelDef, MaterialName, SolidDef, Vec3 } from '../../types';
 
 export interface AABB { x0: number; y0: number; z0: number; x1: number; y1: number; z1: number }
 
@@ -498,7 +498,7 @@ export function analyzeLevel(def: LevelDef): Analysis {
       if (floorY === null || f > floorY) floorY = f;
     }
     if (free < 2) continue;
-    ceilings.push({ s, y, kind: s.mat === 'ceiling' ? 'tile' : 'hard', floorY });
+    ceilings.push({ s, y, kind: tiled(s) ? 'tile' : 'hard', floorY });
   }
 
   // ── light panels
@@ -583,7 +583,27 @@ export function analyzeLevel(def: LevelDef): Analysis {
   };
 }
 
+/** Name of the finish on one face of a solid. */
+export function finishOf(s: Solid, face: Face): FinishName | null {
+  const f = s.def.finish;
+  if (!f) return null;
+  const one = typeof f === 'string' || 'name' in f ? (f as Finish) : f[face];
+  return !one ? null : typeof one === 'string' ? one : one.name;
+}
+
+/** Underside of acoustic tiles on a T-grid? */
+function tiled(s: Solid): boolean {
+  const f = finishOf(s, 'ny');
+  return f ? f === 'acousticTile' : s.mat === 'ceiling';
+}
+
+/** Surfaces nobody would cut a socket into. */
+const NO_SOCKETS = new Set<FinishName>(['woodSlat', 'flutedPlaster', 'flutedWood', 'corrugated', 'leatherPanel', 'feltPanel', 'rivetSteel', 'openCell', 'perforated', 'marbleGreen', 'marbleDark']);
+
 /** Wall pieces suitable for hosting small fixtures (outlets, switches…). */
-export function isHostWall(w: WallPiece): boolean {
-  return !w.glass && HOST_MATS.has(w.s.mat) && w.y1 - w.y0 >= 2.0;
+export function isHostWall(w: WallPiece, n?: number): boolean {
+  if (w.glass || !HOST_MATS.has(w.s.mat) || w.y1 - w.y0 < 2.0) return false;
+  if (n === undefined) return true;
+  const f = finishOf(w.s, w.axis === 'x' ? (n > 0 ? 'pz' : 'nz') : n > 0 ? 'px' : 'nx');
+  return !f || !NO_SOCKETS.has(f);
 }

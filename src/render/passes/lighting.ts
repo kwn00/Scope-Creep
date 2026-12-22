@@ -1,7 +1,7 @@
 /**
  * Lighting composite, drawn between the opaque and the transparent objects:
  *
- *   lit = (colour − conf·probeSpecular) · AO(indirect share) + SSR · reflectance
+ *   lit = (colour − conf·probeSpecular) · AO(indirect share) · contact shadow(sun's share) + SSR · reflectance
  *
  * AO and SSR come in at half resolution and are upsampled with depth and normal weights. The result is
  * the target the transparent objects blend onto, so glass, lasers and decals are never occluded and
@@ -50,7 +50,8 @@ void main() {
     vec2 hp = (vUv - uHalfMap.zw) / uHalfMap.xy;
     vec2 f = fract(hp);
     ivec2 h0 = ivec2(floor(hp));
-    float ao = 0.0, wsum = 0.0;
+    vec2 ao = vec2(0.0);
+    float wsum = 0.0;
     vec4 ssr = vec4(0.0);
     float best = 1e9;
     ivec2 nearest = clamp(h0, ivec2(0), uHalfMax);
@@ -66,7 +67,7 @@ void main() {
       w *= max(0.05, dot(N, scOctDecode(texelFetch(tN, q, 0).xy)));
       wsum += w;
       #ifdef USE_AO
-        ao += texelFetch(tAO, q, 0).r * w;
+        ao += texelFetch(tAO, q, 0).rg * w;
       #endif
       #ifdef USE_SSR
         ssr += texelFetch(tSSR, q, 0) * w;
@@ -77,7 +78,7 @@ void main() {
       ssr /= wsum;
     } else {
       #ifdef USE_AO
-        ao = texelFetch(tAO, nearest, 0).r;
+        ao = texelFetch(tAO, nearest, 0).rg;
       #endif
       #ifdef USE_SSR
         ssr = texelFetch(tSSR, nearest, 0);
@@ -92,8 +93,9 @@ void main() {
       // multi-bounce: occluded light bounces around in the crevice and picks up the surface colour
       vec3 alb = 0.55 * col / max(max(col.r, max(col.g, col.b)), 1e-4);
       vec3 a = 2.0404 * alb - 0.3324, b2 = -4.7951 * alb + 0.6417, c = 2.7552 * alb + 0.6903;
-      vec3 mb = max(vec3(ao), ((ao * a + b2) * ao + c) * ao);
-      col *= mix(vec3(1.0), mb, s.a * uAO);
+      vec3 mb = max(vec3(ao.x), ((ao.x * a + b2) * ao.x + c) * ao.x);
+      // indirect light is occluded from all around, the sun's share by what stands in its way
+      col *= mix(vec3(1.0), mb, s.a * uAO) * (1.0 - (1.0 - s.a) * (1.0 - ao.y));
     #endif
     #ifdef USE_SSR
       col += ssr.rgb * uSSR * s.rgb * s.rgb;

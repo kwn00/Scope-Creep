@@ -13,7 +13,7 @@
 import * as THREE from 'three';
 import { applyDecorTier, buildDecorParts, decorBuildStats, decorTextureStats, decorTime, getDecorQuality, makeClockHands, partMaterial, type DecorDynamic, type DecorTemplate, type TemplatePart } from '../../art/decor';
 import type { DecorDef, Quality } from '../../types';
-import { RAPIER, GROUPS } from '../physics';
+import { RAPIER, FLAGS, GROUPS, QUERY } from '../physics';
 import { DEG } from '../util';
 import { Phase, type ElementCtx, type GameElement } from './types';
 
@@ -21,7 +21,7 @@ import { Phase, type ElementCtx, type GameElement } from './types';
 const CELL = 48;
 
 interface Instance {
-  tpl: DecorTemplate;
+  tpl: { parts: TemplatePart[] };
   matrix: THREE.Matrix4;
 }
 
@@ -39,16 +39,19 @@ export interface DecorBatchStats {
   vertices: number;
 }
 
-/** All decor of one level, drawn in a few calls. */
-export class DecorBatch {
+/** Many static models of one level, drawn in a few calls (one per material). */
+export class MergeBatch {
   readonly group = new THREE.Group();
   private readonly items = new Set<Instance>();
+  private readonly name: string;
   private dirty = false;
   private owned: THREE.BufferGeometry[] = [];
   stats: DecorBatchStats = { items: 0, buildMs: 0, templates: { templates: 0, ms: 0, cached: 0 }, textures: { count: 0, mb: 0 }, drawCalls: 0, merged: 0, triangles: 0, vertices: 0 };
 
-  constructor() {
-    this.group.name = 'decor:batch';
+  /** `name:batch` holds meshes called `name:merged:<slot>` (the light bake keys on these names). */
+  constructor(name: string) {
+    this.name = name;
+    this.group.name = `${name}:batch`;
     this.group.matrixAutoUpdate = false;
   }
 
@@ -122,7 +125,7 @@ export class DecorBatch {
       mesh.castShadow = b.castVerts * 2 >= b.verts;
       mesh.receiveShadow = b.recvVerts * 2 >= b.verts;
       mesh.renderOrder = renderOrderOf(b.part);
-      mesh.name = `decor:merged:${b.part.slot}`;
+      mesh.name = `${this.name}:merged:${b.part.slot}`;
       mesh.matrixAutoUpdate = false;
       mesh.updateMatrix();
       this.group.add(mesh);
@@ -147,7 +150,7 @@ export class DecorBatch {
 }
 
 function renderOrderOf(p: TemplatePart): number {
-  return p.slot === 'blob' ? -1 : p.slot === 'clear' ? 1 : 0;
+  return p.slot === 'blob' ? -1 : p.slot === 'clear' ? 1 : p.material?.transparent ? 1 : 0;
 }
 
 /** Bake geometries (position / normal / uv / color, indexed) with world matrices into one geometry. */
@@ -221,21 +224,54 @@ function mergeBaked(items: Array<[THREE.BufferGeometry, THREE.Matrix4]>, totalVe
 }
 
 /** One batch per level root (WeakMap: dropped with the level). */
-const batches = new WeakMap<THREE.Object3D, DecorBatch>();
+const batches = new WeakMap<THREE.Object3D, MergeBatch>();
 
 /** The decor batch of a level root, if any (diagnostics / probes). */
-export function decorBatchOf(root: THREE.Object3D): DecorBatch | undefined {
+export function decorBatchOf(root: THREE.Object3D): MergeBatch | undefined {
   return batches.get(root);
+}
+
+// ───────────────────────────── blocksPlayer ─────────────────────────────
+
+/** Height of a blocker under the open sky (m). */
+const BLOCKER_SKY = 40;
+
+/**
+ * The invisible obstacle of a decor item with `blocksPlayer`: its box, drawn up to the ceiling above it (2.5 m at
+ * the very least, unless the room is lower). Its top is out of reach that way: a lid of any shape at 2.5 m would be
+ * a platform for somebody who gets there on a huge prop. It ends below the ceiling, so it never reaches the
+ * next floor. Only the player's own sweeps see it (GROUPS.playerOnly).
+ */
+export function playerBlocker(world: RAPIER.World, def: Pick<DecorDef, 'pos' | 'size' | 'rotY'>): RAPIER.Collider {
+  const [w, h, d] = def.size;
+  const [x, y, z] = def.pos;
+  const foot = y - h / 2;
+  const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), (def.rotY ?? 0) * DEG);
+  const p = new THREE.Vector3();
+  const START = 0.3;
+  let room = BLOCKER_SKY;
+  for (const [u, v] of [[0, 0], [-0.46, -0.46], [0.46, -0.46], [-0.46, 0.46], [0.46, 0.46]]) {
+    p.set(u * w, 0, v * d).applyQuaternion(q);
+    const ray = new RAPIER.Ray({ x: x + p.x, y: foot + START, z: z + p.z }, { x: 0, y: 1, z: 0 });
+    const up = world.castRay(ray, BLOCKER_SKY, false, FLAGS.ONLY_FIXED | FLAGS.EXCLUDE_SENSORS, QUERY.beam, undefined, undefined, (c) => c.isEnabled());
+    if (up) room = Math.min(room, up.timeOfImpact + START);
+  }
+  const top = Math.max(room - 0.01, Math.min(h, room), 0.4);
+  return world.createCollider(
+    RAPIER.ColliderDesc.cuboid(w / 2, top / 2, d / 2).setTranslation(x, foot + top / 2, z)
+      .setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }).setFriction(0).setCollisionGroups(GROUPS.playerOnly),
+  );
 }
 
 export class DecorElement implements GameElement {
   readonly phase = Phase.Static;
   private readonly ctx: ElementCtx;
   private readonly def: DecorDef;
-  private readonly batch: DecorBatch;
-  private inst: Instance;
+  private readonly batch: MergeBatch;
+  private inst: { tpl: DecorTemplate; matrix: THREE.Matrix4 };
   private dyn: DecorDynamic | null = null;
-  private collider: RAPIER.Collider | null = null;
+  private readonly colliders: RAPIER.Collider[] = [];
+  private blocked = false;
   private readonly quality: Quality;
 
   constructor(ctx: ElementCtx, def: DecorDef) {
@@ -245,7 +281,7 @@ export class DecorElement implements GameElement {
     let batch = batches.get(ctx.root);
     if (!batch) {
       applyDecorTier(this.quality);
-      batch = new DecorBatch();
+      batch = new MergeBatch('decor');
       batches.set(ctx.root, batch);
       ctx.root.add(batch.group);
     }
@@ -261,7 +297,7 @@ export class DecorElement implements GameElement {
         .setRotation({ x: q.x, y: q.y, z: q.z, w: q.w })
         .setFriction(0.9)
         .setCollisionGroups(GROUPS.world);
-      this.collider = ctx.world.createCollider(desc);
+      this.colliders.push(ctx.world.createCollider(desc));
     }
   }
 
@@ -282,6 +318,11 @@ export class DecorElement implements GameElement {
 
   prime(): void {
     this.batch.ensure();
+    // now, because the room above has to be visible to queries (prime() runs again on a language change)
+    if (this.def.blocksPlayer && !this.blocked) {
+      this.blocked = true;
+      this.colliders.push(playerBlocker(this.ctx.world, this.def));
+    }
   }
 
   render(_dt: number, time: number): void {
@@ -311,13 +352,15 @@ export class DecorElement implements GameElement {
       this.dyn.object.removeFromParent();
       this.dyn = null;
     }
-    if (this.collider) {
+    for (const c of this.colliders.splice(0)) {
       try {
-        this.ctx.world.removeCollider(this.collider, false);
+        this.ctx.world.removeCollider(c, false);
       } catch {
         /* world already freed */
       }
-      this.collider = null;
     }
   }
 }
+
+/** Former name of the batch. */
+export { MergeBatch as DecorBatch };

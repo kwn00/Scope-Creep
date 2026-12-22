@@ -22,6 +22,8 @@ export interface ScreenCtx {
   canLevelSelect(): boolean;
   leaderboard(levelId: string): LbState;
   submitState(): { state: SubmitState; rank?: number };
+  /** Level time shown last (seconds). */
+  elapsed(): number;
 }
 
 /** A rendered screen. Re-created on language change. */

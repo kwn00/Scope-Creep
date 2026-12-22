@@ -12,10 +12,14 @@
  *   field             FIELD         PROP
  *   prop              PROP          WORLD|PROP|PLAYER|FIELD|PROPS_ONLY|SENSOR
  *   player capsule    PLAYER        0                     (only used by the character controller)
+ *   player blocker    PLAYER_ONLY   PLAYER                (decor with `blocksPlayer`)
  *
  * Because the player capsule's filter is 0 no contact pair is ever created with it: dynamic props
  * never receive infinite-mass shoves from the kinematic player. The character controller still sees
  * props/world because the *query* groups (QUERY.playerMove) match their filters.
+ *
+ * A player blocker has a membership bit that no filter except the two player queries contains: props, held
+ * placement, the crosshair, beams and plate sensors cannot see it.
  */
 import RAPIER from '@dimforge/rapier3d-compat';
 import { CONFIG } from '../config';
@@ -39,6 +43,8 @@ export function groups(membership: number, filter: number): number {
 }
 
 const { GROUP_WORLD: W, GROUP_PROP: P, GROUP_PLAYER: PL, GROUP_SENSOR: S, GROUP_FIELD: F, GROUP_PROPS_ONLY: PO } = CONFIG;
+/** Membership of colliders that exist for the player alone. */
+const BLOCK = 0x0040;
 
 export const GROUPS = {
   world: groups(W, 0xffff),
@@ -46,15 +52,16 @@ export const GROUPS = {
   field: groups(F, P),
   prop: groups(P, W | P | PL | F | PO | S),
   player: groups(PL, 0),
+  playerOnly: groups(BLOCK, PL),
 } as const;
 
 export const QUERY = {
   /** Held placement + crosshair: everything a prop can collide with. */
   hold: groups(P, W | P | F | PO),
   /** Character controller sweep. */
-  playerMove: groups(PL, W | P),
+  playerMove: groups(PL, W | P | BLOCK),
   /** World + kinematic (doors) only, used when pushing the player out of overlaps. */
-  playerWorld: groups(PL, W),
+  playerWorld: groups(PL, W | BLOCK),
   /** Plate sensors: props only. */
   sensorProps: groups(S, P),
   /** Beams: world (to cut the visual) + props. */

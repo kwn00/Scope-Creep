@@ -40,7 +40,8 @@ describe('detail generator', () => {
     it(`${def.id}: frames every door and keeps fixtures out of gameplay zones`, () => {
       const ctx = generateDetail(def, 'ultra');
       const doors = def.elements.filter((e) => e.type === 'door').length;
-      if (doors > 0) expect(ctx.stats.casing ?? ctx.stats.storefront ?? 0).toBeGreaterThan(0);
+      // a level with casings of the architecture kit gets none here
+      if (doors > 0 && !def.visual?.arch?.some((p) => p.kind === 'surround' && p.to !== 'windows')) expect(ctx.stats.casing ?? ctx.stats.storefront ?? 0).toBeGreaterThan(0);
       const zones = ctx.a.zones.filter((z) => z.why !== 'prop');
       for (const p of ctx.placed) {
         if (!FIXTURE_TAGS.has(p.tag)) continue;

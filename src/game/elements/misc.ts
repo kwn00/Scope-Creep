@@ -1,45 +1,8 @@
-/** Simple elements: sign, hint trigger, point light. */
+/** Simple elements: hint trigger, point light. */
 import * as THREE from 'three';
-import { makeSign } from '../../art';
-import { tx } from '../../i18n';
-import type { HintDef, LightDef, SignDef } from '../../types';
+import type { HintDef, LightDef } from '../../types';
 import { PLAYER_CENTER } from '../player';
-import { DEG, disposeObject } from '../util';
 import { Phase, type ElementCtx, type GameElement } from './types';
-
-export class SignElement implements GameElement {
-  readonly phase = Phase.Static;
-  private readonly ctx: ElementCtx;
-  private readonly def: SignDef;
-  private obj: THREE.Object3D | null = null;
-
-  constructor(ctx: ElementCtx, def: SignDef) {
-    this.ctx = ctx;
-    this.def = def;
-    this.build();
-  }
-
-  private build(): void {
-    if (this.obj) {
-      this.ctx.root.remove(this.obj);
-      disposeObject(this.obj, true); // sign textures are unique to the sign
-    }
-    const d = this.def;
-    const o = makeSign({ text: tx(d.text), style: d.style ?? 'memo', size: d.size });
-    o.position.set(d.pos[0], d.pos[1], d.pos[2]);
-    o.rotation.y = (d.rotY ?? 0) * DEG;
-    this.ctx.root.add(o);
-    this.obj = o;
-  }
-
-  refreshText(): void {
-    this.build();
-  }
-
-  dispose(): void {
-    if (this.obj) disposeObject(this.obj, true);
-  }
-}
 
 export class HintElement implements GameElement {
   readonly phase = Phase.Trigger;

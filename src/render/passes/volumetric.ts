@@ -4,7 +4,12 @@
  * Marches each view ray through an exponential height haze and gathers (a) sun light, tested against
  * the sun's own shadow map, with a forward-scattering phase, so shafts appear exactly where light comes
  * through a window, and (b) ambient light: the level's baked light volume when there is one (soft
- * pools under fluorescent tubes, darkness between them), else a constant haze colour.
+ * pools under fluorescent tubes, darkness between them), else a constant haze colour. The march ends where the
+ * ray leaves the level, so all steps go to air that can hold a shaft.
+ *
+ * Two things are not marched, because closed forms are cleaner and cheaper: the beams of single lamps (up to
+ * 8 cones, each with a few samples inside its own stretch of the ray) and low-lying mist (a thin exponential
+ * layer with drifting noise).
  *
  * Blue-noise ray offsets + a small depth-aware blur + the temporal resolve hide the 14 steps.
  * `extinction` and the sun's brightness are separate controls: shafts can glow without the room
@@ -14,6 +19,9 @@ import * as THREE from 'three';
 import { makeTarget, passMaterial, targetBytes, type FullScreen } from '../fullscreen';
 import { NOISE_GLSL, blueNoiseTexture } from '../noise';
 import type { HazeSettings } from './lighting';
+
+/** Lamps whose beams are drawn at once (the ones that matter most from where the camera is). */
+export const MAX_CONES = 8;
 
 const MARCH_FRAG = /* glsl */ `
 layout(location = 0) out highp vec4 oFog;
@@ -35,8 +43,59 @@ uniform vec3 uAmbient;
   uniform vec3 uVolMin;
   uniform vec3 uVolInvSize;
   uniform float uVolGain;
+  const float uVolMargin = 0.02;
+#endif
+#ifdef USE_CONES
+  uniform vec4 uConePos[${MAX_CONES}];    // xyz, cos² of the half angle
+  uniform vec4 uConeDir[${MAX_CONES}];    // axis, length (m)
+  uniform vec3 uConeColor[${MAX_CONES}];  // candela × gain
+  uniform int uCones;
+#endif
+#ifdef USE_MIST
+  uniform highp sampler3D tNoise3;
+  uniform vec4 uMist;            // floor, height, density, time
+  uniform vec3 uMistColor;
 #endif
 ${NOISE_GLSL}
+
+#ifdef USE_CONES
+/** Light scattered towards the eye by one lamp's cone, along ro + t rd, t < far. */
+vec3 coneLight(int i, vec3 ro, vec3 rd, float far, float jit) {
+  vec3 A = uConeDir[i].xyz;
+  float c2 = uConePos[i].w, L = uConeDir[i].w;
+  vec3 co = ro - uConePos[i].xyz;
+  float dv = dot(rd, A), cv = dot(co, A);
+  float a = dv * dv - c2, b = dv * cv - dot(rd, co) * c2, c = cv * cv - dot(co, co) * c2;
+  float disc = b * b - a * c;
+  if (disc <= 0.0) return vec3(0.0);
+  float sq = sqrt(disc);
+  float t0 = (-b - sq) / a, t1 = (-b + sq) / a;
+  if (t0 > t1) { float q = t0; t0 = t1; t1 = q; }
+  // the double cone: keep the stretch on the lamp's side
+  float h0 = cv + dv * t0, h1 = cv + dv * t1;
+  if (h0 < 0.0 && h1 < 0.0) return vec3(0.0);
+  if (a > 0.0) { // looking along the beam: one end is open
+    if (dv > 0.0) { t0 = t1; t1 = 1e4; } else { t1 = t0; t0 = -1e4; }
+  }
+  if (abs(dv) > 1e-4) { // cut at the length of the cone and at the lamp itself
+    float e0 = (0.04 - cv) / dv, e1 = (L - cv) / dv;
+    t0 = max(t0, min(e0, e1));
+    t1 = min(t1, max(e0, e1));
+  } else if (cv < 0.04 || cv > L) return vec3(0.0);
+  t0 = max(t0, 0.0);
+  t1 = min(t1, far);
+  if (t1 <= t0) return vec3(0.0);
+  float sum = 0.0, ds = (t1 - t0) / 5.0;
+  for (int k = 0; k < 5; k++) {
+    vec3 p = co + rd * (t0 + (float(k) + jit) * ds);
+    float d2 = dot(p, p), h = dot(p, A);
+    // soft rim, soft end
+    float rim = clamp((h * h / d2 - c2) / (1.0 - c2), 0.0, 1.0);
+    sum += rim * (2.0 - rim) / (d2 + 0.3) * (1.0 - smoothstep(0.55, 1.0, h / L));
+  }
+  return uConeColor[i] * (sum * ds);
+}
+#endif
 
 void main() {
   ivec2 px = ivec2(gl_FragCoord.xy);
@@ -46,6 +105,12 @@ void main() {
   float len = length(rd);
   rd /= max(len, 1e-4);
   float dist = min(len, uHaze.w);
+  #ifdef USE_VOLUME
+    vec3 q0 = (- uVolMargin - (ro - uVolMin) * uVolInvSize) / (rd * uVolInvSize);
+    vec3 q1 = (1.0 + uVolMargin - (ro - uVolMin) * uVolInvSize) / (rd * uVolInvSize);
+    vec3 qm = max(q0, q1);
+    dist = clamp(min(qm.x, min(qm.y, qm.z)), 0.5, dist);
+  #endif
   float ds = dist / float(STEPS);
   float jit = scNoise(gl_FragCoord.xy);
   vec3 sum = vec3(0.0);
@@ -75,6 +140,44 @@ void main() {
     sum += L * a * T;
     T *= 1.0 - a;
   }
+  #ifdef USE_CONES
+    for (int i = 0; i < ${MAX_CONES}; i++) {
+      if (i >= uCones) break;
+      sum += coneLight(i, ro, rd, len, jit) * uHaze.x;
+    }
+  #endif
+  #ifdef USE_MIST
+  {
+    // optical depth of an exponential layer along the ray, broken up by noise that is read where the ray is in it
+    float k = 1.0 / uMist.y, y0 = ro.y - uMist.x, ry = abs(rd.y) < 1e-3 ? (rd.y < 0.0 ? -1e-3 : 1e-3) : rd.y;
+    float far = min(len, 60.0);
+    // stretch of the ray below four layer heights
+    float top = 4.0 * uMist.y;
+    float ta = y0 > top ? (ry < 0.0 ? (top - y0) / ry : far) : 0.0;
+    float tb = min(far, y0 <= top && ry > 0.0 ? (top - y0) / ry : far);
+    if (tb > ta) {
+      float n = 0.0;
+      for (int i = 0; i < 4; i++) {
+        vec3 p = ro + rd * mix(ta, tb, (float(i) + jit) * 0.25);
+        vec3 q = vec3(p.x, p.y * 1.6, p.z);
+        n += textureLod(tNoise3, q * 0.11 + vec3(0.012, 0.0, 0.007) * uMist.w, 0.0).r * 0.65
+           + textureLod(tNoise3, q * 0.37 + vec3(-0.02, 0.01, 0.016) * uMist.w, 0.0).r * 0.35;
+      }
+      n = smoothstep(0.32, 0.72, n * 0.25);
+      float ya = max(y0 + ry * ta, 0.0), yb = max(y0 + ry * tb, 0.0);
+      float od = abs(yb - ya) < 1e-3 ? exp(-ya * k) * (tb - ta) : abs(exp(-yb * k) - exp(-ya * k)) / (k * abs(ry));
+      float m = 1.0 - exp(-od * uMist.z * (0.25 + 1.5 * n));
+      vec3 L = uAmbient;
+      #ifdef USE_VOLUME
+        vec3 pm = ro + rd * mix(ta, tb, 0.6);
+        pm.y = max(pm.y, uMist.x + 0.3);
+        L = textureLod(tVolume, clamp((pm - uVolMin) * uVolInvSize, 0.0, 1.0), 0.0).rgb;
+      #endif
+      sum = sum * (1.0 - 0.5 * m) + L * uMistColor * (m * T);
+      T *= 1.0 - m;
+    }
+  }
+  #endif
   oFog = vec4(sum, T);
 }`;
 
@@ -135,8 +238,22 @@ export interface LightVolume {
   scale?: number;
 }
 
+/** A lamp's visible beam. */
+export interface LightCone {
+  pos: THREE.Vector3;
+  /** Unit vector. */
+  dir: THREE.Vector3;
+  /** Half angle (radians) and reach (m). */
+  angle: number;
+  length: number;
+  /** Candela × artistic gain, linear RGB. */
+  color: THREE.Color;
+}
+
 /** Extinction-independent brightness of a shaft at `shafts` = 1: clearly visible, floor stays readable. */
-const SHAFT_UNIT = 0.017;
+const SHAFT_UNIT = 0.05;
+/** Share of a lamp's intensity scattered towards the eye per metre and unit of haze density. */
+const CONE_UNIT = 0.4;
 
 export interface VolumetricSettings {
   /** Shaft brightness (0 = off) and forward-scattering anisotropy. */
@@ -157,6 +274,49 @@ export interface VolumetricFrame {
   settings: VolumetricSettings;
   sun: { light: THREE.DirectionalLight; toSun: THREE.Vector3 } | null;
   volume: LightVolume | null;
+  cones: readonly LightCone[];
+  mist: { floor: number; height: number; density: number; color: string } | null;
+  /** Seconds; 0 in test mode. */
+  time: number;
+}
+
+const NOISE3 = 32;
+let noise3: THREE.Data3DTexture | null = null;
+/** Tiling smooth noise, 32³ bytes, made once. */
+function noiseVolume(): THREE.Data3DTexture {
+  if (noise3) return noise3;
+  const n = NOISE3;
+  const grid = (period: number, seed: number): ((x: number, y: number, z: number) => number) => {
+    const v = new Float32Array(period ** 3);
+    let s = seed;
+    for (let i = 0; i < v.length; i++) {
+      s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+      v[i] = (s >>> 8) / 16777216;
+    }
+    const at = (x: number, y: number, z: number): number => v[(x % period) + period * ((y % period) + period * (z % period))];
+    const f = (t: number): number => t * t * (3 - 2 * t);
+    return (x, y, z) => {
+      const p = [x, y, z].map((c) => (c / n) * period);
+      const [i, j, k] = p.map(Math.floor);
+      const [a, b, c] = p.map((q) => f(q - Math.floor(q)));
+      const mix = (u: number, w: number, t: number): number => u + (w - u) * t;
+      const row = (jj: number, kk: number): number => mix(at(i, jj, kk), at(i + 1, jj, kk), a);
+      return mix(mix(row(j, k), row(j + 1, k), b), mix(row(j, k + 1), row(j + 1, k + 1), b), c);
+    };
+  };
+  const a = grid(4, 11);
+  const b = grid(8, 23);
+  const d = new Uint8Array(n ** 3);
+  for (let z = 0; z < n; z++) for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) d[x + n * (y + n * z)] = 255 * (0.62 * a(x, y, z) + 0.38 * b(x, y, z));
+  const t = new THREE.Data3DTexture(d, n, n, n);
+  t.format = THREE.RedFormat;
+  t.type = THREE.UnsignedByteType;
+  t.minFilter = t.magFilter = THREE.LinearFilter;
+  t.wrapS = t.wrapT = t.wrapR = THREE.RepeatWrapping;
+  t.unpackAlignment = 1;
+  t.name = 'sc:mistNoise';
+  t.needsUpdate = true;
+  return (noise3 = t);
 }
 
 export class VolumetricPass {
@@ -179,6 +339,9 @@ export class VolumetricPass {
       tShadow: { value: null }, uShadowMatrix: { value: new THREE.Matrix4() }, uSunColor: { value: new THREE.Color() }, uToSun: { value: new THREE.Vector3(0, 1, 0) }, uPhase: { value: new THREE.Vector2(0.4, -0.0008) },
       tVolume: { value: null }, uVolMin: { value: new THREE.Vector3() }, uVolInvSize: { value: new THREE.Vector3(1, 1, 1) }, uVolGain: { value: 1 },
       tNoise: { value: blueNoiseTexture() }, uNoisePhase: { value: new THREE.Vector2() },
+      uConePos: { value: Array.from({ length: MAX_CONES }, () => new THREE.Vector4()) }, uConeDir: { value: Array.from({ length: MAX_CONES }, () => new THREE.Vector4()) },
+      uConeColor: { value: Array.from({ length: MAX_CONES }, () => new THREE.Color()) }, uCones: { value: 0 },
+      tNoise3: { value: null }, uMist: { value: new THREE.Vector4() }, uMistColor: { value: new THREE.Color() },
     }, { STEPS: steps });
     this.blur = passMaterial('sc:volumetricBlur', BLUR_FRAG, { tFog: { value: null }, tZ, uDir: { value: new THREE.Vector2(1, 0) }, uHalfMax });
     this.apply = passMaterial('sc:volumetricApply', APPLY_FRAG, { tFog: { value: null }, tZ, tNormal: { value: null }, uHalfMap, uHalfMax }, {}, {
@@ -187,6 +350,37 @@ export class VolumetricPass {
   }
 
   get texture(): THREE.Texture { return this.rtA.texture; }
+
+  /** Fill the uniforms with the cones that contribute most to this view. */
+  private pick(f: VolumetricFrame): number {
+    if (!f.cones.length) return 0;
+    const e = f.camWorld.elements;
+    const best = this.best;
+    best.length = 0;
+    for (const c of f.cones) {
+      const x = c.pos.x + c.dir.x * c.length * 0.4 - e[12];
+      const y = c.pos.y + c.dir.y * c.length * 0.4 - e[13];
+      const z = c.pos.z + c.dir.z * c.length * 0.4 - e[14];
+      const d = Math.hypot(x, y, z);
+      // behind the camera and too far to reach into the picture
+      if (-(x * e[8] + y * e[9] + z * e[10]) < -c.length) continue;
+      best.push({ c, w: (c.color.r + c.color.g + c.color.b) / (d * d + 4) });
+    }
+    best.sort((a, b) => b.w - a.w);
+    const n = Math.min(MAX_CONES, best.length);
+    const u = this.march.uniforms;
+    for (let i = 0; i < n; i++) {
+      const c = best[i].c;
+      const cs = Math.cos(Math.min(c.angle, 1.4));
+      (u.uConePos.value as THREE.Vector4[])[i].set(c.pos.x, c.pos.y, c.pos.z, cs * cs);
+      (u.uConeDir.value as THREE.Vector4[])[i].set(c.dir.x, c.dir.y, c.dir.z, c.length);
+      // the last ones fade in and out instead of popping when others overtake them
+      const fade = best.length > MAX_CONES ? Math.min(1, Math.max(0, best[i].w / best[MAX_CONES].w - 1) * 3) : 1;
+      (u.uConeColor.value as THREE.Color[])[i].copy(c.color).multiplyScalar(CONE_UNIT * f.settings.ambient * fade);
+    }
+    return n;
+  }
+  private readonly best: Array<{ c: LightCone; w: number }> = [];
 
   setSize(w: number, h: number): void {
     this.rtA.setSize(w, h);
@@ -199,16 +393,26 @@ export class VolumetricPass {
     const shadow = light && light.visible && light.intensity > 0 && f.settings.sun > 0 ? light.shadow?.map?.depthTexture ?? null : null;
     const useSun = !!shadow && shadow.compareFunction != null;
     const useVol = !!f.volume;
-    const key = `${useSun ? 1 : 0}${useVol ? 1 : 0}`;
+    const cones = this.pick(f);
+    const mist = f.mist && f.mist.density > 0 ? f.mist : null;
+    const key = `${useSun ? 1 : 0}${useVol ? 1 : 0}${f.cones.length ? 1 : 0}${mist ? 1 : 0}`;
     if (key !== this.key) {
       this.key = key;
       const d: Record<string, number> = { STEPS: this.steps };
       if (useSun) d.USE_SUN = 1;
       if (useVol) d.USE_VOLUME = 1;
+      if (f.cones.length) d.USE_CONES = 1;
+      if (mist) d.USE_MIST = 1;
       this.march.defines = d;
       this.march.needsUpdate = true;
     }
     const u = this.march.uniforms;
+    u.uCones.value = cones;
+    if (mist) {
+      u.tNoise3.value = noiseVolume();
+      (u.uMist.value as THREE.Vector4).set(mist.floor, Math.max(0.05, mist.height), mist.density * 0.5, f.time);
+      (u.uMistColor.value as THREE.Color).set(mist.color);
+    }
     u.tZ.value = f.z;
     (u.uProj.value as THREE.Vector4).copy(f.proj);
     (u.uHalfMap.value as THREE.Vector4).copy(f.halfMap);

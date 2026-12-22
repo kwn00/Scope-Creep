@@ -1,12 +1,12 @@
 /**
- * In-game HUD: crosshair, compact ticket card, timer, hold readout and contextual key hints.
+ * In-game HUD: crosshair, ticket and objective, timer, readout of the held object, contextual key hints, and a slight
+ * vignette while something enormous is held. Type stands on soft shades instead of boxes, away from the middle.
  * setTimer / setCrosshair / setHoldInfo are called every frame by the engine, so they only touch
  * the DOM when the *displayed* value changes and never allocate on the fast path.
  */
 import type { CrosshairState, LevelMeta } from '../types';
-import { h, kbd, replaceChildren, svg, type Child } from './dom';
+import { h, kbd, replaceChildren, type Child } from './dom';
 import { formatMass, formatScale, massKey, PAD2 } from './format';
-import { ICON } from './icons';
 import { t, txt } from './strings';
 
 export type HudMode = 'off' | 'play' | 'paused';
@@ -31,6 +31,7 @@ export class Hud {
   private readonly ssNode = document.createTextNode('00');
   private readonly csNode = document.createTextNode('00');
   private lastCs = -1;
+  private lastTotal = 0;
   private lastSec = -1;
   private lastMin = -1;
   private timerVisible = true;
@@ -56,21 +57,18 @@ export class Hud {
   private grabHintsLeft = 2;
   private holdHintsLeft = 3;
 
+  private readonly vignette = h('div', { class: 'sc-hud__vignette', 'aria-hidden': 'true' });
+  private vignetteQ = 0;
+
   constructor() {
-    this.ticketKey = h('span', { class: 'sc-key' });
+    this.ticketKey = h('span', { class: 'sc-hud-ticket__key sc-num' });
     this.ticketTitle = h('span', { class: 'sc-hud-ticket__title' });
     this.ticketObj = h('div', { class: 'sc-hud-ticket__obj' });
-    const ticket = h(
-      'div',
-      { class: 'sc-hud-ticket sc-card' },
-      h('div', { class: 'sc-hud-ticket__head' }, this.ticketKey, this.ticketTitle),
-      this.ticketObj,
-    );
+    const ticket = h('div', { class: 'sc-hud-ticket' }, h('div', { class: 'sc-hud-ticket__head' }, this.ticketKey, this.ticketTitle), this.ticketObj);
 
     this.timerEl = h(
       'div',
-      { class: 'sc-hud-timer sc-card', 'aria-hidden': 'true' },
-      svg(ICON.clock),
+      { class: 'sc-hud-timer sc-num', 'aria-hidden': 'true' },
       h('span', { class: 'sc-hud-timer__val' }, this.mmNode, ':', this.ssNode, h('span', { class: 'sc-hud-timer__cs' }, '.', this.csNode)),
     );
 
@@ -90,7 +88,6 @@ export class Hud {
       'div',
       { class: 'sc-hold', 'aria-hidden': 'true' },
       h('span', { class: 'sc-hold__scale' }, this.holdScaleNode),
-      h('span', { class: 'sc-hold__sep' }, '·'),
       h('span', { class: 'sc-hold__mass' }, this.holdMassNode),
     );
 
@@ -99,6 +96,8 @@ export class Hud {
     this.el = h(
       'div',
       { class: 'sc-hud', 'data-mode': 'off' },
+      this.vignette,
+      h('div', { class: 'sc-hud__shade', 'aria-hidden': 'true' }),
       ticket,
       this.timerEl,
       h('div', { class: 'sc-hud-center' }, this.crosshair, this.holdEl),
@@ -135,6 +134,7 @@ export class Hud {
     const total = seconds > 0 ? Math.floor(seconds * 100 + 1e-6) : 0;
     if (total === this.lastCs) return;
     this.lastCs = total;
+    this.lastTotal = total;
     if (!this.timerVisible) {
       this.lastSec = -1; // force a full refresh when shown again
       return;
@@ -173,6 +173,7 @@ export class Hud {
       if (this.holdShown) {
         this.holdShown = false;
         this.holdEl.classList.remove('is-on');
+        this.setVignette(0);
         // Drop / rotate hints are meaningless once the prop is released.
         if (this.hintKind === 'hold') this.hideHints();
       }
@@ -193,7 +194,21 @@ export class Hud {
       this.lastMassQ = mq;
       this.lastMass = info.massKg;
       this.holdMassNode.data = formatMass(info.massKg);
+      // from half a tonne on the picture closes in a little: this is heavy
+      this.setVignette(Math.min(1, Math.max(0, Math.log10(Math.max(1, info.massKg) / 500) / 2)));
     }
+  }
+
+  private setVignette(k: number): void {
+    const q = Math.round(k * 20);
+    if (q === this.vignetteQ) return;
+    this.vignetteQ = q;
+    this.vignette.style.opacity = (q / 20).toFixed(2);
+  }
+
+  /** Level time shown last (seconds). */
+  get seconds(): number {
+    return Math.max(0, this.lastTotal) / 100;
   }
 
   /** Re-render language-dependent parts. */

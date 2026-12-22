@@ -27,6 +27,9 @@ struct Group {
     p: V3,
     n: V3,
     two_sided: bool,
+    /// Thin shell: thickness (m) and share of light from the other side (0: opaque).
+    thick: f32,
+    through: f32,
 }
 
 /// Up to this many ray origins per group.
@@ -61,7 +64,7 @@ pub fn bake(scene: &Scene, w: &World, tr: &Tracer, vol: &Volume, cfg: &VertexCfg
         if k == 0 || keys[i as usize] != keys[order[k - 1] as usize] {
             let (m, v, _) = verts[i as usize];
             let m = &scene.meshes[m as usize];
-            groups.push(Group { p: m.pos[v as usize], n: m.nrm[v as usize].norm(), two_sided: false });
+            groups.push(Group { p: m.pos[v as usize], n: m.nrm[v as usize].norm(), two_sided: false, thick: 0.0, through: 0.0 });
         }
         group_of[i as usize] = groups.len() as u32 - 1;
     }
@@ -74,6 +77,13 @@ pub fn bake(scene: &Scene, w: &World, tr: &Tracer, vol: &Volume, cfg: &VertexCfg
         base_of[mi] = acc;
         if m.role == Role::Vertex {
             acc += m.pos.len() as u32;
+        }
+    }
+    // thin shells and sheets that let light through (single-sided meshes; two-sided ones average both sides anyway)
+    let mut thin: std::collections::HashMap<(u32, u32), f32> = std::collections::HashMap::new();
+    for (i, t) in w.thru.iter().enumerate() {
+        if *t >= 0.0 {
+            thin.insert(w.src[i], *t);
         }
     }
     let mut adj: Vec<(u32, u32, u32)> = Vec::new(); // group, mesh, tri
@@ -91,9 +101,15 @@ pub fn bake(scene: &Scene, w: &World, tr: &Tracer, vol: &Volume, cfg: &VertexCfg
                     edges.push((g[(k + 1) % 3], g[k]));
                 }
             }
-            if scene.mats[m.mat[ti] as usize].two_sided {
+            let mt = &scene.mats[m.mat[ti] as usize];
+            if mt.two_sided {
                 for k in g {
                     groups[k as usize].two_sided = true;
+                }
+            } else if let Some(&t) = thin.get(&(mi as u32, ti as u32)) {
+                for k in g {
+                    groups[k as usize].thick = t;
+                    groups[k as usize].through = mt.translucency;
                 }
             }
         }
@@ -172,8 +188,10 @@ pub fn bake(scene: &Scene, w: &World, tr: &Tracer, vol: &Volume, cfg: &VertexCfg
         let k = org.len() as u32;
         for _ in 0..batches {
             let mut b = Accum::default();
-            let sides: &[f32] = if gr.two_sided { &[1.0, -1.0] } else { &[1.0] };
+            let both = gr.two_sided || gr.through > 0.0;
+            let sides: &[f32] = if both { &[1.0, -1.0] } else { &[1.0] };
             for (si, &s) in sides.iter().enumerate() {
+                let mut one = Accum::default();
                 let n = gr.n * s;
                 let cnt = batch / sides.len() as u32;
                 let i0 = st.n / sides.len() as u32;
@@ -190,13 +208,15 @@ pub fn bake(scene: &Scene, w: &World, tr: &Tracer, vol: &Volume, cfg: &VertexCfg
                         for j in 0..k {
                             let (o, gn) = org[((r + j) % k) as usize];
                             if gn.dot(d) * s > 0.02 {
-                                return Some(if s < 0.0 { o - gn * (2.0 * EPS) } else { o });
+                                return Some(if s < 0.0 { o - gn * (2.0 * EPS + gr.thick) } else { o });
                             }
                         }
                         None
                     },
-                    &mut b,
+                    &mut one,
                 );
+                // half of the rays went to each side
+                b.merge(&one, if gr.two_sided || !both { 1.0 } else if s < 0.0 { 2.0 * gr.through } else { 2.0 - 2.0 * gr.through });
             }
             let l = b.l0.lum() / batch as f32;
             st.m2 += l * l;
@@ -294,7 +314,10 @@ pub fn bake(scene: &Scene, w: &World, tr: &Tracer, vol: &Volume, cfg: &VertexCfg
                         let df = v.l0.lum() - u.l0.lum();
                         let vv = v.var + u.var;
                         let x = (df * df - vv).max(0.0) / (2.0 * vv + (0.01 * v.l0.lum()).powi(2) + 1e-12);
-                        let wt = (-x).exp() * ((c - 0.8) * 5.0) * (-dist / fade).exp();
+                        // a noisy neighbour counts less: one lucky ray must not light up everything around it
+                        let floor = (0.004 * v.l0.lum()).powi(2) + 1e-10;
+                        let trust = ((v.var + floor) / (u.var + floor)).min(1.0);
+                        let wt = (-x).exp() * ((c - 0.8) * 5.0) * (-dist / fade).exp() * trust;
                         a += u.l0 * wt;
                         d += u.dir * wt;
                         vr += u.var * wt * wt;

@@ -7,7 +7,7 @@
  */
 import { type AABB, type Axis, type FakeWindow, type Opening, type Solid, type WallPiece, overlaps, wallBox, wallPieceOf } from './analyze';
 import { F } from './batch';
-import type { Ctx } from './ctx';
+import { type Ctx, taken } from './ctx';
 
 /** Face mask that drops the box face lying against the wall (normal −σ across the wall). */
 function backless(axis: Axis, sigma: number): number {
@@ -59,6 +59,8 @@ function buildOpening(ctx: Ctx, o: Opening): void {
   const cw = isDoor ? 0.08 : 0.07; // casing width
   const p = 0.02;                   // casing projection
   const rich = ctx.q.tier >= 2;
+  // a casing of the architecture kit replaces ours and brings its own sill
+  const dressed = ctx.arch?.casings.has(o) ?? false;
 
   for (let side = 0; side < 2; side++) {
     if (!o.sides[side]) continue;
@@ -74,6 +76,7 @@ function buildOpening(ctx: Ctx, o: Opening): void {
     ];
     for (const [a0, a1, b0, b1] of pieces) {
       const bb = wallBox(axis, a0, a1, b0, b1, Math.min(face, out), Math.max(face, out));
+      if (dressed && taken(ctx.arch!.walls, bb)) continue;
       if (!structuralFree(ctx, bb, allow)) continue;
       wbox(ctx, fr, axis, a0, a1, b0, b1, face, out, mask);
       ctx.mark(bb, 'casing');
@@ -96,7 +99,7 @@ function buildOpening(ctx: Ctx, o: Opening): void {
       const inner = o.glazed ? c + (sg * (o.glassT || 0.04)) / 2 : c - (sg * t) / 2;
       const proj = face + sg * 0.055;
       const bb = wallBox(axis, s0 - ext, s1 + ext, y0 - 0.025, y0 + 0.012, Math.min(inner, proj), Math.max(inner, proj));
-      if (structuralFree(ctx, bb, allow)) {
+      if (!(dressed && taken(ctx.arch!.walls, bb)) && structuralFree(ctx, bb, allow)) {
         const mat = o.wallMat === 'concrete' ? ctx.k('concrete') : ctx.k('wood');
         wbox(ctx, mat, axis, s0 - ext, s1 + ext, y0 - 0.025, y0 + 0.012, inner, proj);
         ctx.mark(bb, 'board');
@@ -113,7 +116,7 @@ function buildOpening(ctx: Ctx, o: Opening): void {
   wbox(ctx, fr, axis, s0, s1, y1 - lin, y1, cA, cB);
   ctx.mark(wallBox(axis, s0, s1, y0, y1, cA, cB), 'reveal');
 
-  if (o.glazed) buildGlazing(ctx, o);
+  if (o.glazed && !ctx.arch?.glazing.has(o)) buildGlazing(ctx, o);
 
   if (isDoor) {
     // slim steel guide lips on the jambs + head (the panel runs inside them). Kept ≤ 14 mm so the
@@ -202,7 +205,8 @@ function buildFakeWindow(ctx: Ctx, w: FakeWindow): void {
   const W = s1 - s0, H = y1 - y0;
   const depth = front + n * 0.032;
   let boardTop = w.frameBottom;
-  if (!w.framed) {
+  const dressed = ctx.arch?.casings.has(w) ?? false;
+  if (!w.framed && !dressed) {
     const fw = 0.075;
     const out = front + n * 0.04;
     const parts: Array<[number, number, number, number]> = [
@@ -221,13 +225,15 @@ function buildFakeWindow(ctx: Ctx, w: FakeWindow): void {
   }
   // mullions + transom on the glass (sky panel), in the frame's finish
   const mk = w.framed ? ctx.k('steel') : fr;
-  const panes = W > 1.7 ? Math.max(2, Math.round(W / 1.35)) : 1;
+  const barred = ctx.arch?.glazing.has(w) ?? false;
+  const panes = !barred && W > 1.7 ? Math.max(2, Math.round(W / 1.35)) : 1;
   for (let k = 1; k < panes; k++) {
     const s = s0 + (k * W) / panes;
     wbox(ctx, mk, axis, s - 0.022, s + 0.022, y0, y1, front, depth, backless(axis, n));
     ctx.count('mullion');
   }
-  if (H > 3.5) {
+  if (barred) ctx.count('fakeWindowBars');
+  else if (H > 3.5) {
     // tall clerestory / curtain wall: evenly spaced transoms
     const nt = Math.round(H / 2.6);
     for (let k = 1; k < nt; k++) {
@@ -243,7 +249,7 @@ function buildFakeWindow(ctx: Ctx, w: FakeWindow): void {
   // window board (not on clerestories far above the floor)
   const [fx, , fz] = axis === 'x' ? [(s0 + s1) / 2, 0, wallFace + n * 0.4] : [wallFace + n * 0.4, 0, (s0 + s1) / 2];
   const floorY = ctx.a.floorBelow(fx, fz, y0, y0 - 30);
-  if (floorY === null || y0 - floorY > 2.4) {
+  if (dressed || floorY === null || y0 - floorY > 2.4) {
     ctx.count('fakeWindow');
     return;
   }
@@ -354,6 +360,6 @@ export function buildFrames(ctx: Ctx): void {
     }
   }
   for (const w of a.fakeWindows) buildFakeWindow(ctx, w);
-  for (const g of a.glassWalls) if (!glassInOpenings.has(g.s)) buildGlassWall(ctx, g);
+  for (const g of a.glassWalls) if (!glassInOpenings.has(g.s) && !ctx.arch?.glazing.has(g.s)) buildGlassWall(ctx, g);
   for (const s of a.skylights) buildSkylight(ctx, s);
 }

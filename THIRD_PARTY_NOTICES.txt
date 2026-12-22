@@ -7,6 +7,13 @@ Shipped with the game
   meshoptimizer decoder          MIT          https://github.com/zeux/meshoptimizer (as bundled with three.js)
   Basis Universal transcoder     Apache-2.0   https://github.com/BinomialLLC/basis_universal
                                               public/gfx/basis, unmodified copy from three.js examples
+  Archivo (typeface)             OFL-1.1      https://github.com/Omnibus-Type/Archivo
+                                              Copyright 2020 The Archivo Project Authors. src/ui/fonts/scope-display.woff2 is
+                                              a subset; its outlines are also the letters of the title scene
+  Pretendard (typeface)          OFL-1.1      https://github.com/orioncactus/pretendard
+                                              Copyright (c) 2021, Kil Hyung-jin, with Reserved Font Name Pretendard. Subsets
+                                              under another name: src/ui/fonts/scope-sans.woff2, scope-sans-kr.woff2
+                                              Licence text for both: src/ui/fonts/OFL.txt
 
 Used to build assets, not shipped
   Basis Universal encoder        Apache-2.0   fetched by tools/textures/ktxenc/build.sh (crate basisu_c_sys)

@@ -17,6 +17,8 @@ export interface QualityProfile {
   /** Ambient occlusion, half resolution: slices × steps (0 = off). Each step fetches both directions. */
   aoSlices: number;
   aoSteps: number;
+  /** Contact detail: a fine occlusion slice (last 13 cm) and screen-space contact shadows of the sun. */
+  contact: boolean;
   /** Screen-space reflections, half resolution: march steps (0 = off) and bisection steps. */
   ssrSteps: number;
   ssrRefine: number;
@@ -51,19 +53,19 @@ export interface QualityProfile {
 
 export const QUALITY_PROFILES: Record<Quality, QualityProfile> = {
   low: {
-    post: false, aoSlices: 0, aoSteps: 0, ssrSteps: 0, ssrRefine: 0, volumetricSteps: 0, bloomLevels: 0, grain: false, chroma: false,
+    post: false, aoSlices: 0, aoSteps: 0, contact: false, ssrSteps: 0, ssrRefine: 0, volumetricSteps: 0, bloomLevels: 0, grain: false, chroma: false,
     maxPixelRatio: 1, maxPixels: 2.1e6, shadowMapSize: 1024, shadowRadius: 1.6, shadowHalf: 18, envProbe: false, giSpacing: 0, giMaxProbes: 0, giBounces: 0, dynamicRes: true,
   },
   medium: {
-    post: true, aoSlices: 1, aoSteps: 4, ssrSteps: 0, ssrRefine: 0, volumetricSteps: 0, bloomLevels: 6, grain: false, chroma: false,
+    post: true, aoSlices: 1, aoSteps: 4, contact: false, ssrSteps: 0, ssrRefine: 0, volumetricSteps: 0, bloomLevels: 6, grain: false, chroma: false,
     maxPixelRatio: 1, maxPixels: 2.1e6, shadowMapSize: 1024, shadowRadius: 2.0, shadowHalf: 16, envProbe: true, giSpacing: 0, giMaxProbes: 0, giBounces: 0, dynamicRes: true,
   },
   high: {
-    post: true, aoSlices: 2, aoSteps: 4, ssrSteps: 28, ssrRefine: 5, volumetricSteps: 14, bloomLevels: 7, grain: true, chroma: false,
+    post: true, aoSlices: 2, aoSteps: 4, contact: true, ssrSteps: 28, ssrRefine: 5, volumetricSteps: 14, bloomLevels: 7, grain: true, chroma: false,
     maxPixelRatio: 1.5, maxPixels: 2.8e6, shadowMapSize: 2048, shadowRadius: 2.4, shadowHalf: 18, envProbe: true, giSpacing: 0, giMaxProbes: 0, giBounces: 0, dynamicRes: true,
   },
   ultra: {
-    post: true, aoSlices: 3, aoSteps: 5, ssrSteps: 48, ssrRefine: 6, volumetricSteps: 24, bloomLevels: 7, grain: true, chroma: true,
+    post: true, aoSlices: 3, aoSteps: 5, contact: true, ssrSteps: 48, ssrRefine: 6, volumetricSteps: 24, bloomLevels: 7, grain: true, chroma: true,
     maxPixelRatio: 2, maxPixels: 4.2e6, shadowMapSize: 4096, shadowRadius: 2.6, shadowHalf: 20, envProbe: true, giSpacing: 2.6, giMaxProbes: 260, giBounces: 0, dynamicRes: true,
   },
 };

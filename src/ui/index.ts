@@ -1,14 +1,15 @@
 /**
- * Scope Creep UI — vanilla DOM overlays above the engine's canvas.
+ * Scope Creep UI: vanilla DOM overlays above the engine's canvas.
  *
  * Layering inside the fixed overlay (pointer-events only where interactive):
- *   HUD < screens (title/levels/intro/pause/complete/ending) < settings modal < toasts < loading
+ *   still picture of the title < HUD < screens < toasts < lift doors < settings sheet
  *
  * Extra (optional) hook for the App: the overlay dispatches a bubbling
  *   CustomEvent<'uiClick' | 'uiHover'>('scopecreep:sfx')
  * on the mount root when buttons are clicked/hovered, so UI sounds can be wired without
  * the UI depending on the audio module.
  */
+import './fonts/fonts.css';
 import './style.css';
 
 import { getLang, setLang as setI18nLang } from '../i18n';
@@ -28,11 +29,15 @@ import type {
 import type { LbState, ScreenCtx, ScreenView, SubmitState, TitleInfo } from './context';
 import { h } from './dom';
 import { Hud, type HudMode } from './hud';
-import { Loading } from './loading';
+import { Cover, StillLayer } from './cover';
+import { loadGraphics, defaultGraphics, saveGraphics, type GraphicsPrefs } from './graphics';
+import { Gamepads, moveFocus, ownsKey, type Dir } from './nav';
+import { preload, still, thumb } from './media';
+import titleStill from '../title/still.webp';
 import { completeScreen, type NameState } from './screens/complete';
 import { endingScreen } from './screens/ending';
 import { introScreen } from './screens/intro';
-import { levelSelectScreen } from './screens/levelSelect';
+import { levelSelectScreen, type DirectoryState } from './screens/levelSelect';
 import { pauseScreen } from './screens/pause';
 import { titleScreen } from './screens/title';
 import { SettingsModal } from './settings';
@@ -40,9 +45,35 @@ import { Toasts } from './toasts';
 
 type ScreenKind = 'none' | 'title' | 'levels' | 'intro' | 'playing' | 'pause' | 'complete' | 'ending';
 
-const LEAVE_MS = 280;
+const LEAVE_MS = 320;
 
-const NOOP_EVENTS: UIEvents = {
+/** What the app may do beyond the shared contract (src/types.ts). */
+export interface ScopeUI extends UIController {
+  /** Close the lift doors in front of the picture; resolves when they are shut. `setLoading(p)` moves the bar on them. */
+  closeDoors(level: LevelMeta | null): Promise<void>;
+  readonly doorsClosed: boolean;
+  /** The live title scene is running: cross-fade the still picture away. */
+  titleLive(): void;
+  /** Progress of the live title scene, null when it is not coming (the still picture stays). */
+  titleProgress(p: number | null): void;
+  /** Back to the still picture (the live scene cannot run). */
+  titleStill(): void;
+  /** Test mode and tools: no picture over the canvas, ever. */
+  withoutStill(): void;
+  /** Dip the picture to black (true) and back; resolves when it is done. */
+  dip(down: boolean): Promise<void>;
+  graphics(): GraphicsPrefs;
+}
+
+export interface ScopeUIEvents extends UIEvents {
+  onGraphicsChanged?(p: GraphicsPrefs): void;
+  /** A full-size screen covers the picture (true) or uncovers it. */
+  onScreenCovered?(covered: boolean): void;
+}
+
+export type { GraphicsPrefs } from './graphics';
+
+const NOOP_EVENTS: ScopeUIEvents = {
   onStart() {},
   onSelectLevel() {},
   onIntroDismissed() {},
@@ -66,16 +97,19 @@ const DEFAULT_SETTINGS: Settings = {
   showTimer: true,
 };
 
-class ScopeUI {
+class Interface {
   private root: HTMLElement | null = null;
-  private events: UIEvents = NOOP_EVENTS;
+  private events: ScopeUIEvents = NOOP_EVENTS;
   private settings: Settings = { ...DEFAULT_SETTINGS };
 
   private readonly overlay: HTMLElement;
   private readonly screenLayer: HTMLElement;
   private readonly hud = new Hud();
   private readonly toasts = new Toasts();
-  private readonly loading = new Loading();
+  private readonly dipEl = h('div', { class: 'sc-dip', 'aria-hidden': 'true' });
+  private readonly doors = new Cover();
+  private stillLayer: StillLayer | null = null;
+  private gfx: GraphicsPrefs = loadGraphics();
   private readonly modal: SettingsModal;
 
   private kind: ScreenKind = 'none';
@@ -85,7 +119,7 @@ class ScopeUI {
 
   private titleInfo: TitleInfo | null = null;
   private levelsCache: { levels: LevelMeta[]; progress: Progress } | null = null;
-  private lbOpen: string | null = null;
+  private readonly directory: DirectoryState = { level: null, board: false };
   private readonly lb = new Map<string, LbState>();
   private submit: { state: SubmitState; rank?: number } = { state: 'idle' };
   private name: NameState = { value: '', sent: null };
@@ -96,16 +130,26 @@ class ScopeUI {
   private readonly ctx: ScreenCtx;
 
   constructor() {
-    this.modal = new SettingsModal({ get: () => this.settings, change: (s) => this.changeSettings(s) });
+    this.modal = new SettingsModal({
+      get: () => this.settings,
+      change: (s) => this.changeSettings(s),
+      graphics: () => this.gfx,
+      changeGraphics: (g) => this.changeGraphics(g),
+      reset: () => {
+        this.changeSettings({ ...DEFAULT_SETTINGS, lang: this.settings.lang, quality: this.settings.quality });
+        this.changeGraphics(defaultGraphics());
+      },
+    });
     this.screenLayer = h('div', { class: 'sc-screens' });
     this.overlay = h(
       'div',
       { class: 'sc-ui', 'data-screen': 'none' },
+      this.dipEl,
       this.hud.el,
       this.screenLayer,
-      this.modal.el,
       this.toasts.el,
-      this.loading.el,
+      this.doors.el,
+      this.modal.el,
     );
 
     const self = this;
@@ -126,24 +170,46 @@ class ScopeUI {
       canLevelSelect: () => !!this.levelsCache && this.levelsCache.levels.length > 0,
       leaderboard: (id) => this.lb.get(id) ?? 'loading',
       submitState: () => this.submit,
+      elapsed: () => this.hud.seconds,
     };
 
     this.overlay.addEventListener('click', (e) => this.onOverlayClick(e));
     this.overlay.addEventListener('pointerover', (e) => this.onOverlayHover(e));
     window.addEventListener('keydown', (e) => this.onKey(e));
+    // the focus ring belongs to the keyboard and the pad: a mouse user does not see it until a key is pressed
+    this.overlay.addEventListener('pointerdown', () => this.overlay.classList.remove('is-keys'));
+    new Gamepads({
+      active: () => this.modal.isOpen || (this.kind !== 'playing' && this.kind !== 'none'),
+      move: (d) => this.navigate(d, true),
+      accept: () => {
+        const a = document.activeElement;
+        if (this.kind === 'intro' && !this.modal.isOpen) this.view?.el.click();
+        else if (a instanceof HTMLElement && this.overlay.contains(a)) {
+          // a screen may want Enter for itself (directory: straight to the floor)
+          if (this.dispatchKey('Enter')) a.click();
+        }
+        else this.navigate('down', false);
+      },
+      back: () => this.dispatchKey('Escape'),
+      start: () => {
+        if (this.kind === 'pause' && !this.modal.isOpen) this.events.onResume();
+      },
+      seen: () => this.overlay.classList.add('is-keys'),
+    });
   }
 
   // ───────────────────────────── lifecycle ─────────────────────────────
 
-  mount(root: HTMLElement, events: UIEvents, settings: Settings): void {
+  mount(root: HTMLElement, events: ScopeUIEvents, settings: Settings): void {
     this.root = root;
     this.events = events;
     this.settings = { ...settings };
     this.hud.setTimerVisible(settings.showTimer);
     this.applyLang(settings.lang, false);
+    // the splash of index.html already shows the picture: take it over
+    this.stillLayer = new StillLayer(titleStill, document.getElementById('sc-boot'));
+    this.overlay.prepend(this.stillLayer.el);
     root.appendChild(this.overlay);
-    // Hand off from the static pre-JS splash in index.html (same look as the loading overlay).
-    document.getElementById('sc-boot')?.remove();
   }
 
   setLang(lang: Lang): void {
@@ -157,16 +223,18 @@ class ScopeUI {
   showTitle(info: TitleInfo): void {
     this.titleInfo = info;
     this.levelsCache = { levels: info.levels, progress: info.progress };
+    this.stillLayer?.show(this.kind === 'none');
     this.show('title', 'title', () => titleScreen(this.ctx, info), 'off', true);
+    for (const l of info.levels) void preload(thumb(l.id));
   }
 
   showLevelSelect(levels: LevelMeta[], progress: Progress): void {
     this.levelsCache = { levels, progress };
-    if (this.kind !== 'levels') this.lbOpen = null;
+    if (this.kind !== 'levels') this.directory.level = null;
     this.show(
       'levels',
       'levels',
-      () => levelSelectScreen(this.ctx, levels, progress, this.lbOpen, (id) => (this.lbOpen = id)),
+      () => levelSelectScreen(this.ctx, levels, progress, this.directory),
       'off',
       true,
     );
@@ -202,7 +270,6 @@ class ScopeUI {
   }
 
   showSettings(): void {
-    this.loadingAutoHide();
     this.modal.open();
   }
 
@@ -242,20 +309,59 @@ class ScopeUI {
   }
 
   setLoading(progress: number | null): void {
-    this.loading.set(progress);
+    if (progress === null) void this.doors.open();
+    else this.doors.set(progress);
+  }
+
+  closeDoors(level: LevelMeta | null): Promise<void> {
+    if (level) void preload(still(level.id));
+    return this.doors.close(level);
+  }
+
+  get doorsClosed(): boolean {
+    return this.doors.closed;
+  }
+
+  titleLive(): void {
+    this.stillLayer?.progress(null);
+    if (this.kind === 'title' || this.kind === 'levels') this.stillLayer?.fade();
+  }
+
+  titleProgress(p: number | null): void {
+    this.stillLayer?.progress(p);
+  }
+
+  titleStill(): void {
+    if (this.kind === 'title' || this.kind === 'levels') this.stillLayer?.show();
+  }
+
+  withoutStill(): void {
+    this.stillLayer?.el.remove();
+    this.stillLayer = null;
+  }
+
+  dip(down: boolean): Promise<void> {
+    this.dipEl.classList.toggle('is-down', down);
+    return new Promise((res) => window.setTimeout(res, down ? 280 : 700));
+  }
+
+  graphics(): GraphicsPrefs {
+    return this.gfx;
   }
 
   // ───────────────────────────── internals ─────────────────────────────
 
   private show(kind: ScreenKind, key: string, render: () => ScreenView | null, hud: HudMode, alwaysRerender = false): void {
-    this.loadingAutoHide();
     if (!alwaysRerender && this.kind === kind && this.screenKey === key) return; // idempotent
     if (this.modal.isOpen) this.modal.close(false);
+    if (kind !== 'playing' && kind !== 'pause') this.toasts.clear(); // hints belong to the room they were given in
+    if ((kind === 'levels') !== (this.kind === 'levels')) this.events.onScreenCovered?.(kind === 'levels');
     this.kind = kind;
     this.screenKey = key;
     this.render = render;
     this.hud.setMode(hud);
     this.overlay.dataset.screen = kind;
+    if (kind !== 'title' && kind !== 'levels') this.stillLayer?.fade();
     this.mountView(render(), true);
   }
 
@@ -299,30 +405,57 @@ class ScopeUI {
     this.events.onSettingsChanged({ ...this.settings });
   }
 
+  private changeGraphics(next: GraphicsPrefs): void {
+    this.gfx = { ...next };
+    saveGraphics(this.gfx);
+    this.events.onGraphicsChanged?.({ ...this.gfx });
+  }
+
   private applyLang(lang: Lang, rerender: boolean): void {
     setI18nLang(lang);
     document.documentElement.lang = lang;
     this.overlay.dataset.lang = lang;
-    if (!rerender) {
-      this.loading.relocalize();
-      return;
-    }
+    this.doors.relocalize();
+    if (!rerender) return;
     this.hud.relocalize();
     this.toasts.relocalize();
-    this.loading.relocalize();
     this.modal.relocalize();
     this.rerender();
   }
 
-  /** If the App never drives the loading bar, any screen hides it. */
-  private loadingAutoHide(): void {
-    if (!this.loading.used && this.loading.isVisible) this.loading.hide();
+  private onKey(e: KeyboardEvent): void {
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
+    const menu = this.modal.isOpen || (this.kind !== 'playing' && this.kind !== 'none');
+    if (menu && (e.key === 'Tab' || e.key.startsWith('Arrow'))) this.overlay.classList.add('is-keys');
+    if (!this.modal.isOpen && !e.defaultPrevented) this.view?.onKey?.(e);
+    if (!menu || e.defaultPrevented || !e.key.startsWith('Arrow')) return;
+    const dir = e.key.slice(5).toLowerCase() as Dir;
+    if (ownsKey(document.activeElement, dir)) return;
+    e.preventDefault();
+    this.navigate(dir, false);
   }
 
-  private onKey(e: KeyboardEvent): void {
-    if (this.modal.isOpen || !this.view?.onKey) return;
-    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
-    this.view.onKey(e);
+  /** Move the focus on the layer that is on top. `pad`: a slider under the focus takes left / right itself. */
+  private navigate(dir: Dir, pad: boolean): void {
+    const a = document.activeElement;
+    if (pad && ownsKey(a, dir)) {
+      if (a instanceof HTMLInputElement && a.type === 'range') {
+        if (dir === 'left') a.stepDown();
+        else a.stepUp();
+        a.dispatchEvent(new Event('input', { bubbles: true }));
+      } else this.dispatchKey(dir === 'left' ? 'ArrowLeft' : 'ArrowRight');
+      return;
+    }
+    if (this.modal.isOpen) {
+      // never let the focus fall back to the screen behind the sheet
+      if (!this.modal.el.contains(a)) this.modal.focusFirst();
+      else moveFocus(this.modal.el, dir);
+    } else if (this.view) moveFocus(this.view.el, dir, this.view.initialFocus ?? null);
+  }
+
+  /** False when a handler took the key. */
+  private dispatchKey(key: string): boolean {
+    return (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
   }
 
   private onOverlayClick(e: MouseEvent): void {
@@ -349,8 +482,8 @@ class ScopeUI {
   }
 }
 
-export function createUI(): UIController {
-  const ui = new ScopeUI();
+export function createUI(): ScopeUI {
+  const ui = new Interface();
   // Plain closures so callers may pass methods around unbound (e.g. `const { toast } = ui`).
   return {
     mount: (root, events, settings) => ui.mount(root, events, settings),
@@ -371,5 +504,13 @@ export function createUI(): UIController {
     setLeaderboard: (id, rows) => ui.setLeaderboard(id, rows),
     setSubmitState: (state, rank) => ui.setSubmitState(state, rank),
     setLoading: (p) => ui.setLoading(p),
+    closeDoors: (l) => ui.closeDoors(l),
+    get doorsClosed() { return ui.doorsClosed; },
+    titleLive: () => ui.titleLive(),
+    titleProgress: (p) => ui.titleProgress(p),
+    titleStill: () => ui.titleStill(),
+    withoutStill: () => ui.withoutStill(),
+    dip: (d) => ui.dip(d),
+    graphics: () => ui.graphics(),
   };
 }

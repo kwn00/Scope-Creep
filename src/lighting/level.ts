@@ -12,6 +12,8 @@
  */
 import * as THREE from 'three';
 import type { LevelDef, Quality } from '../types';
+import type { LightCone } from '../render/passes/volumetric';
+import { MeshChunks } from '../render/chunks';
 import { qualityProfile } from '../render/quality';
 import type { ScbHeader } from './codec';
 import { setBakeReceivers } from './index';
@@ -32,7 +34,7 @@ const TIERS: Record<Quality, { shadow: number; taps: number; probe: number; samp
   low: { shadow: 2048, taps: 5, probe: 128, samples: 48 },
   medium: { shadow: 2048, taps: 12, probe: 128, samples: 64 },
   high: { shadow: 4096, taps: 16, probe: 256, samples: 64 },
-  ultra: { shadow: 4096, taps: 24, probe: 256, samples: 96 },
+  ultra: { shadow: 4096, taps: 24, probe: 512, samples: 96 },
 };
 
 // ───────────────────────────── material variants, kept across levels ─────────────────────────────
@@ -108,14 +110,49 @@ export interface LightingStats {
   probes: number;
   probeMs: number;
   shadow: SunShadow['stats'] | null;
+  chunks: MeshChunks['stats'] | null;
 }
 
 const warned = new Set<string>();
 
+/** Visible beams: one per spot of `visual.lights`, as long as the air in front of it. */
+export function beamsOf(def: LevelDef): LightCone[] {
+  const out: LightCone[] = [];
+  for (const l of def.visual?.lights ?? []) {
+    const k = l.beam ?? 1;
+    if (l.kind !== 'spot' || k <= 0 || !(l.intensity > 0)) continue;
+    const dir = new THREE.Vector3(...(l.dir ?? [0, -1, 0])).normalize();
+    // first solid on the axis (axis-aligned boxes only: good enough for the length of a glow)
+    let length = 9;
+    for (const s of def.solids) {
+      if (s.visible === false || s.material === 'glass' || (s.rot && (s.rot[0] || s.rot[1] || s.rot[2]))) continue;
+      let near = 0.15;
+      let far = length;
+      for (let a = 0; a < 3 && near < far; a++) {
+        const d = dir.getComponent(a);
+        const lo = s.pos[a] - s.size[a] / 2 - l.pos[a];
+        const hi = s.pos[a] + s.size[a] / 2 - l.pos[a];
+        if (Math.abs(d) < 1e-5) {
+          if (lo > 0 || hi < 0) far = -1;
+        } else {
+          near = Math.max(near, Math.min(lo / d, hi / d));
+          far = Math.min(far, Math.max(lo / d, hi / d));
+        }
+      }
+      if (near < far && near > 0.15) length = near;
+    }
+    out.push({
+      pos: new THREE.Vector3(...l.pos), dir, length: length * 1.1, angle: THREE.MathUtils.degToRad(l.angle ?? 40),
+      color: new THREE.Color(l.color ?? '#fff3e0').multiplyScalar(l.intensity * k),
+    });
+  }
+  return out;
+}
+
 export class LevelLighting {
   readonly def: LevelDef;
   readonly lighting: ResolvedLighting;
-  readonly stats: LightingStats = { baked: false, matched: 0, mismatched: [], probes: 0, probeMs: 0, shadow: null };
+  readonly stats: LightingStats = { baked: false, matched: 0, mismatched: [], probes: 0, probeMs: 0, shadow: null, chunks: null };
   private readonly root: THREE.Group;
   private readonly scene: THREE.Scene;
   private readonly layout: StaticLayout;
@@ -132,6 +169,7 @@ export class LevelLighting {
   /** What bind() has seen below the root, and every prop adopted since. */
   private known = new WeakSet<THREE.Object3D>();
   private readonly forward = new THREE.Vector3();
+  private readonly buffer = new THREE.Vector2();
 
   constructor(def: LevelDef, root: THREE.Group, layout: StaticLayout, renderer: THREE.WebGLRenderer, scene: THREE.Scene, quality: Quality) {
     this.def = def;
@@ -141,6 +179,7 @@ export class LevelLighting {
     this.renderer = renderer;
     this.quality = quality;
     this.lighting = resolveLighting(def);
+    this.cones = beamsOf(def);
     let bake = bakeOf(def.id);
     if (bake && bake.data.header.layoutHash !== layout.hash) {
       if (!warned.has(def.id)) console.warn(`[lighting] the bake of ${def.id} is stale (level changed): using dynamic lights. Run scripts/gfx/bake.mjs ${def.id}`);
@@ -175,6 +214,45 @@ export class LevelLighting {
     return this.bake?.data.header ?? null;
   }
 
+  /** Beams of the level's spots, drawn in the haze. */
+  readonly cones: LightCone[];
+
+  private readonly lightHere: [number, number, number] = [1, 1, 1];
+
+  /**
+   * Colour of the light around a point (linear RGB, unnormalised), for the eye's adaptation; null without a bake.
+   * Averages the volume cells within about a metre, dark ones counting nearly as much as bright ones.
+   */
+  illuminantAt(p: { x: number; y: number; z: number }): readonly [number, number, number] | null {
+    if (!this.bake) return null;
+    const { min, max, dims } = this.bake.data.header.volume;
+    const vol = this.bake.data.vol0;
+    const at = [p.x, p.y, p.z].map((v, k) => ((v - min[k]) / (max[k] - min[k])) * dims[k] - 0.5);
+    const out = this.lightHere;
+    out[0] = out[1] = out[2] = 0;
+    let sum = 0;
+    for (let z = Math.max(0, Math.ceil(at[2] - 2.5)); z <= Math.min(dims[2] - 1, at[2] + 2.5); z++) {
+      for (let y = Math.max(0, Math.ceil(at[1] - 1.5)); y <= Math.min(dims[1] - 1, at[1] + 1.5); y++) {
+        for (let x = Math.max(0, Math.ceil(at[0] - 2.5)); x <= Math.min(dims[0] - 1, at[0] + 2.5); x++) {
+          const v = vol[x + dims[0] * (y + dims[1] * z)];
+          const e = 2 ** ((v >>> 27) - 24);
+          const r = (v & 511) * e;
+          const g = ((v >>> 9) & 511) * e;
+          const b = ((v >>> 18) & 511) * e;
+          const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          if (l < 1e-4) continue;
+          // continuous weights: the result must not step while walking through the grid
+          const w = Math.max(0, 1 - Math.abs(x - at[0]) / 2.5) * Math.max(0, 1 - Math.abs(y - at[1]) / 1.5) * Math.max(0, 1 - Math.abs(z - at[2]) / 2.5) / Math.sqrt(l);
+          out[0] += r * w;
+          out[1] += g * w;
+          out[2] += b * w;
+          sum += w;
+        }
+      }
+    }
+    return sum > 1e-6 ? out : null;
+  }
+
   /** Light volume for the haze. */
   readonly haze: { texture: THREE.Data3DTexture; min: THREE.Vector3; max: THREE.Vector3 } | null = null;
 
@@ -183,6 +261,8 @@ export class LevelLighting {
    * meshes were replaced (language, decor).
    */
   bind(): void {
+    this.chunks?.dispose(); // its pieces hang below the meshes that are tagged now
+    this.chunks = null;
     this.unbind();
     refined.begin(this.def.id);
     this.tagged = tagLevel(this.root, this.lighting, { owned: this.owned, refine: refined });
@@ -190,7 +270,17 @@ export class LevelLighting {
     setBakeReceivers(() => describe(this.def, this.tagged, this.layout, this.lighting));
     if (this.bake) this.applyBake(this.bake);
     this.castersDirty = true;
+    if (LevelLighting.pieces !== 'off') {
+      const still = this.tagged.filter((t) => !t.dynamic && (t.kind === 'vertex' || t.kind === 'lightmap')).map((t) => t.mesh);
+      this.chunks = new MeshChunks(still, this.quality, LevelLighting.pieces === 'sync');
+      this.stats.chunks = this.chunks.stats;
+      if (!this.chunks.stats.meshes) this.chunks = null;
+    }
   }
+
+  /** Draw static meshes in pieces with levels of detail (render/chunks.ts): in a worker, at once (tests), not at all. */
+  static pieces: 'worker' | 'sync' | 'off' = 'worker';
+  private chunks: MeshChunks | null = null;
 
   private castersDirty = true;
 
@@ -387,11 +477,13 @@ export class LevelLighting {
   /** Switch the tier: call before start(). */
   setQuality(q: Quality): void {
     this.quality = q;
+    this.chunks?.setQuality(q);
     setShadowTaps(TIERS[q].taps);
   }
 
   /** Before drawing a frame: moving shadows and the props around the camera. */
-  update(camera: THREE.Camera): void {
+  update(camera: THREE.PerspectiveCamera): void {
+    if (this.chunks) this.chunks.update(camera, this.renderer.getDrawingBufferSize(this.buffer).y);
     this.adoptProps();
     for (const p of this.props) p.mesh.updateMatrixWorld();
     if (this.shadow) {
@@ -403,6 +495,8 @@ export class LevelLighting {
 
   dispose(): void {
     setBakeReceivers(null);
+    this.chunks?.dispose();
+    this.chunks = null;
     this.unbind(true);
     this.shadow?.dispose();
     this.shadow = null;

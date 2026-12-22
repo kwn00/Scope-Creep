@@ -141,13 +141,12 @@ function tallWindow(face: number, inward: 1 | -1, z: number, w: number, y0: numb
 }
 
 /**
- * A 12 cm static glass top over a pressure plate. Originally an engine workaround (the player used to
- * stall on a plate's kinematic pad; fixed in the engine since — pads are fixed bodies at rest); kept
- * because it reads fine. Props resting on the cover still count (the plate accepts a prop bottom up
- * to 9 cm above its pad), and the plate's rim glow and readout stay visible through the glass.
+ * A 12 cm static slab over a pressure plate. Originally an engine workaround (the player used to stall on a plate's
+ * kinematic pad; fixed since). Invisible: the plate element sees it and draws itself as a taller weighbridge whose tread
+ * lies on top of the slab (`plateCover` in src/game/elements/plate.ts). Props resting on it still count.
  */
 function plateCover(x: number, z: number, sx: number, sz: number, y = 0): SolidDef {
-  return box([x, y + 0.06, z], [sx + 0.06, 0.12, sz + 0.06], 'glass');
+  return box([x, y + 0.06, z], [sx + 0.06, 0.12, sz + 0.06], 'glass', { visible: false });
 }
 
 // ───────────────────────────── props ─────────────────────────────

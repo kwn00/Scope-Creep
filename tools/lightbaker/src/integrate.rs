@@ -178,10 +178,21 @@ impl<'a> Tracer<'a> {
         if front && m.class != Class::Portal && m.albedo.max_comp() > 0.0 {
             let gn = self.w.gn[h.tri as usize];
             let gn = if h.front { gn } else { -gn };
-            let p = o + d * h.t + gn * EPS;
-            out += m.albedo * self.reflected(p, gn, h.t, depth, rng) * c.tint;
+            let (p, n) = self.side(h.tri, o + d * h.t, gn, rng);
+            out += m.albedo * self.reflected(p, n, h.t, depth, rng) * c.tint;
         }
         out
+    }
+
+    /// Where the light that a surface shows at `p` arrives: in front of it or, for leaves, paper and lamp shades, with
+    /// their probability on the other side. Returns the lifted point and the normal on that side.
+    #[inline]
+    pub fn side(&self, tri: u32, p: V3, n: V3, rng: &mut Rng) -> (V3, V3) {
+        let thru = self.w.thru[tri as usize];
+        if thru >= 0.0 && rng.f() < self.w.material(tri).translucency {
+            return (p - n * (thru + EPS), -n);
+        }
+        (p + n * EPS, n)
     }
 
     /// Light a finished ray collected from emitters and the sky (MIS-weighted), without reflections.

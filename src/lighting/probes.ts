@@ -112,14 +112,16 @@ export class ProbeSet {
     this.size = o.size;
     const layers = this.zones.length;
     this.rt = new THREE.WebGLArrayRenderTarget(o.size, o.size, layers, {
-      type: THREE.HalfFloatType, format: THREE.RGBAFormat, depthBuffer: false, generateMipmaps: false,
+      // 4 bytes per texel where the GPU can render to it: twice the resolution for the same memory
+      ...(renderer.extensions.has('EXT_color_buffer_float') ? { type: THREE.UnsignedInt101111Type, format: THREE.RGBFormat } : { type: THREE.HalfFloatType, format: THREE.RGBAFormat }),
+      depthBuffer: false, generateMipmaps: false,
       minFilter: THREE.LinearMipmapNearestFilter, magFilter: THREE.LinearFilter,
     });
     const tex = this.rt.texture;
     tex.name = 'sc:probes';
     tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
     (tex as unknown as { mipmaps: unknown[] }).mipmaps = Array.from({ length: SPEC_MIPS + 1 }, (_, m) => ({ data: null, width: o.size >> m, height: o.size >> m, depth: layers }));
-    const capture = o.size >= 256 ? 256 : 128;
+    const capture = Math.min(512, Math.max(128, o.size));
     this.cubeRt = new THREE.WebGLCubeRenderTarget(capture, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter });
     this.cubeCam = new THREE.CubeCamera(0.04, 260, this.cubeRt);
     this.geo.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));

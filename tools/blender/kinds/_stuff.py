@@ -39,7 +39,7 @@ def carton(k: Kit, w, h, d, at=(0, 0, 0), yaw=0.0, *, label='label', tape=True, 
             x0 = w / 2 + 0.0012
             drop = min(0.055, h * 0.35)
             path = [(-x0, h - drop, 0), (-x0, h + 0.0008, 0), (x0, h + 0.0008, 0), (x0, h - drop, 0)]
-            P = np.array([[(px, py, tw / 2 * s) for s in (1, -1)] for px, py, _ in path])
+            P = np.array([[(px, py, tw / 2 * s) for s in (-1, 1)] for px, py, _ in path])
             k.add('gloss' if col == '#c9a26a' else 'paper', sheet(P, sharp=30), color=lin(col).shade(k.r(0.9, 1.05)), cull=False, crevice=0.3)
         if label:
             lw = min(0.1, w * 0.42)
@@ -82,7 +82,7 @@ def binder(k: Kit, w, h, d, at=(0, 0, 0), idx=0, lean=0.0, crevice=0.6) -> None:
     tint = BINDERS[idx % 4]
     with k.frame(at=at, rot=(0, 0, lean)):
         b = 0.0024
-        k.add('plastic', box(w, h, d, 0.0016, 1, only='y').drop('py ny nz'), at=(0, h / 2, 0), color=tint, crevice=crevice)
+        k.add('plastic', box(w, h, d, 0.0016, 1, only='y').drop('py ny'), at=(0, h / 2, 0), color=tint, crevice=crevice)  # the back shows in open shelving
         k.add('plastic', prism([(-w / 2, -d / 2), (w / 2, -d / 2), (w / 2, d / 2), (-w / 2, d / 2)], 0.0008, holes=[[(-w / 2 + b, -d / 2 - 0.0 + b), (w / 2 - b, -d / 2 + b), (w / 2 - b, d / 2 - b), (-w / 2 + b, d / 2 - b)]]).rot(x=-90).drop('ny'), at=(0, h - 0.0005, 0), color=lin(tint).shade(0.8), crevice=0)
         fill = k.r(0.45, 0.9)
         k.add('paper', plane((w - 2 * b) * fill, d - 0.03, axis='y'), at=(-(w - 2 * b) * (1 - fill) / 2, h - 0.016, -0.008), color='#dedad0', cull=False, uv='box', crevice=0.6)
@@ -107,6 +107,7 @@ def book_row(k: Kit, x0, x1, y, z, hmax, depth, *, lean_last=True) -> float:
         cov = BOOKS[i]
         with k.frame(at=(x + bw / 2, y, zf - bd / 2)):
             k.add('paper', box(bw - 0.0008, bh, bd).drop('ny nz pz py'), at=(0, bh / 2, 0), color=cov, crevice=0.4)
+            k.add('paper', plane(bw - 0.004, bh - 0.004).rot(y=180), at=(0, bh / 2 - 0.001, -bd / 2 + 0.002), color='#d9d2bf', crevice=0.4, uv='box')  # fore-edge: open shelving shows it
             k.add('paper', plane(bw - 0.005, bd - 0.004, axis='y'), at=(0, bh - 0.004, -0.001), color='#e2dccb', cull=False, crevice=0, uv='box')
             for s in (-1, 1):
                 k.add('paper', plane(0.0022, bd, axis='y'), at=(s * (bw / 2 - 0.0014), bh, 0), color=lin(cov).shade(0.9), cull=False, crevice=0, uv='box')

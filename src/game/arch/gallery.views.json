@@ -1,0 +1,48 @@
+{
+  "sc-901": [
+    {"name": "desk", "pos": [-0.6, 0, -4.4], "yaw": -22, "pitch": 2},
+    {"name": "window", "pos": [3.6, 0, -3.2], "yaw": 78, "pitch": -4},
+    {"name": "back", "pos": [-3.6, 0, -8.8], "yaw": -140, "pitch": -3},
+    {"name": "close", "pos": [-2.6, 0, -9.0], "yaw": -38, "pitch": 6},
+    {"name": "macro", "pos": [-4.4, 0, -9.1], "yaw": -70, "pitch": 2}
+  ],
+  "sc-902": [
+    {"name": "up", "pos": [2.2, 0, -2.2], "yaw": 24, "pitch": 24},
+    {"name": "west", "pos": [3.2, 0, -5.4], "yaw": 84, "pitch": 9},
+    {"name": "windows", "pos": [-3.6, 0, -4.2], "yaw": -58, "pitch": 4},
+    {"name": "back", "pos": [-2.4, 0, -12.6], "yaw": 198, "pitch": 8},
+    {"name": "macro", "pos": [-3.9, 0, -4.4], "yaw": 78, "pitch": 16}
+  ],
+  "sc-903": [
+    {"name": "lanes", "pos": [0.0, 0, -1.4], "yaw": 0, "pitch": -8},
+    {"name": "west", "pos": [3.6, 0, -6.0], "yaw": 68, "pitch": 4},
+    {"name": "crane", "pos": [-2.0, 0, -5.0], "yaw": -24, "pitch": 22},
+    {"name": "back", "pos": [-4.2, 0, -11.6], "yaw": 208, "pitch": 2}
+  ],
+  "sc-904": [
+    {"name": "nave", "pos": [0.3, 0, -1.2], "yaw": 0, "pitch": 6},
+    {"name": "west", "pos": [3.0, 0, -5.4], "yaw": 62, "pitch": 12},
+    {"name": "back", "pos": [-1.8, 0, -13.4], "yaw": 196, "pitch": 5},
+    {"name": "close", "pos": [-4.0, 0, -8.6], "yaw": 60, "pitch": -4},
+    {"name": "macro", "pos": [-4.55, 0, -5.6], "yaw": 84, "pitch": -8}
+  ],
+  "sc-905": [
+    {"name": "head", "pos": [0.2, 0, -2.4], "yaw": 0, "pitch": 5},
+    {"name": "east", "pos": [-4.2, 0, -8.2], "yaw": -78, "pitch": 3},
+    {"name": "up", "pos": [2.6, 0, -2.2], "yaw": 34, "pitch": 28},
+    {"name": "back", "pos": [-3.4, 0, -9.8], "yaw": 212, "pitch": 0},
+    {"name": "macro", "pos": [5.35, 0, -5.0], "yaw": -72, "pitch": 4}
+  ],
+  "sc-906": [
+    {"name": "axis", "pos": [0.8, 0, -1.2], "yaw": 3, "pitch": 3},
+    {"name": "west", "pos": [2.4, 0, -4.6], "yaw": 66, "pitch": 10},
+    {"name": "east", "pos": [-2.4, 0, -4.8], "yaw": -62, "pitch": 6},
+    {"name": "pipes", "pos": [-3.6, 0, -7.4], "yaw": 78, "pitch": 26},
+    {"name": "macro", "pos": [1.6, 0, -3.4], "yaw": -62, "pitch": 4}
+  ],
+  "sc-907": [
+    {"name": "aside", "pos": [3.6, 0, -1.6], "yaw": 18, "pitch": 0},
+    {"name": "windows", "pos": [3.4, 0, -9.6], "yaw": 66, "pitch": 2},
+    {"name": "back", "pos": [-4.4, 0, -11.0], "yaw": 212, "pitch": 4}
+  ]
+}

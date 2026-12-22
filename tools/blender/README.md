@@ -180,6 +180,17 @@ Look at it from 3 m, 1 m and 40 cm, in the turntable *and* in the engine.
 - `vcol` receives positions in template space (y from −h/2), not in the current frame.
 - In a shared working tree only ever build into your own `--dist`; run the full build once at the end.
 
+- **Inside out = invisible.** The engine draws front faces only, Cycles draws both. A lathe profile runs bottom to top as seen
+  from outside and must *end* at radius 0, never start there. A test like `(normals * area).sum() > 0` is always 0 for
+  closed forms: orient them by their volume. Audit: `python tools/blender/backfaces.py <kind …> [--worst 20]` (after a
+  build with `scripts/gfx/decor.mjs`; more than about 20 per 10,000 deserves a look; the back of curtains does not count).
+- **Hanging things** need `@kind(..., hangs=True)` (or `k.hangs = True` per variant), or the hidden-face pass takes the bottom of
+  the box for a floor and removes the undersides.
+- **Glow colours** stay well below 1 where the hue matters: exposure lifts them about 3× by day and up to 8× in the basement;
+  a (3, 2, 1) lamp is white in the picture. Real light comes from `visual.lights`, not from small glowing parts.
+- Flat prints and lettering keep their outline at every distance because the simplifier (`src/render/lod.ts`) locks vertices
+  where two colours meet. That works only when both colours are vertices at exactly the same place: share the coordinates.
+
 ## File format
 
 `public/gfx/decor/<levelId>.glb.gz` is a gzipped, standard GLB (`KHR_mesh_quantization`, `EXT_meshopt_compression`), one

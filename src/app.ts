@@ -6,10 +6,18 @@
  *              │        └─ next ◀─ complete ─▶ ending
  *              └──────── quit ────┘
  *
+ * The title menu stands on a picture from the first paint and can be used while the engine is still starting. The
+ * live title scene (src/title) fades in when it is ready. Levels are only ever loaded behind the closed lift doors
+ * (src/ui/cover.ts): files, build, light, shaders, a few settled frames, then the doors open.
+ *
  * `?test=1` skips all of that: no title/intro, no pointer lock, no audio, simulation advanced only
  * through window.__scope. `?level=<id>` jumps straight to that level (intro, or immediately in test).
  */
-import { createUI } from './ui';
+import { createUI, type GraphicsPrefs, type ScopeUI, type ScopeUIEvents } from './ui';
+import { prefersReducedMotion } from './ui/dom';
+import { BeautyShot } from './ui/world/beauty';
+import { WorldFx } from './ui/world/fx';
+import { RenderScale, applyLook, switchLook } from './ui/world/tuning';
 import { createAudio } from './audio';
 import { createLeaderboard, isOfflineReason, submitReasonText } from './net/leaderboard';
 import { setLang, tx } from './i18n';
@@ -21,9 +29,13 @@ import { loadSave, writeSave, recordCompletion, sanitizeSettings, sanitizeName, 
 import { detectQuality, isQuality } from './render';
 import { warmArt } from './art';
 import { loadManifest } from './assets';
+import { loadTitle, TITLE_ID, TITLE_MODULE } from './title/attach';
+import { poseAt } from './title/path';
+import { titleSetReady } from './title/set';
+import { TitleStage } from './title/stage';
 import type {
   AudioEngine, EndingSummary, LeaderboardClient, LevelMeta, LevelModule, ScopeDebugAPI, Settings, SolveStep,
-  Txt, UIController, UIEvents,
+  Txt,
 } from './types';
 
 declare global {
@@ -60,17 +72,29 @@ function nextPaint(): Promise<void> {
   });
 }
 
-class App implements UIEvents {
+const wait = (ms: number): Promise<void> => new Promise((res) => window.setTimeout(res, ms));
+
+class App implements ScopeUIEvents {
   private readonly root: HTMLElement;
   private readonly params = new URLSearchParams(location.search);
   private readonly testMode = this.params.get('test') === '1';
   // First boot picks a graphics tier from the GPU; a saved choice always wins (test mode: see boot()).
   private readonly save: SaveData = loadSave(this.testMode ? {} : { detectQuality });
-  private readonly ui: UIController = createUI();
+  private readonly ui: ScopeUI = createUI();
   private readonly audio: AudioEngine;
   private readonly lb: LeaderboardClient = createLeaderboard();
   private readonly all: LevelModule[] = [...LEVELS, ...DEV_LEVELS];
   private game!: Game;
+  /** Resolves when the engine runs; false: this browser cannot. */
+  private engine: Promise<boolean> = Promise.resolve(false);
+  private running = false;
+  /** The directory hides the title scene. */
+  private covered = false;
+  /** Title camera, shot behind the results, small effects while playing, resolution option. Made with the game. */
+  private stage!: TitleStage;
+  private beauty!: BeautyShot;
+  private fx!: WorldFx;
+  private scale!: RenderScale;
   private api!: ScopeDebugAPI;
   private state: AppState = 'boot';
   private current: LevelModule | null = null;
@@ -85,8 +109,8 @@ class App implements UIEvents {
    * gives up, so clicking through levels quickly always ends in the last one.
    */
   private ticket = 0;
-  /** Levels whose files are in memory or on their way. */
-  private readonly prepared = new Map<string, Promise<void>>();
+  /** Levels whose files are on their way, how far they are, and who wants to know. */
+  private readonly prepared = new Map<string, { done: Promise<void>; at: number; tell: Set<(f: number) => void> }>();
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -95,37 +119,70 @@ class App implements UIEvents {
 
   async boot(): Promise<void> {
     setLang(this.save.settings.lang);
-    Object.assign(this.root.style, { position: 'fixed', inset: '0', overflow: 'hidden', background: '#0e1216' });
+    Object.assign(this.root.style, { position: 'fixed', inset: '0', overflow: 'hidden', background: '#0c1412' });
     const stage = document.createElement('div');
     stage.className = 'sc-stage';
     Object.assign(stage.style, { position: 'absolute', inset: '0', zIndex: '0' });
     this.root.appendChild(stage);
     this.ui.mount(this.root, this, this.save.settings);
     this.ui.setLang(this.save.settings.lang);
-    this.ui.setLoading(0.08);
+    if (this.testMode) this.ui.withoutStill();
     this.root.addEventListener('scopecreep:sfx', (e) => {
       const name = (e as CustomEvent<'uiClick' | 'uiHover'>).detail;
       if (name === 'uiClick' || name === 'uiHover') this.audio.play(name);
     });
     this.audio.setMasterVolume(this.save.settings.masterVolume);
 
+    const requested = this.params.get('level');
+    const reqMod = requested ? this.find(requested) : undefined;
+    this.engine = this.startEngine(stage);
+
+    if (this.testMode) {
+      if (!(await this.engine)) return;
+      this.state = 'test';
+      window.__scopeSolutions = Object.fromEntries(this.all.map((m) => [m.level.id, m.solution]));
+      // Internal handle for engine probes / debugging (test mode only; not part of the contract).
+      (window as unknown as { __scopeDev?: unknown }).__scopeDev = { game: this.game, beauty: this.beauty, fx: this.fx, title: { stage: this.stage, poseAt } };
+      if (reqMod) await this.api.load(reqMod.level.id);
+      this.api.ready = true;
+      return;
+    }
+    if (reqMod && reqMod !== TITLE_MODULE) {
+      void this.openIntro(reqMod);
+      if (await this.engine) this.api.ready = true;
+      return;
+    }
+    // the menu is there at once; the engine starts behind it
+    this.showTitle();
+    if (!(await this.engine)) return;
+    this.api.ready = true;
+    if (this.state === 'title') void this.liveTitle();
+  }
+
+  /** Physics, renderer and shared art. Reports progress to the thin line under the title picture. */
+  private async startEngine(stage: HTMLElement): Promise<boolean> {
+    const report = (f: number): void => { if (!this.testMode) this.ui.titleProgress(0.5 * f); };
+    report(0.08);
     try {
       const manifest = loadManifest();
+      const fonts = this.loadFonts();
       await initPhysics();
-      this.ui.setLoading(0.3);
+      report(0.3);
       // Test mode renders the tier from ?q= (default 'high' so e2e screenshots show the full pipeline).
       const q = this.params.get('q');
       const settings = this.testMode ? { ...this.save.settings, quality: isQuality(q) ? q : 'high' as const } : this.save.settings;
       this.game = new Game(stage, { settings, ui: this.ui, audio: this.audio, testMode: this.testMode });
-      await manifest;
-      // One-time art generation (texture sets on workers, canvases on the main thread) behind the
-      // loading bar, so level loads don't pay for it.
-      await warmArt((f) => this.ui.setLoading(0.3 + 0.35 * f));
+      this.game.suspended = true;
+      await Promise.all([manifest, fonts]);
+      // One-time art generation (texture sets on workers, canvases on the main thread) up front, so level loads don't
+      // pay for it.
+      await warmArt((f) => report(0.3 + 0.7 * f));
     } catch (err) {
       console.error(err);
+      this.ui.titleProgress(null);
       this.ui.setLoading(null);
       this.fatal();
-      return;
+      return false;
     }
     this.game.events = {
       onComplete: (ms) => this.onLevelComplete(ms),
@@ -133,31 +190,29 @@ class App implements UIEvents {
       onRestartKey: () => this.restartInPlace(),
       onPauseRequest: () => this.pauseGame(),
     };
+    this.stage = new TitleStage(this.game);
+    this.stage.onSlow = () => this.ui.titleStill();
+    this.beauty = new BeautyShot(this.game);
+    this.fx = new WorldFx(this.game);
+    this.scale = new RenderScale(this.game);
+    if (!this.testMode) {
+      const g = this.ui.graphics();
+      this.fx.setMotionBlur(g.motionBlur);
+      this.scale.set(g.renderScale);
+      window.addEventListener('resize', () => requestAnimationFrame(() => this.scale.apply()));
+      window.setInterval(() => { if (this.state === 'playing') this.scale.apply(); }, 1000);
+    } else this.game.suspended = false;
     this.installDebug();
     this.game.start();
-    this.ui.setLoading(0.65);
+    this.running = true;
+    return true;
+  }
 
-    const requested = this.params.get('level');
-    const reqMod = requested ? this.find(requested) : undefined;
-
-    if (this.testMode) {
-      this.state = 'test';
-      window.__scopeSolutions = Object.fromEntries(this.all.map((m) => [m.level.id, m.solution]));
-      // Internal handle for engine probes / debugging (test mode only; not part of the contract).
-      (window as unknown as { __scopeDev?: unknown }).__scopeDev = { game: this.game };
-      this.ui.setLoading(null);
-      if (reqMod) await this.api.load(reqMod.level.id);
-      this.api.ready = true;
-      return;
-    }
-
-    // the level the player will most likely start is ready before the first screen shows
-    const first = reqMod ?? this.continueLevel() ?? LEVELS[0] ?? DEV_LEVELS[0];
-    if (first) await this.loadLevel(first, 0.65);
-    this.ui.setLoading(null);
-    this.api.ready = true;
-    if (reqMod) void this.openIntro(reqMod);
-    else this.showTitle();
+  /** Signs in the levels are painted with the interface's typeface: have it before the first one is drawn. */
+  private async loadFonts(): Promise<void> {
+    if (!document.fonts?.load) return;
+    const jobs = ['400 16px Pretendard', '700 16px Pretendard', "700 16px 'Scope Display'"].map((f) => document.fonts.load(f, 'Aa0가').catch(() => []));
+    await Promise.race([Promise.all(jobs), wait(4000)]);
   }
 
   private fatal(): void {
@@ -176,7 +231,11 @@ class App implements UIEvents {
   // ───────────────────────────── helpers ─────────────────────────────
 
   private find(id: string): LevelModule | undefined {
-    return this.all.find((m) => m.level.id === id);
+    return id === TITLE_ID ? TITLE_MODULE : this.all.find((m) => m.level.id === id);
+  }
+
+  private build(m: LevelModule): Promise<boolean> {
+    return m === TITLE_MODULE ? loadTitle(this.game) : this.game.loadAsync(m.level);
   }
 
   private continueLevel(): LevelModule | null {
@@ -199,26 +258,33 @@ class App implements UIEvents {
 
   /** Download a level's files (once; what fails falls back inside the modules). */
   private prepare(m: LevelModule, onProgress?: (f: number) => void): Promise<void> {
-    const id = m.level.id;
-    const key = `${id}|${this.save.settings.quality}`;
+    const key = `${m.level.id}|${this.save.settings.quality}`;
     let p = this.prepared.get(key);
     if (!p) {
-      p = this.game.prepare(m.level, onProgress);
-      this.prepared.set(key, p);
+      const job = { done: Promise.resolve(), at: 0, tell: new Set<(f: number) => void>() };
+      job.done = this.game.prepare(m.level, (f) => {
+        job.at = f;
+        for (const fn of job.tell) fn(f);
+      });
+      this.prepared.set(key, (p = job));
       // finished ones are asked again next time: modules keep only the last few levels in memory
-      void p.finally(() => this.prepared.delete(key));
+      void job.done.finally(() => this.prepared.delete(key));
     }
-    return p;
+    if (onProgress) {
+      p.tell.add(onProgress);
+      onProgress(p.at);
+    }
+    return p.done;
   }
 
   /**
-   * Load a level behind the loading bar. False when a newer request took over meanwhile. A level that is
+   * Load a level while something covers the screen. False when a newer request took over meanwhile. A level that is
    * already there and untouched returns at once.
    */
-  private async loadLevel(m: LevelModule, from = 0): Promise<boolean> {
+  private async loadLevel(m: LevelModule, progress: (f: number) => void = (f) => this.ui.setLoading(f)): Promise<boolean> {
     const ticket = ++this.ticket;
     if (this.isFresh(m)) return true;
-    const bar = (f: number): void => { if (ticket === this.ticket) this.ui.setLoading(from + (1 - from) * f); };
+    const bar = (f: number): void => { if (ticket === this.ticket) progress(f); };
     bar(0.05);
     await this.prepare(m, (f) => bar(0.05 + 0.65 * f));
     if (ticket !== this.ticket) return false;
@@ -226,10 +292,12 @@ class App implements UIEvents {
     await nextPaint(); // building blocks the main thread: let the bar show first
     if (ticket !== this.ticket) return false;
     this.current = m;
-    const done = await this.game.loadAsync(m.level);
+    const done = await this.build(m);
     if (!done || ticket !== this.ticket) return false;
+    bar(0.92);
     this.game.attract();
-    this.game.renderFrame(); // compiles what is left while the bar still covers the screen
+    applyLook(this.game, this.ui.graphics());
+    this.game.renderFrame(); // compiles what is left while the screen is still covered
     bar(1);
     return true;
   }
@@ -244,17 +312,60 @@ class App implements UIEvents {
   private showTitle(): void {
     this.state = 'title';
     this.ticket++; // whatever is still loading is no longer wanted
-    this.ui.setLoading(null);
-    this.game.suspended = true; // the title (and level select reached from it) is opaque
-    this.game.attract();
     const cont = this.continueLevel();
-    this.prefetch(cont ?? LEVELS[0] ?? DEV_LEVELS[0] ?? null);
+    if (this.running) {
+      this.fx.play(false);
+      this.beauty.stop();
+    }
     this.ui.showTitle({ continueLevel: cont ? metaOf(cont) : null, levels: LEVELS.map(metaOf), progress: this.save.progress });
+    this.ui.setLoading(null);
+    if (this.running) void this.liveTitle();
+  }
+
+  /**
+   * Bring the title scene to life behind its still picture. On 'low', or when its files are not there, the picture
+   * simply stays.
+   */
+  private async liveTitle(): Promise<void> {
+    await wait(420); // the picture has covered the level by now
+    if (this.state !== 'title') return;
+    this.stage.stop();
+    this.game.suspended = true;
+    const next = this.continueLevel() ?? LEVELS[0] ?? DEV_LEVELS[0] ?? null;
+    let ok = false;
+    if (this.save.settings.quality !== 'low') {
+      try {
+        ok = await this.loadLevel(TITLE_MODULE, (f) => this.ui.titleProgress(0.5 + 0.5 * f));
+      } catch (err) {
+        console.warn('[title] live scene not available', err);
+      }
+      if (this.state !== 'title') return;
+      ok = ok && titleSetReady() && this.game.runtime?.lighting.baked === true;
+    }
+    this.ui.titleProgress(null);
+    if (ok) {
+      this.stage.start(prefersReducedMotion());
+      this.game.suspended = this.covered;
+      await this.settle(8);
+      if (this.state === 'title') this.ui.titleLive();
+    }
+    this.prefetch(next);
+  }
+
+  /** Wait until the game has drawn a few frames: exposure and temporal filter have settled by then. */
+  private async settle(frames: number): Promise<void> {
+    for (let i = 0; i < frames; i++) await nextPaint();
   }
 
   private async openIntro(m: LevelModule): Promise<void> {
     this.state = 'loading';
     this.pending = null;
+    await this.ui.closeDoors(metaOf(m));
+    if (!(await this.engine) || this.state !== 'loading') return;
+    this.stage.stop();
+    this.beauty.stop();
+    this.fx.play(false);
+    this.game.suspended = true;
     let ok = false;
     try {
       ok = await this.loadLevel(m);
@@ -265,10 +376,20 @@ class App implements UIEvents {
     }
     if (!ok || this.state !== 'loading') return;
     this.state = 'intro';
+    this.resetLens();
     this.game.suspended = false;
     this.game.attract();
     this.ui.showLevelIntro(metaOf(m));
+    await this.settle(3);
     this.ui.setLoading(null);
+  }
+
+  /** The title and the results use other lenses: back to the player's own. */
+  private resetLens(): void {
+    const cam = this.game.camera;
+    cam.clearViewOffset();
+    cam.fov = this.save.settings.fov;
+    cam.updateProjectionMatrix();
   }
 
   private async beginPlay(): Promise<void> {
@@ -279,6 +400,9 @@ class App implements UIEvents {
     this.ui.showPlaying(metaOf(m));
     this.audio.setPaused(false);
     this.game.play(true);
+    this.fx.play(true);
+    // the next level's files arrive while this one is being solved
+    this.game.preloadWhilePlaying(this.nextOf(m)?.level ?? null);
     const ok = await this.game.input.requestLock();
     // Lock refused (Chrome's ~1 s cooldown after Esc, iframes without allow-pointer-lock, headless):
     // keep playing — keyboard works and a click on the game captures the mouse (see Input).
@@ -290,6 +414,7 @@ class App implements UIEvents {
     if (!m || this.state !== 'playing') return;
     this.state = 'paused';
     this.game.pause();
+    this.fx.play(false);
     this.audio.setPaused(true);
     this.ui.showPause(metaOf(m));
   }
@@ -298,9 +423,17 @@ class App implements UIEvents {
   private restartInPlace(): void {
     const m = this.current;
     if (!m || this.state !== 'playing') return;
-    this.game.load(m.level);
+    this.reload(m);
     this.game.play(true);
     this.ui.showPlaying(metaOf(m));
+  }
+
+  /** A fresh copy of the level that is on screen: its files are in memory, so this is a short hitch, not a load. */
+  private reload(m: LevelModule): void {
+    this.beauty.stop();
+    this.resetLens();
+    this.game.load(m.level);
+    applyLook(this.game, this.ui.graphics());
   }
 
   private onLockChange(locked: boolean): void {
@@ -312,6 +445,7 @@ class App implements UIEvents {
     if (!m || this.state === 'test') return;
     this.state = 'complete';
     this.game.input.exitLock();
+    this.fx.play(false);
     this.prefetch(this.nextOf(m));
     const isDev = m.level.order < 1;
     let prevBest: number | null = null;
@@ -327,6 +461,7 @@ class App implements UIEvents {
       this.save.playerName,
     );
     this.pending = { levelId: m.level.id, timeMs, busy: false, sentName: null };
+    void this.showRoom(m);
     if (!this.lb.enabled || isDev) {
       this.ui.setLeaderboard(m.level.id, 'offline');
       this.ui.setSubmitState('offline');
@@ -337,6 +472,14 @@ class App implements UIEvents {
       this.ui.setSubmitState('idle');
       void this.refreshBoard(m.level.id);
     }
+  }
+
+  /** Behind a short dip to black the camera leaves the lift and looks at the finished room. */
+  private async showRoom(m: LevelModule, view = 0): Promise<void> {
+    await this.ui.dip(true);
+    if (this.current === m && (this.state === 'complete' || this.state === 'ending')) this.beauty.start(m.level.id, view);
+    await this.settle(2);
+    await this.ui.dip(false);
   }
 
   private async submitPending(): Promise<void> {
@@ -434,13 +577,13 @@ class App implements UIEvents {
     const m = this.current;
     if (!m) return;
     this.audio.unlock();
-    this.game.load(m.level);
+    this.reload(m);
     this.pending = null;
     void this.beginPlay();
   }
 
   onQuitToTitle(): void {
-    this.game.input.exitLock();
+    if (this.running) this.game.input.exitLock();
     this.audio.setPaused(false);
     this.showTitle();
   }
@@ -457,8 +600,7 @@ class App implements UIEvents {
       return;
     }
     this.state = 'ending';
-    this.game.attract();
-    this.game.suspended = true; // opaque ending screen
+    if (m) void this.showRoom(m, 1);
     this.ui.showEnding(this.endingSummary());
   }
 
@@ -478,11 +620,38 @@ class App implements UIEvents {
     if (langChanged) {
       setLang(s.lang);
       this.ui.setLang(s.lang);
-      this.game?.refreshText();
+      if (this.running) this.game.refreshText();
     }
-    this.game?.applySettings(s);
+    if (this.running) this.applySettings(s);
     this.audio.setMasterVolume(s.masterVolume);
     this.audio.setMusic(s.music);
+  }
+
+  private applySettings(s: Settings): void {
+    const tier = this.game.renderDebug().quality;
+    this.game.applySettings(s);
+    if (s.quality !== tier) {
+      applyLook(this.game, this.ui.graphics());
+      this.scale.apply();
+      if (this.state === 'title') {
+        // 'low' has no live title, the other tiers do
+        this.ui.titleStill();
+        void this.liveTitle();
+      }
+    }
+  }
+
+  onGraphicsChanged(p: GraphicsPrefs): void {
+    if (!this.running) return;
+    this.fx.setMotionBlur(p.motionBlur);
+    this.scale.set(p.renderScale);
+    switchLook(this.game, p);
+  }
+
+  /** The directory covers the whole window: nothing to draw behind it. */
+  onScreenCovered(covered: boolean): void {
+    this.covered = covered;
+    if (this.running && this.state === 'title' && this.stage.active) this.game.suspended = covered;
   }
 
   onOpenLeaderboard(levelId: string): void {
@@ -502,8 +671,10 @@ class App implements UIEvents {
         await this.prepare(m);
         if (ticket !== this.ticket) return;
         this.current = m;
+        this.stage.stop();
+        this.beauty.stop();
         this.game.suspended = false;
-        if (!(await this.game.loadAsync(m.level))) return;
+        if (!(await this.build(m))) return;
         this.game.play(false);
         this.game.input.enabled = false; // driven exclusively by the API
         this.game.timerRunning = true;

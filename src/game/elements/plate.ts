@@ -1,21 +1,27 @@
 /**
  * Pressure plate: kinematic pad + sensor volume. Active while the total mass resting on it is
  * within [minMass, maxMass]. Shows a live in-world readout ("812 / 500 kg").
+ *
+ * Look: an industrial floor scale. A steel tread plate with a machined rim floats on load cells over a dark tray;
+ * an LED line in the rim fills with the load (dashed while the plate is not satisfied); what the plate wants
+ * is stencilled on it; an indicator terminal beside it shows the number.
  */
 import * as THREE from 'three';
 import { CONFIG } from '../../config';
-import { getMaterial } from '../../art';
-import { canvas2d, diamondPlateMaps, makeContactShadow, merge, metricBox, qualityLevel } from '../../art/geom';
-import type { PlateDef } from '../../types';
+import { slotMaterial } from '../../art/decor/materials';
+import { canvas2d, diamondPlateMaps, prng } from '../../art/geom';
+import type { PlateDef, SolidDef } from '../../types';
 import { RAPIER, FLAGS, GROUPS, QUERY, IDENTITY_ROT, halfExtentY } from '../physics';
-import { clamp, yawToward } from '../util';
+import { clamp, hashString, yawToward } from '../util';
 import type { Prop } from '../props';
 import type { ColliderSpec } from '../../catalog';
+import { Mesher, rectPath, type Path, type V2, type V3 } from './kit';
+import { elementMap, ledStrip, lightPools, MAP_METRES, OFF, ON, placement, StaticModel, tiled, type Led, type Pool } from './look';
+import { drawIndicator, INDICATOR_ASPECT } from './readout';
 import { Phase, type ElementCtx, type GameElement } from './types';
 
 const SLAB = 0.06;
 const SINK = 0.02;
-const RIM_H = SLAB - SINK - 0.012;
 // Tall column: stacks count however high they go (the stack rule below filters out anything that
 // isn't actually resting on the pad or on a counted prop, e.g. props on a shelf above the plate).
 const SENSOR_H = 40;
@@ -30,13 +36,29 @@ const PAD_ABOVE = 0.09;
 /** Stacked: bottom within this of a counted prop's top. */
 const STACK_TOL = 0.05;
 
-const COL_OFF = new THREE.Color('#ff4a3d');
-const COL_ON = new THREE.Color('#38e07b');
-/** HDR multipliers (> 1 ⇒ picked up by bloom; ACES keeps them saturated without it). */
-const LED_HDR = 3.2;
-const BAR_HDR = 2.6;
-const SPILL_HDR = 1.4;
+/** Emitted radiance of the LEDs; light on the floor relative to what is there. */
+const LED_HDR = 1.6;
+const POOL_GAIN = 0.9;
+const POOL_ADD = 0.42;
+const POOL_VEIL = 0.62;
 const _col = new THREE.Color();
+
+/**
+ * Some levels lay an invisible static slab (`visible: false`) over a plate for the feet to step on. The scale is then
+ * drawn as a taller weighbridge whose tread lies where things really rest. Returns the slab's size and top, or null.
+ */
+export function plateCover(def: PlateDef, solids: readonly SolidDef[]): { size: V2; top: number } | null {
+  const [sx, sz] = def.size ?? [1.4, 1.4];
+  for (const s of solids) {
+    if (s.visible !== false || s.collide === false || s.rot) continue;
+    const top = s.pos[1] + s.size[1] / 2 - def.pos[1];
+    if (top <= SLAB + 0.01 || top > SLAB + PAD_ABOVE || Math.abs(s.pos[1] - s.size[1] / 2 - def.pos[1]) > 0.03) continue;
+    if (Math.abs(s.pos[0] - def.pos[0]) > 0.02 || Math.abs(s.pos[2] - def.pos[2]) > 0.02) continue;
+    if (s.size[0] < sx - 0.01 || s.size[2] < sz - 0.01 || s.size[0] > sx + 0.3 || s.size[2] > sz + 0.3) continue;
+    return { size: [s.size[0], s.size[2]], top };
+  }
+  return null;
+}
 
 export class PlateElement implements GameElement {
   readonly phase = Phase.Produce;
@@ -50,11 +72,6 @@ export class PlateElement implements GameElement {
   private readonly sz: number;
   private readonly floorY: number;
   private readonly body: RAPIER.RigidBody;
-  private readonly pad: THREE.Mesh;
-  private readonly ledMat: THREE.MeshBasicMaterial;
-  private readonly barMat: THREE.MeshBasicMaterial;
-  private spillMat: THREE.MeshBasicMaterial | null = null;
-  private readonly quality: number;
   private readonly sensor: RAPIER.Cuboid;
   private readonly sensorPos: { x: number; y: number; z: number };
   private readonly next = { x: 0, y: 0, z: 0 };
@@ -65,11 +82,22 @@ export class PlateElement implements GameElement {
   private pendingSteps = 0;
   private glow = 0;
 
+  // visuals
+  private readonly pad = new THREE.Group();
+  private readonly led: Led;
+  private pool!: Pool;
+  private readonly model: StaticModel;
+  /** How far the scale is raised (m): see plateCover(). */
+  private readonly lift: number;
+  /** LED fill as drawn (follows the load with a little inertia). */
+  private fill = 0;
   // readout
   private readonly canvas: HTMLCanvasElement;
   private readonly tex: THREE.CanvasTexture;
 
-  constructor(ctx: ElementCtx, def: PlateDef, spawn: { x: number; z: number }) {
+  constructor(ctx: ElementCtx, def: PlateDef, spawn: { x: number; z: number }, solids: readonly SolidDef[] = []) {
+    const cover = plateCover(def, solids);
+    this.lift = cover ? cover.top - SLAB : 0;
     this.ctx = ctx;
     this.def = def;
     ctx.signals.declare(def.signal);
@@ -88,150 +116,234 @@ export class PlateElement implements GameElement {
     this.sensor = new RAPIER.Cuboid(sx / 2, SENSOR_H / 2, sz / 2);
     this.sensorPos = { x: px, y: py + SLAB + SENSOR_H / 2, z: pz };
 
-    // ── Visuals: industrial weighing platform (visual only — the collider above is unchanged)
-    const q = qualityLevel();
-    this.quality = q;
-    const group = new THREE.Group();
-    group.name = `plate:${def.id}`;
-    group.position.set(px, py, pz);
-    const bin = ctx.bin;
-    // Dark steel frame ring (hazard-striped top) + an inner LED channel that glows red/green. Both
-    // stay below the pad's top even when the pad has sunk (SLAB − SINK).
-    const FW = 0.028; // outer frame width
-    const LW = 0.012; // LED channel width (FW + LW = the 4 cm border around the pad)
-    const ring = (h: number, inset: number, width: number, y: number, r: number, perM: number): THREE.BufferGeometry[] => [
-      metricBox(sx - 2 * inset, h, width, r, perM).translate(0, y, sz / 2 - inset - width / 2),
-      metricBox(sx - 2 * inset, h, width, r, perM).translate(0, y, -(sz / 2 - inset - width / 2)),
-      metricBox(width, h, sz - 2 * inset - 2 * width, r, perM).translate(sx / 2 - inset - width / 2, y, 0),
-      metricBox(width, h, sz - 2 * inset - 2 * width, r, perM).translate(-(sx / 2 - inset - width / 2), y, 0),
-    ];
-    const frameMat = bin.add(new THREE.MeshStandardMaterial({ color: 0x2d333a, roughness: 0.5, metalness: 0.55 }));
-    const frame = new THREE.Mesh(bin.add(merge(ring(RIM_H, 0, FW, RIM_H / 2, 0.003, 1))), frameMat);
-    frame.receiveShadow = true;
-    frame.castShadow = q >= 1;
-    group.add(frame);
-    const hazard = new THREE.Mesh(bin.add(merge(ring(0.002, 0.003, FW - 0.006, RIM_H + 0.001, 0, 1))), getMaterial('hazard'));
-    hazard.receiveShadow = true;
-    group.add(hazard);
-    this.ledMat = bin.add(new THREE.MeshBasicMaterial({ color: COL_OFF.clone().multiplyScalar(LED_HDR), toneMapped: false }));
-    const led = new THREE.Mesh(bin.add(merge(ring(RIM_H - 0.004, FW, LW, (RIM_H - 0.004) / 2, 0, 1))), this.ledMat);
-    group.add(led);
-    // Diamond-plate pad (+ corner bolts) — sinks 2 cm when active.
-    const tread = q >= 1 ? diamondPlateMaps() : { normal: null, roughness: null };
-    const padMat = bin.add(new THREE.MeshStandardMaterial({
-      color: 0xa9b1b8,
-      metalness: 0.85,
-      roughness: tread.roughness ? 1 : 0.4,
-      roughnessMap: tread.roughness ?? null,
-      normalMap: tread.normal ?? null,
-      normalScale: new THREE.Vector2(1, 1),
-    }));
-    const padGeo = bin.add(metricBox(sx - 0.08, SLAB, sz - 0.08, 0.004, 1 / 0.24));
-    this.pad = new THREE.Mesh(padGeo, padMat);
-    this.pad.position.y = SLAB / 2 + 0.001;
-    this.pad.castShadow = false;
-    this.pad.receiveShadow = true;
-    const bolts: THREE.BufferGeometry[] = [];
-    for (const bx of [-1, 1]) for (const bz of [-1, 1]) {
-      bolts.push(new THREE.CylinderGeometry(0.014, 0.014, 0.005, 6).translate(bx * (sx / 2 - 0.1), SLAB / 2 + 0.002, bz * (sz / 2 - 0.1)));
-    }
-    const boltMesh = new THREE.Mesh(bin.add(merge(bolts)), padMat);
-    boltMesh.receiveShadow = true;
-    this.pad.add(boltMesh);
-    group.add(this.pad);
-    // Light spill of the rim on the surrounding floor (medium+).
-    if (q >= 1) {
-      const spill = rectGlowTexture(sx, sz, 0.5);
-      if (spill) {
-        bin.add(spill);
-        this.spillMat = bin.add(new THREE.MeshBasicMaterial({
-          map: spill, color: COL_OFF.clone().multiplyScalar(SPILL_HDR), transparent: true, opacity: 0.55,
-          blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, fog: false,
-          polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
-        }));
-        const sp = new THREE.Mesh(bin.add(frameGeometry(sx + 1, sz + 1, sx - 0.04, sz - 0.04)), this.spillMat);
-        sp.rotation.x = -Math.PI / 2;
-        sp.position.y = 0.004;
-        sp.renderOrder = 3;
-        group.add(sp);
-      }
-    }
-
-    // Readout console on the side of the plate that faces the spawn point.
+    // The terminal stands on the side of the plate that faces the spawn point.
     const yaw = yawToward(px, pz, spawn.x, spawn.z);
     const snapped = Math.round(yaw / (Math.PI / 2)) * (Math.PI / 2);
     const faceX = -Math.sin(snapped);
     const faceZ = -Math.cos(snapped);
-    const halfAlong = Math.abs(faceX) > 0.5 ? sx / 2 : sz / 2;
-    const console_ = new THREE.Group();
-    console_.position.set(faceX * (halfAlong + 0.32), 0, faceZ * (halfAlong + 0.32));
-    // Console faces away from the plate (toward the spawn side): local +Z = facing direction.
-    console_.rotation.y = Math.atan2(faceX, faceZ);
-    // Bevelled pedestal with a sloped top (low front, high back) carrying the display.
-    const prof = new THREE.Shape();
-    prof.moveTo(-0.1, 0.01);
-    prof.lineTo(0.1, 0.01);
-    prof.lineTo(0.1, 0.19);
-    prof.lineTo(-0.1, 0.36);
-    prof.closePath();
-    const shell = new THREE.ExtrudeGeometry(prof, { depth: 0.58, bevelEnabled: true, bevelThickness: 0.012, bevelSize: 0.01, bevelSegments: 2, curveSegments: 1 });
-    shell.rotateY(-Math.PI / 2);
-    shell.translate(0.29, 0, 0);
-    const slope = Math.atan2(0.17, 0.2);
-    const nY = Math.cos(slope), nZ = Math.sin(slope);
-    const midY = (0.19 + 0.36) / 2, midZ = 0;
-    // shell + kick plate + recessed bezel around the display: one mesh
-    const houseGeo = bin.add(merge([
-      shell,
-      new THREE.BoxGeometry(0.6, 0.03, 0.2).translate(0, 0.015, 0),
-      new THREE.BoxGeometry(0.54, 0.228, 0.01).rotateX(-(Math.PI / 2 - slope)).translate(0, midY + nY * 0.017, midZ + nZ * 0.017),
-    ]));
-    const houseMat = bin.add(new THREE.MeshStandardMaterial({ color: 0x23282e, roughness: 0.4, metalness: 0.45 }));
-    const house = new THREE.Mesh(houseGeo, houseMat);
-    house.castShadow = true;
-    house.receiveShadow = true;
-    console_.add(house);
-    // front status bar (state colour, readable from afar)
-    this.barMat = bin.add(new THREE.MeshBasicMaterial({ color: COL_OFF.clone().multiplyScalar(BAR_HDR), toneMapped: false }));
-    const bar = new THREE.Mesh(bin.add(new THREE.BoxGeometry(0.44, 0.022, 0.006)), this.barMat);
-    bar.position.set(0, 0.13, 0.112);
-    console_.add(bar);
-    // display on the slope (rise 0.17 over 0.2 ⇒ ≈ 40° tilt toward the viewer)
+    this.led = ledStrip(OFF.clone().multiplyScalar(LED_HDR));
+    ctx.bin.add(this.led.material);
     this.canvas = document.createElement('canvas');
-    const hiRes = q >= 2;
-    this.canvas.width = hiRes ? 768 : 512;
-    this.canvas.height = hiRes ? 288 : 192;
+    this.canvas.width = 1024;
+    this.canvas.height = Math.round(1024 / INDICATOR_ASPECT);
     this.tex = ctx.bin.add(new THREE.CanvasTexture(this.canvas));
     this.tex.colorSpace = THREE.SRGBColorSpace;
     this.tex.anisotropy = 8;
-    const screenMat = ctx.bin.add(new THREE.MeshBasicMaterial({ map: this.tex, toneMapped: false, color: new THREE.Color(1.15, 1.15, 1.15) }));
-    const screen = new THREE.Mesh(ctx.bin.add(new THREE.PlaneGeometry(0.5, 0.188)), screenMat);
-    screen.position.set(0, midY + nY * 0.0235, midZ + nZ * 0.0235);
-    screen.rotation.x = -(Math.PI / 2 - slope);
-    console_.add(screen);
-    if (q >= 2) {
-      // glass cover: additive black glossy plane ⇒ only adds environment reflections over the LCD
-      const glass = new THREE.Mesh(screen.geometry, bin.add(new THREE.MeshStandardMaterial({
-        color: 0x000000, roughness: 0.06, metalness: 0, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
-      })));
-      glass.position.set(0, midY + nY * 0.026, midZ + nZ * 0.026);
-      glass.rotation.x = screen.rotation.x;
-      glass.renderOrder = 2;
-      console_.add(glass);
-    }
-    if (q >= 1) {
-      const cs = makeContactShadow(0.82, 0.42, 0.5);
-      if (cs) {
-        bin.add(cs.geometry);
-        bin.add(cs.material as THREE.Material);
-        cs.rotation.x = -Math.PI / 2;
-        cs.position.y = 0.003;
-        console_.add(cs);
-      }
-    }
-    group.add(console_);
+
+    const group = new THREE.Group();
+    group.name = `plate:${def.id}`;
+    group.position.set(px, py, pz);
     ctx.root.add(group);
+    this.model = this.buildScale(group, faceX, faceZ, cover?.size ?? null);
     this.drawReadout(true);
+  }
+
+  // ───────────────────────────── model ─────────────────────────────
+
+  private buildScale(group: THREE.Group, faceX: number, faceZ: number, base: V2 | null): StaticModel {
+    const { ctx, sx, sz, lift } = this;
+    const bin = ctx.bin;
+    const still = new Mesher();
+    const flat: V3 = [-Math.PI / 2, 0, 0]; // outlines are drawn in plan: x, −z
+    // tray: a low ramped frame of folded steel around a dark pit, load cells under the corners
+    const DARK = '#2b3036';
+    if (base) {
+      // the weighbridge it stands on: a folded steel plinth with a machined nosing and a kick recess
+      still.at([0, 0, 0], flat, () => {
+        const out = rectPath(base[0], base[1], 0.02, 0, 0, 3);
+        const h = lift + 0.016;
+        still.sweep('paint', out, [[0.02, 0], [0.02, 0.014], [0.001, 0.016], [0, 0.018], [0, h - 0.012], [0.0015, h - 0.0105]], { color: '#3b434b', bevel: 0.006 });
+        still.sweep('metal', out, [[0.0015, h - 0.0105], [-0.0015, h - 0.009], [-0.0015, h - 0.002], [0.001, h], [0.034, h], [0.036, h - 0.003], [0.036, lift - 0.01]], { color: '#c9ced3', bevel: 0.006 });
+      });
+    }
+    still.at([0, lift, 0], flat, () => {
+      still.sweep('paint', rectPath(sx, sz), [[0, 0], [0, 0.014], [0.004, 0.0185], [0.026, 0.025], [0.03, 0.025], [0.032, 0.023], [0.032, 0.004]], { color: DARK, bevel: 0.007 });
+      still.sweep('paint', rectPath(sx - 0.064, sz - 0.064), [[0, 0.004], [0.002, 0.004]], { color: '#0c0e10', front: true });
+    });
+    still.at([0, lift, 0], [0, 0, 0], () => { for (const x of [-1, 1]) for (const z of [-1, 1]) {
+      const cx = x * (sx / 2 - 0.13), cz = z * (sz / 2 - 0.1);
+      still.box('metal', [0.12, 0.018, 0.034], [cx, 0.014, cz], { r: 0.002, color: '#b7bdc3' });
+      still.at([cx + x * 0.035, 0.023, cz], flat, () => still.lathe('metal', [[0.013, 0], [0.013, 0.012], [0.011, 0.014], [0, 0.014]], { seg: 14, color: '#e2e6ea' }));
+    } });
+
+    // the moving pad: rim, LED line, tread plate
+    const lw = clamp(0.014 + 0.009 * Math.max(sx, sz), 0.024, 0.044); // has to read from across a hall
+    const pw = sx - 0.08, pd = sz - 0.08;
+    const R = 0.055;
+    const outline = rectPath(pw, pd, R, 0, 0, 6);
+    const top = SLAB + 0.0005;
+    const rim = new Mesher();
+    const IN = 0.016;
+    rim.at([0, 0, 0], flat, () => {
+      rim.sweep('metal', outline, [[0.006, 0.032], [0, 0.036], [0, top - 0.004], [0.004, top], [IN, top], [IN, top - 0.004]], { color: '#d3d8dc', bevel: 0.007 });
+      rim.sweep('paint', outline, [[IN + lw, top - 0.004], [IN + lw, top + 0.0002], [IN + lw + 0.002, top + 0.0002]], { color: '#15181b', bevel: 0.0015 });
+    });
+    const i2 = IN + lw + 0.002;
+    const plate = new Mesher();
+    plate.at([0, 0, 0], flat, () => plate.sweep('tread', outline, [[i2, top - 0.003], [i2, top], [i2 + 0.0022, top + 0.0014]], { front: true, bevel: 0.004 }));
+    // countersunk screws hold the tread plate
+    const holes: V2[] = [];
+    const nx = Math.max(1, Math.round((pw - 0.3) / 0.62)), nz = Math.max(1, Math.round((pd - 0.3) / 0.62));
+    const ex = pw / 2 - i2 - 0.035, ez = pd / 2 - i2 - 0.035;
+    for (let i = 0; i <= nx; i++) for (const s of [-1, 1]) holes.push([-ex + (2 * ex * i) / nx, s * ez]);
+    for (let i = 1; i < nz; i++) for (const s of [-1, 1]) holes.push([s * ex, -ez + (2 * ez * i) / nz]);
+    for (const [x, z] of holes) {
+      rim.at([x, top + 0.0012, z], flat, () => {
+        rim.lathe('metal', [[0.0125, 0], [0.011, 0.0011], [0.0055, 0.0011], [0.005, -0.001]], { seg: 10, color: '#eceff2', bevel: 0.002 });
+        rim.lathe('paint', [[0.0052, -0.0006], [0, -0.0006]], { seg: 6, color: '#0b0c0d' });
+      });
+    }
+    const add = (g: THREE.BufferGeometry | null, m: THREE.Material, parent: THREE.Object3D, cast = true): THREE.Mesh | null => {
+      if (!g) return null;
+      const mesh = new THREE.Mesh(bin.add(g), m);
+      mesh.castShadow = cast;
+      mesh.receiveShadow = true;
+      parent.add(mesh);
+      return mesh;
+    };
+    for (const p of rim.parts()) add(p.geometry, p.material ?? slotMaterial(p.slot), this.pad);
+    add(plate.geometry('tread'), this.treadMaterial(pw, pd, faceX, faceZ), this.pad);
+    const line = ringGeometry(outline, IN + 0.001, IN + lw - 0.0005, top - 0.0012, faceX, -faceZ);
+    line.rotateX(-Math.PI / 2);
+    add(line, this.led.material, this.pad, false);
+    this.pad.position.y = lift;
+    group.add(this.pad);
+
+    // light of the rim on the floor around the plate
+    this.pool = lightPools([{ w: (base?.[0] ?? sx) - 0.03, h: (base?.[1] ?? sz) - 0.03, soft: 0.1, reach: 0.8, inside: 0, pos: [0, 0.004, 0], rot: flat }], bin);
+    group.add(this.pool.group);
+
+    // indicator terminal: local +Z faces the reader
+    const half = Math.abs(faceX) > 0.5 ? sx / 2 : sz / 2;
+    const at = half + 0.32;
+    const turn = Math.atan2(faceX, faceZ);
+    const lamp = new Mesher();
+    still.at([faceX * at, 0, faceZ * at], [0, turn, 0], () => buildTerminal(still, lamp, at - half));
+    const node = new THREE.Group();
+    node.position.set(faceX * at, 0, faceZ * at);
+    node.rotation.y = turn;
+    add(lamp.geometry('lamp'), this.led.material, node, false);
+    const glass = new THREE.PlaneGeometry(SCREEN_W, SCREEN_W / INDICATOR_ASPECT);
+    const smear = tiled(elementMap('smudge.orm'), SCREEN_W / MAP_METRES.smudge);
+    if (smear) smear.repeat.y = smear.repeat.x / INDICATOR_ASPECT;
+    const screen = add(glass, bin.add(new THREE.MeshStandardMaterial({
+      color: 0x050607, roughness: smear ? 1 : 0.09, roughnessMap: smear, metalness: 0,
+      emissive: 0xffffff, emissiveMap: this.tex, emissiveIntensity: 1.9,
+    })), node, false)!;
+    screen.position.copy(HEAD.at(0, 0.004, 0.0012));
+    screen.rotation.x = HEAD.tilt;
+    group.add(node);
+    return new StaticModel(ctx.root, still, placement([this.def.pos[0], this.def.pos[1], this.def.pos[2]]));
+  }
+
+  /** Steel tread with what the plate wants stencilled on it, scuffed where things land. */
+  private treadMaterial(w: number, d: number, faceX: number, faceZ: number): THREE.MeshStandardMaterial {
+    const N = tiled(elementMap('tread.normal'), 1 / MAP_METRES.tread);
+    const O = tiled(elementMap('tread.orm'), 1 / MAP_METRES.tread);
+    const old = N && O ? null : diamondPlateMaps();
+    const paint = this.stencil(w, d, faceX, faceZ);
+    const m = new THREE.MeshStandardMaterial({
+      color: 0xffffff, metalness: 1, roughness: O || old?.roughness ? 1 : 0.42,
+      map: paint, normalMap: N ?? tiled(old?.normal ?? null, 1 / 0.24), roughnessMap: O ?? tiled(old?.roughness ?? null, 1 / 0.24),
+      normalScale: new THREE.Vector2(1.25, 1.25),
+    });
+    if (!paint) m.color.set('#7f868c');
+    m.onBeforeCompile = (s) => {
+      s.fragmentShader = s.fragmentShader.replace('#include <metalnessmap_fragment>', /* glsl */ `#include <metalnessmap_fragment>
+        {
+          // the colour map's alpha says where bare metal is; dirt and dull spots come with the tread
+          float bare = clamp( ( diffuseColor.a - 0.25 ) / 0.75, 0.0, 1.0 );
+          metalnessFactor *= bare;
+          #if defined( USE_ROUGHNESSMAP ) && ${O ? 1 : 0}
+            metalnessFactor *= texelRoughness.b;
+            diffuseColor.rgb *= texelRoughness.r;
+          #endif
+          roughnessFactor = mix( max( roughnessFactor, 0.6 ), roughnessFactor + 0.06, bare );
+        }`);
+    };
+    m.customProgramCacheKey = () => `element-tread${O ? 1 : 0}`;
+    return this.ctx.bin.add(m);
+  }
+
+  private stencil(w: number, d: number, faceX: number, faceZ: number): THREE.CanvasTexture | null {
+    const big = Math.max(w, d);
+    const S = big > 2.2 ? 1024 : 768;
+    const c = canvas2d((S * w) / big, (S * d) / big);
+    if (!c) return null;
+    const { ctx: g } = c;
+    const ppm = S / big;
+    const rnd = prng(hashString(`plate:${this.def.id}`));
+    const img = g.createImageData(c.w, c.h);
+    // rolled steel: slow tone drift, darker towards the rim where nobody steps
+    const k = [rnd() * 9, rnd() * 9, rnd() * 9];
+    for (let y = 0; y < c.h; y++) for (let x = 0; x < c.w; x++) {
+      const X = x / ppm, Y = y / ppm;
+      const drift = Math.sin(X * 3.1 + k[0]) * Math.sin(Y * 2.3 + k[1]) + 0.6 * Math.sin((X + Y) * 5.3 + k[2]);
+      const edge = Math.min(X, Y, w - X, d - Y);
+      const v = 132 + drift * 5 - 20 * Math.exp(-edge / 0.05);
+      const o = (y * c.w + x) * 4;
+      img.data[o] = v;
+      img.data[o + 1] = v + 2;
+      img.data[o + 2] = v + 5;
+      img.data[o + 3] = 255;
+    }
+    g.putImageData(img, 0, 0);
+
+    // paint goes through a layer of its own so that wear can eat into it
+    const layer = canvas2d(c.w, c.h);
+    if (layer) {
+      const l = layer.ctx;
+      const lo = Math.ceil(this.def.minMass - 1e-6);
+      const text = this.def.maxMass !== undefined ? `${lo}–${Math.floor(this.def.maxMass + 1e-6)}` : `${lo}`;
+      l.translate(c.w / 2, c.h / 2);
+      l.rotate(Math.atan2(-faceX, faceZ));
+      const along = Math.abs(faceX) > 0.5 ? d : w, deep = Math.abs(faceX) > 0.5 ? w : d;
+      l.scale(ppm, ppm);
+      drawStencil(l, along, deep, text);
+      // chips and scrapes
+      l.globalCompositeOperation = 'destination-out';
+      for (let i = 0; i < 90 * w * d; i++) {
+        const x = (rnd() - 0.5) * along, y = (rnd() - 0.5) * deep, a = rnd() * Math.PI, len = 0.01 + rnd() * rnd() * 0.16;
+        l.globalAlpha = 0.25 + rnd() * 0.6;
+        l.lineWidth = 0.001 + rnd() * 0.0035;
+        l.beginPath();
+        l.moveTo(x, y);
+        l.lineTo(x + Math.cos(a) * len, y + Math.sin(a) * len);
+        l.stroke();
+      }
+      for (let i = 0; i < 260 * w * d; i++) {
+        l.globalAlpha = 0.4 + rnd() * 0.6;
+        l.beginPath();
+        l.arc((rnd() - 0.5) * along, (rnd() - 0.5) * deep, 0.001 + rnd() * rnd() * 0.007, 0, Math.PI * 2);
+        l.fill();
+      }
+      const P = l.getImageData(0, 0, c.w, c.h).data;
+      const base = g.getImageData(0, 0, c.w, c.h);
+      for (let i = 0; i < P.length; i += 4) {
+        const a = (P[i + 3] / 255) * 0.86;
+        if (a <= 0) continue;
+        for (let j = 0; j < 3; j++) base.data[i + j] += (P[i + j] - base.data[i + j]) * a;
+        base.data[i + 3] = 255 * (1 - 0.75 * a);
+      }
+      g.putImageData(base, 0, 0);
+    }
+    const t = this.ctx.bin.add(new THREE.CanvasTexture(c.canvas));
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = 8;
+    t.repeat.set(1 / w, 1 / d);
+    t.offset.set(0.5, 0.5);
+    return t;
+  }
+
+  prime(): void {
+    this.fill = this.wantedFill();
+  }
+
+  /** How far the LED line is lit: the share of the load that is there (never quite dark, so it reads as on). */
+  private wantedFill(): number {
+    const d = this.def;
+    if (this.active || (d.maxMass !== undefined && this.total > d.maxMass)) return 1;
+    return 0.06 + 0.94 * clamp(d.minMass > 0 ? this.total / d.minMass : 1, 0, 1);
   }
 
   // Props overlapping the sensor this step (scratch, reused).
@@ -356,12 +468,20 @@ export class PlateElement implements GameElement {
     this.glow += ((this.active ? 1 : 0) - this.glow) * clamp(dt * 10, 0, 1);
   }
 
-  render(): void {
-    this.pad.position.y = SLAB / 2 + 0.001 - this.sink;
-    _col.copy(COL_OFF).lerp(COL_ON, this.glow);
-    this.ledMat.color.copy(_col).multiplyScalar(LED_HDR);
-    this.barMat.color.copy(_col).multiplyScalar(BAR_HDR);
-    if (this.spillMat) this.spillMat.color.copy(_col).multiplyScalar(SPILL_HDR);
+  render(dt: number, time: number): void {
+    this.model.ensure();
+    // under a static slab nothing sinks with the pad: it only gives a little
+    this.pad.position.y = this.lift - this.sink * (this.lift ? 0.15 : 1);
+    const f = this.glow;
+    _col.copy(OFF).lerp(ON, f);
+    this.led.material.color.copy(_col).multiplyScalar(LED_HDR);
+    this.led.dash.value = 1 - f;
+    this.fill = dt > 0 ? this.fill + (this.wantedFill() - this.fill) * clamp(dt * 7, 0, 1) : this.wantedFill();
+    this.led.fill.value = this.fill;
+    // calling for something to be put on it: the light breathes until the plate is satisfied
+    const breath = 1 - (1 - f) * 0.22 * (0.5 + 0.5 * Math.sin(time * 2.6));
+    const on = (0.8 + 0.2 * this.fill) * breath;
+    this.pool.set(_col, POOL_GAIN * on, POOL_ADD * on, POOL_VEIL * on);
     this.drawReadout(false);
   }
 
@@ -389,13 +509,17 @@ export class PlateElement implements GameElement {
     this.readoutText = text;
     const c = this.canvas.getContext('2d');
     if (!c) return;
-    drawLcd(c, this.canvas.width, this.canvas.height, {
+    drawIndicator(c, this.canvas.width, this.canvas.height, {
       value: t,
       lo,
       hi: d.maxMass !== undefined ? hi : null,
       active: this.active,
     });
     this.tex.needsUpdate = true;
+  }
+
+  dispose(): void {
+    this.model.dispose();
   }
 }
 
@@ -408,236 +532,160 @@ function horizontalRadius(spec: ColliderSpec, scale: number): number {
   }
 }
 
-// ───────────────────────────── visual helpers ─────────────────────────────
+// ───────────────────────────── terminal ─────────────────────────────
+
+const SCREEN_W = 0.535;
+
+/** The tilted head of the terminal: `at(x, y, z)` = a point on its face (y up the slope, z out of it). */
+const HEAD = (() => {
+  const lean = 57 * (Math.PI / 180); // slope from the horizontal
+  const c = new THREE.Vector3(0, 0.258, 0.012);
+  return {
+    tilt: lean - Math.PI / 2,
+    at: (x: number, y: number, z: number): THREE.Vector3 =>
+      new THREE.Vector3(x, c.y + y * Math.sin(lean) + z * Math.cos(lean), c.z - y * Math.cos(lean) + z * Math.sin(lean)),
+  };
+})();
+
 /**
- * Additive spill texture for the floor around an sx × sz plate drawn on an (sx + 2m) × (sz + 2m)
- * quad: bright at the plate edge, exponential falloff outward. Null without a canvas (Node).
+ * Weighing terminal, 0.62 m wide and 0.38 m high: cast foot, two steel cheeks, a tilted head with a glass front,
+ * a lamp across its top edge that is seen from every side, and an armoured cable to the scale.
  */
-function rectGlowTexture(sx: number, sz: number, m: number): THREE.CanvasTexture | null {
-  const W = 128, H = 128;
-  const c = canvas2d(W, H);
-  if (!c) return null;
-  const img = c.ctx.createImageData(W, H);
-  const tw = sx + 2 * m, th = sz + 2 * m;
-  for (let y = 0; y < H; y++) {
-    for (let x = 0; x < W; x++) {
-      const mx = Math.max(0, Math.abs(((x + 0.5) / W - 0.5) * tw) - sx / 2);
-      const mz = Math.max(0, Math.abs(((y + 0.5) / H - 0.5) * th) - sz / 2);
-      const d = Math.hypot(mx, mz);
-      const a = d <= 0 ? 1 : Math.exp(-d / 0.12) * (1 - Math.min(1, d / m));
-      const o = (y * W + x) * 4;
-      img.data[o] = img.data[o + 1] = img.data[o + 2] = 255;
-      img.data[o + 3] = a * 255;
-    }
+function buildTerminal(k: Mesher, lamp: Mesher, gap: number): void {
+  const GRAPHITE = '#30363d', DARK = '#191c20';
+  // foot
+  k.at([0, 0, -0.012], [-Math.PI / 2, 0, 0], () => k.prism('metal', rectPath(0.5, 0.22, 0.03), 0, 0.014, { edge: 0.004, color: '#aab0b6', back: false }));
+  for (const x of [-1, 1]) for (const z of [-1, 1]) k.at([x * 0.222, 0.014, -0.012 + z * 0.084], [-Math.PI / 2, 0, 0], () => k.lathe('metal', [[0.0105, 0], [0.0105, 0.005], [0.008, 0.007], [0.005, 0.007], [0.005, 0.003], [0, 0.003]], { seg: 10, color: '#dfe3e7', bevel: 0.0035 }));
+  // cheeks and the box between them
+  for (const s of [-1, 1]) {
+    k.side('metal', [[0.066, 0.014], [0.052, 0.1], [0.03, 0.147], [-0.08, 0.316], [-0.098, 0.3], [-0.098, 0.014]], s * 0.196 - 0.006, s * 0.196 + 0.006, { r: [0.01, 0.03, 0.004, 0.004, 0.02, 0.01], edge: 0.002, color: '#c3c9ce', turn: true });
   }
-  c.ctx.putImageData(img, 0, 0);
-  const t = new THREE.CanvasTexture(c.canvas);
-  t.colorSpace = THREE.NoColorSpace;
-  return t;
+  k.side('paint', [[0.05, 0.014], [0.04, 0.17], [-0.05, 0.3], [-0.08, 0.28], [-0.08, 0.014]], -0.19, 0.19, { r: 0.012, edge: 0.001, color: DARK });
+  for (let i = 0; i < 5; i++) k.box('rubber', [0.2, 0.006, 0.006], [0, 0.09 + i * 0.022, -0.081], { r: 0.0015, color: '#0d0f11' });
+  // head
+  const face = (z: number): V3 => HEAD.at(0, 0, z).toArray() as unknown as V3;
+  k.at(face(0), [HEAD.tilt, 0, 0], () => {
+    k.prism('paint', rectPath(0.62, 0.27, 0.022, 0, 0, 5), -0.046, -0.004, { edge: 0.006, color: GRAPHITE });
+    // raised bezel, chamfered towards the glass
+    k.frame('paint', 0.62, 0.27, [[0.006, -0.005], [0.006, 0.0005], [0.011, 0.005], [0.03, 0.005], [0.037, 0.0008]], { r: 0.022, color: GRAPHITE, bevel: 0.009 });
+    k.quad('gloss', 0.548, 0.2, [0, 0.004, 0.0009], { color: '#050607' });
+    // membrane keys and the maker's plate under the glass
+    for (let i = 0; i < 4; i++) k.box('rubber', [0.03, 0.0095, 0.004], [0.125 + i * 0.038, -0.1165, 0.0055], { r: 0.0018, color: i === 3 ? '#c8553d' : '#4a525a' });
+    k.box('metal', [0.09, 0.0095, 0.0016], [-0.215, -0.1165, 0.0056], { r: 0.0006, color: '#dfe3e6' });
+    for (const x of [-1, 1]) for (const y of [-1, 1]) k.screw([x * 0.293, y * 0.118, 0.0045], 0.0052);
+  });
+  // lamp: a frosted rod in two clamps along the top edge
+  const l = HEAD.at(0, 0.143, -0.02);
+  lamp.at([-0.235, l.y, l.z], [0, Math.PI / 2, 0], () => lamp.lathe('lamp', [[0.001, -0.001], [0.0105, 0.001], [0.0105, 0.469], [0.001, 0.471]], { seg: 14, bevel: 0.012 }));
+  for (const x of [-0.24, 0.24]) k.box('metal', [0.018, 0.034, 0.034], [x, l.y - 0.004, l.z], { r: 0.006, color: '#c3c9ce' });
+  // cable to the scale
+  const z0 = -0.088, z1 = -gap + 0.02;
+  for (const [x, c] of [[-0.05, '#17191c'], [0.045, '#23272c']] as Array<[number, string]>) {
+    k.tube('rubber', [[x, 0.052, z0 + 0.012], [x, 0.05, z0 - 0.012], [x * 1.3, 0.02, z0 - 0.045], [x * 1.9 + 0.02, 0.0085, (z0 + z1) / 2], [x * 1.4, 0.012, z1 + 0.03], [x * 1.4, 0.02, z1 - 0.012]], 0.0075, { seg: 8, color: c, steps: 22 });
+    k.at([x, 0.052, z0 + 0.008], [0, Math.PI, 0], () => k.lathe('plastic', [[0.0135, 0], [0.0135, 0.01], [0.01, 0.017], [0.0078, 0.02]], { seg: 12, color: '#101214', bevel: 0.009 }));
+  }
+  k.box('metal', [0.17, 0.006, 0.022], [0.01, 0.0175, (z0 + z1) / 2], { r: 0.002, color: '#b9bfc5' });
 }
 
-/** Flat w × h quad (uv 0‥1, facing +z) without its w0 × h0 middle: nothing to shine through the plate. */
-function frameGeometry(w: number, h: number, w0: number, h0: number): THREE.BufferGeometry {
-  const pos: number[] = [];
-  const uv: number[] = [];
-  for (const [a, b] of [[w, h], [w0, h0]]) {
-    for (const [x, y] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
-      pos.push((x * a) / 2, (y * b) / 2, 0);
-      uv.push(0.5 + (x * a) / (2 * w), 0.5 + (y * b) / (2 * h));
-    }
-  }
-  const index: number[] = [];
-  for (let i = 0; i < 4; i++) {
-    const j = (i + 1) % 4;
-    index.push(i, j, 4 + j, i, 4 + j, 4 + i);
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute('normal', new THREE.Float32BufferAttribute(new Array(8).fill([0, 0, 1]).flat(), 3));
-  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-  g.setIndex(index);
-  return g;
-}
+// ───────────────────────────── visual helpers ─────────────────────────────
 
-const SEGMENTS: Record<string, string> = {
-  '0': 'abcdef', '1': 'bc', '2': 'abged', '3': 'abgcd', '4': 'fgbc', '5': 'afgcd',
-  '6': 'afgedc', '7': 'abc', '8': 'abcdefg', '9': 'abcdfg', '-': 'g',
-};
-
-/** One seven-segment digit in the box (x, y, w, h); unlit segments drawn as faint "ghosts". */
-function seg7(c: CanvasRenderingContext2D, ch: string, x: number, y: number, w: number, h: number, lit: string, ghost: string): void {
-  const t = w * 0.19;
-  const g = t * 0.14;
-  const sk = 0.07; // italic lean
-  const P = (px: number, py: number): [number, number] => [x + px + (h - py) * sk, y + py];
-  const poly = (pts: Array<[number, number]>): void => {
+/** Paint on the plate: corner brackets, a weight, and how much. Metres, centred, y down, up = away from the reader. */
+function drawStencil(c: CanvasRenderingContext2D, w: number, d: number, text: string): void {
+  c.fillStyle = c.strokeStyle = '#f1ece0';
+  c.lineCap = 'butt';
+  c.lineJoin = 'miter';
+  const s = Math.min(w, d);
+  const x = w / 2 - s * 0.13, y = d / 2 - s * 0.13, a = s * 0.13;
+  c.lineWidth = s * 0.02;
+  for (const sx of [-1, 1]) for (const sy of [-1, 1]) {
     c.beginPath();
-    pts.forEach(([px, py], i) => { const [X, Y] = P(px, py); if (i === 0) c.moveTo(X, Y); else c.lineTo(X, Y); });
-    c.closePath();
-    c.fill();
-  };
-  const hs = (yy: number): Array<[number, number]> => [
-    [t / 2 + g, yy], [t + g, yy - t / 2], [w - t - g, yy - t / 2], [w - t / 2 - g, yy], [w - t - g, yy + t / 2], [t + g, yy + t / 2],
-  ];
-  const vs = (xx: number, y0: number, y1: number): Array<[number, number]> => [
-    [xx, y0 + g + t / 2], [xx + t / 2, y0 + g + t], [xx + t / 2, y1 - g - t], [xx, y1 - g - t / 2], [xx - t / 2, y1 - g - t], [xx - t / 2, y0 + g + t],
-  ];
-  const segs: Record<string, Array<[number, number]>> = {
-    a: hs(t / 2), g: hs(h / 2), d: hs(h - t / 2),
-    f: vs(t / 2, 0, h / 2), b: vs(w - t / 2, 0, h / 2), e: vs(t / 2, h / 2, h), c: vs(w - t / 2, h / 2, h),
-  };
-  const on = SEGMENTS[ch] ?? '';
+    c.moveTo(sx * (x - a), sy * y);
+    c.lineTo(sx * x, sy * y);
+    c.lineTo(sx * x, sy * (y - a));
+    c.stroke();
+  }
+  // a cast weight: handle, neck, body
+  const u = s * 0.15;
   c.save();
-  c.fillStyle = ghost;
-  for (const k of 'abcdefg') if (!on.includes(k)) poly(segs[k]);
-  c.fillStyle = lit;
-  c.shadowColor = lit;
-  c.shadowBlur = w * 0.25;
-  for (const k of on) poly(segs[k]);
+  c.translate(0, -s * 0.13);
+  c.lineWidth = u * 0.24;
+  c.beginPath();
+  c.arc(0, -u * 0.62, u * 0.36, 0, Math.PI * 2);
+  c.stroke();
+  c.beginPath();
+  c.moveTo(-u * 0.5, -u * 0.22);
+  c.lineTo(u * 0.5, -u * 0.22);
+  c.lineTo(u * 0.98, u * 0.95);
+  c.lineTo(-u * 0.98, u * 0.95);
+  c.closePath();
+  c.fill();
+  c.restore();
+  // characters are measured at 100 px: canvas text below 1 px does not exist
+  const h = s * 0.2;
+  c.save();
+  c.translate(0, s * 0.17);
+  c.textAlign = 'center';
+  c.textBaseline = 'middle';
+  c.font = `900 100px ${STENCIL}`;
+  const label = `${text} kg`;
+  const k = Math.min(h / 100, (w * 0.72) / Math.max(1, c.measureText(label).width));
+  c.scale(k, k);
+  c.fillText(label, 0, 0);
+  // stencil bridges
+  c.globalCompositeOperation = 'destination-out';
+  for (const dy of [-13, 13]) c.fillRect(-400, dy - 1.6, 800, 3.2);
   c.restore();
 }
 
-const MONO = 'ui-monospace, "SF Mono", Menlo, Consolas, monospace';
+const STENCIL = "'Arial Black','Helvetica Neue','Inter','Noto Sans KR',Arial,sans-serif";
 
 /**
- * LCD readout: big seven-segment total, the target (or window) beside it, a ▲ / ✓ / ▼ cue
- * (language-neutral) and a fill bar. Same information as the classic `812 / 500 kg` text.
+ * Flat strip between two insets of a closed outline (plan, facing +Z) at height z. uv = (0‥1 from the point in
+ * direction (fx, fy) both ways round to the opposite side, metres along the strip).
  */
-function drawLcd(c: CanvasRenderingContext2D, W: number, H: number, s: { value: number; lo: number; hi: number | null; active: boolean }): void {
-  const k = H / 192;
-  const lit = s.active ? '#6dffab' : '#ffb27a';
-  const accent = s.active ? '#38e07b' : '#ff5a3d';
-  const ghost = s.active ? 'rgba(80,255,160,0.07)' : 'rgba(255,150,100,0.07)';
-  // glass background with a faint vignette + scanlines
-  const bg = c.createLinearGradient(0, 0, 0, H);
-  bg.addColorStop(0, '#0c1a1d');
-  bg.addColorStop(1, '#050b0d');
-  c.fillStyle = bg;
-  c.fillRect(0, 0, W, H);
-  const vg = c.createRadialGradient(W / 2, H / 2, H * 0.2, W / 2, H / 2, W * 0.6);
-  vg.addColorStop(0, s.active ? 'rgba(40,255,140,0.07)' : 'rgba(255,110,60,0.07)');
-  vg.addColorStop(1, 'rgba(0,0,0,0.25)');
-  c.fillStyle = vg;
-  c.fillRect(0, 0, W, H);
-  c.fillStyle = 'rgba(255,255,255,0.025)';
-  for (let y = 0; y < H; y += 3 * k) c.fillRect(0, y, W, k);
-  // frame line in the state colour
-  c.strokeStyle = accent;
-  c.globalAlpha = 0.85;
-  c.lineWidth = 5 * k;
-  c.strokeRect(4 * k, 4 * k, W - 8 * k, H - 8 * k);
-  c.globalAlpha = 1;
-  // One line, all big: VALUE / TARGET kg   (window plates: VALUE kg  LO–HI)
-  // Value digits full size; target digits 72 %, slightly dimmer; ▲ / ✓ / ▼ cue on the left.
-  const val = String(Math.max(0, Math.round(s.value)));
-  const tgt = s.hi !== null ? [String(s.lo), String(s.hi)] : [String(s.lo)];
-  const margin = 14 * k;
-  const iconW = 40 * k;
-  const unitW = 0.62; // "kg" width in digit pitches
-  const sepW = 0.55;  // "/" or "–" width in target pitches
-  const tScale = 0.72;
-  const nTgt = tgt.reduce((n, t) => n + t.length, 0) + (tgt.length - 1) * sepW;
-  const units = val.length + 0.35 + (s.hi !== null ? unitW + 0.4 + nTgt * tScale : sepW + 0.2 + nTgt * tScale + 0.25 + unitW * tScale);
-  const avail = W - 2 * margin - iconW - 10 * k;
-  const pitch = Math.min(64 * k, avail / units);
-  const dh = Math.min(118 * k, pitch / 0.56);
-  const dw = pitch * 0.84;
-  const top = (H - 26 * k - dh) / 2;
-  let x = margin + iconW + 10 * k + Math.max(0, (avail - units * pitch) / 2);
-  for (const ch of val) { seg7(c, ch, x, top, dw, dh, lit, ghost); x += pitch; }
-  x += pitch * 0.35;
-  const dim = s.active ? 'rgba(160,255,200,0.85)' : 'rgba(255,205,170,0.85)';
-  const tp = pitch * tScale, tdh = dh * tScale, tdw = dw * tScale;
-  const ty = top + dh - tdh; // bottom-aligned with the value
-  const unit = (ux: number, uh: number): void => {
-    c.save();
-    c.fillStyle = lit;
-    c.shadowColor = lit;
-    c.shadowBlur = 6 * k;
-    c.font = `800 ${uh * 0.5}px ${MONO}`;
-    c.textAlign = 'left';
-    c.textBaseline = 'alphabetic';
-    c.fillText('kg', ux, top + dh);
-    c.restore();
-  };
-  const slash = (sx: number, color: string, dash: boolean): void => {
-    c.save();
-    c.fillStyle = color;
-    c.beginPath();
-    if (dash) {
-      c.rect(sx + tp * 0.08, ty + tdh * 0.46, tp * sepW * 0.7, tdh * 0.09);
-    } else {
-      const sw = tp * 0.14;
-      c.moveTo(sx + tp * sepW * 0.75, ty);
-      c.lineTo(sx + tp * sepW * 0.75 + sw, ty);
-      c.lineTo(sx + sw * 0.2, ty + tdh);
-      c.lineTo(sx - sw * 0.8, ty + tdh);
-      c.closePath();
+function ringGeometry(path: Path, in0: number, in1: number, z: number, fx: number, fy: number): THREE.BufferGeometry {
+  // where the ray from the centre in direction (fx, fy) leaves the outline: the terminal's side
+  interface P { x: number; y: number; mx: number; my: number }
+  const pts: P[] = path.map((p) => ({ x: p.x, y: p.y, mx: p.mx, my: p.my }));
+  const cut = (dx: number, dy: number): number => {
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i], b = pts[(i + 1) % pts.length];
+      const sa = a.x * dy - a.y * dx, sb = b.x * dy - b.y * dx;
+      if (sa * sb > 0 || sa === sb) continue;
+      const t = sa / (sa - sb);
+      const x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t;
+      if (x * dx + y * dy <= 0) continue;
+      if (t < 1e-6) return i;
+      if (t > 1 - 1e-6) return (i + 1) % pts.length;
+      pts.splice(i + 1, 0, { x, y, mx: a.mx + (b.mx - a.mx) * t, my: a.my + (b.my - a.my) * t });
+      return i + 1;
     }
-    c.fill();
-    c.restore();
+    return 0;
   };
-  if (s.hi === null) {
-    slash(x, dim, false);
-    x += tp * sepW + pitch * 0.2;
-    for (const ch of tgt[0]) { seg7(c, ch, x, ty, tdw, tdh, dim, ghost); x += tp; }
-    x += pitch * 0.25;
-    unit(x, tdh);
-  } else {
-    unit(x, dh * 0.85);
-    x += pitch * (unitW + 0.4);
-    tgt.forEach((t, i) => {
-      if (i > 0) { slash(x, dim, true); x += tp * sepW; }
-      for (const ch of t) { seg7(c, ch, x, ty, tdw, tdh, dim, ghost); x += tp; }
-    });
-  }
-  // cue: ▲ needs more, ▼ too much, ✓ within target
-  const under = s.value < s.lo;
-  const iconX = margin + iconW / 2, iconY = top + dh / 2, r = 15 * k;
-  c.fillStyle = lit;
-  c.strokeStyle = lit;
-  c.lineWidth = 6 * k;
-  c.lineCap = 'round';
-  c.lineJoin = 'round';
-  c.beginPath();
-  if (s.active) {
-    c.moveTo(iconX - r, iconY);
-    c.lineTo(iconX - r * 0.3, iconY + r * 0.7);
-    c.lineTo(iconX + r, iconY - r * 0.75);
-    c.stroke();
-  } else if (under) {
-    c.moveTo(iconX, iconY - r);
-    c.lineTo(iconX + r, iconY + r * 0.75);
-    c.lineTo(iconX - r, iconY + r * 0.75);
-    c.closePath();
-    c.fill();
-  } else {
-    c.moveTo(iconX, iconY + r);
-    c.lineTo(iconX + r, iconY - r * 0.75);
-    c.lineTo(iconX - r, iconY - r * 0.75);
-    c.closePath();
-    c.fill();
-  }
-  // fill bar: progress toward the minimum, or the window on a 0 … 1.25·hi scale
-  const bx = 16 * k, by = H - 26 * k, bw = W - 32 * k, bh = 10 * k;
-  c.fillStyle = 'rgba(255,255,255,0.08)';
-  c.fillRect(bx, by, bw, bh);
-  if (s.hi === null) {
-    const f = Math.max(0, Math.min(1, s.lo > 0 ? s.value / s.lo : 1));
-    c.fillStyle = accent;
-    c.shadowColor = accent;
-    c.shadowBlur = 10 * k;
-    c.fillRect(bx, by, bw * f, bh);
-  } else {
-    const span = Math.max(1, s.hi * 1.25);
-    const x0 = bx + (bw * s.lo) / span, x1 = bx + (bw * s.hi) / span;
-    c.fillStyle = 'rgba(56,224,123,0.35)';
-    c.fillRect(x0, by, Math.max(2, x1 - x0), bh);
-    const mx = bx + bw * Math.max(0, Math.min(1, s.value / span));
-    c.fillStyle = lit;
-    c.shadowColor = lit;
-    c.shadowBlur = 10 * k;
-    c.fillRect(mx - 3 * k, by - 5 * k, 6 * k, bh + 10 * k);
-  }
-  c.shadowBlur = 0;
+  const start = cut(fx, fy);
+  const ring = [...pts.slice(start), ...pts.slice(0, start)];
+  pts.length = 0;
+  pts.push(...ring);
+  cut(-fx, -fy);
+  pts.push(pts[0]);
+  const run = [0];
+  for (let i = 1; i < pts.length; i++) run.push(run[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
+  const half = run[run.length - 1] / 2;
+  const pos: number[] = [], uv: number[] = [], idx: number[] = [];
+  pts.forEach((p, i) => {
+    const u = run[i] <= half ? run[i] / half : (2 * half - run[i]) / half;
+    // dashes run symmetrically away from the terminal
+    const v = run[i] <= half ? run[i] : 2 * half - run[i];
+    for (const d of [in0, in1]) {
+      pos.push(p.x + p.mx * d, p.y + p.my * d, z);
+      uv.push(u, v);
+    }
+    if (i) idx.push(2 * i - 2, 2 * i, 2 * i + 1, 2 * i - 2, 2 * i + 1, 2 * i - 1);
+  });
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(pos.map((_, i) => (i % 3 === 2 ? 1 : 0)), 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  return g;
 }

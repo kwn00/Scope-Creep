@@ -6,7 +6,7 @@
  */
 import { type AABB, type Axis, type Solid, type WallPiece, isHostWall, wallBox, wallPieceOf } from './analyze';
 import { F, faceFrame, type Frame } from './batch';
-import { cylinder, type Ctx } from './ctx';
+import { cylinder, taken, type Ctx } from './ctx';
 
 interface Face {
   w: WallPiece;
@@ -137,7 +137,7 @@ export function buildWalls(ctx: Ctx): void {
   const faces: Face[] = [];
   for (const w of a.walls) {
     if (!isHostWall(w)) continue;
-    for (const n of [1, -1]) faces.push({ w, axis: w.axis, n, fc: w.c + (n * w.t) / 2 });
+    for (const n of [1, -1]) if (isHostWall(w, n)) faces.push({ w, axis: w.axis, n, fc: w.c + (n * w.t) / 2 });
   }
 
   if (ctx.q.fixtures) {
@@ -245,6 +245,7 @@ export function buildWalls(ctx: Ctx): void {
           };
           const probe: AABB = { x0: box.x0 - 0.04, x1: box.x1 + 0.04, y0: box.y0, y1: box.y1, z0: box.z0 - 0.04, z1: box.z1 + 0.04 };
           if (ctx.hitsPlaced(probe) || a.inZone(probe)) continue;
+          if (ctx.arch && (taken(ctx.arch.columns, probe) || taken(ctx.arch.walls, probe))) continue;
           done.add(key);
           cornerGuard(ctx, ex, ez, dx, dz, fy, gh);
           ctx.mark(box, 'cornerGuard');
@@ -268,6 +269,7 @@ export function buildWalls(ctx: Ctx): void {
         if (a.floorBelow(x, z, w.y1 - 1.5, w.y1 - 16) === null) continue;
         const c1 = fc + n * 0.004;
         const b = wallBox(w.axis, w.s0, w.s1, w.y1 - 0.016, w.y1, Math.min(fc, c1), Math.max(fc, c1));
+        if (ctx.arch && (taken(ctx.arch.cornice, b) || taken(ctx.arch.ceilings, b) || taken(ctx.arch.walls, b))) continue;
         const mask = w.axis === 'x' ? F.all & ~(n > 0 ? F.nz : F.pz) & ~F.py : F.all & ~(n > 0 ? F.nx : F.px) & ~F.py;
         ctx.B.aabb(gapKey, b.x0, b.y0, b.z0, b.x1, b.y1, b.z1, mask);
         ctx.count('shadowGap');
@@ -276,7 +278,7 @@ export function buildWalls(ctx: Ctx): void {
     // ── skirting caps
     const capKey = ctx.k('steel');
     for (const s of a.solids) {
-      if (s.mat !== 'trim' || !s.visible || s.rotated) continue;
+      if (s.mat !== 'trim' || !s.visible || s.rotated || ctx.hidden?.has(s.i)) continue;
       const b = s.b;
       const sx = b.x1 - b.x0, sy = b.y1 - b.y0, sz = b.z1 - b.z0;
       const t = Math.min(sx, sz);

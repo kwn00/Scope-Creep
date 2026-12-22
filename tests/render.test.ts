@@ -1,7 +1,9 @@
 /** Render module: everything that can be checked without a GPU. */
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import { DEFAULT_GRADE, whiteBalance } from '../src/render/grade';
+import { adaptation, DEFAULT_GRADE, whiteBalance } from '../src/render/grade';
+import { lodReady, MeshChunks } from '../src/render/chunks';
+import { buildLods, seamLock } from '../src/render/lod';
 import { MAX_FEATURE_LEVEL, QualityGovernor } from '../src/render/governor';
 import { wrapFragmentSource } from '../src/render/gbuffer';
 import { NOISE_SIZE, blueNoiseBytes, noisePhase } from '../src/render/noise';
@@ -186,6 +188,49 @@ describe('quality governor', () => {
   });
 });
 
+describe('governor started from a measurement', () => {
+  it('leaves fast machines alone and starts slow ones lower', () => {
+    const g = new QualityGovernor(0.6);
+    g.prime(6);
+    expect(g.state).toMatchObject({ scale: 1, featureLevel: 0 });
+    g.prime(16);
+    expect(g.scale).toBeLessThan(1);
+    expect(g.scale).toBeGreaterThan(0.6);
+    expect(g.featureLevel).toBe(0);
+    g.prime(45);
+    expect(g.scale).toBe(0.6);
+    expect(g.featureLevel).toBeGreaterThan(0);
+  });
+  it('still recovers when the measurement was too pessimistic', () => {
+    const g = new QualityGovernor(0.6);
+    g.prime(45);
+    for (let i = 0; i < 60 * 90; i++) g.update(8);
+    expect(g.state).toMatchObject({ scale: 1, featureLevel: 0 });
+  });
+});
+
+describe('chromatic adaptation', () => {
+  const apply = (m: number[], c: readonly number[]) => [0, 1, 2].map((r) => m[r * 3] * c[0] + m[r * 3 + 1] * c[1] + m[r * 3 + 2] * c[2]);
+  it('leaves everything alone under white light and at amount 0', () => {
+    for (const m of [adaptation([1, 1, 1], 1), adaptation([0.4, 0.4, 0.4], 0.6), adaptation([1.4, 0.9, 0.5], 0)]) {
+      const g = apply(m, [0.5, 0.2, 0.8]);
+      expect(g[0]).toBeCloseTo(0.5, 2);
+      expect(g[1]).toBeCloseTo(0.2, 2);
+      expect(g[2]).toBeCloseTo(0.8, 2);
+    }
+  });
+  it('turns a wall under warm bounce light towards white without a colour cast', () => {
+    const warm: [number, number, number] = [1.1, 0.99, 0.8];
+    const spread = (c: number[]) => (Math.max(...c) - Math.min(...c)) / lum(c);
+    const full = apply(adaptation(warm, 1), warm);
+    const part = apply(adaptation(warm, 0.6), warm);
+    expect(spread(full)).toBeLessThan(0.03);
+    expect(spread(part)).toBeLessThan(spread([...warm]) * 0.5);
+    expect(part[0]).toBeGreaterThan(part[1]); // still warm, still in the same order
+    expect(part[1]).toBeGreaterThan(part[2]);
+  });
+});
+
 describe('profiles and grade', () => {
   it('adds features tier by tier', () => {
     const { low, medium, high, ultra } = QUALITY_PROFILES;
@@ -197,5 +242,104 @@ describe('profiles and grade', () => {
   });
   it('has complete, finite defaults', () => {
     for (const [k, v] of Object.entries(DEFAULT_GRADE)) if (typeof v === 'number') expect(Number.isFinite(v), k).toBe(true);
+  });
+});
+
+describe('static meshes in pieces', () => {
+  /** 30 spheres in a 60 m row. */
+  const row = (): THREE.Mesh => {
+    const pos: number[] = [];
+    const nor: number[] = [];
+    const idx: number[] = [];
+    for (let k = 0; k < 30; k++) {
+      const g = new THREE.SphereGeometry(0.5, 32, 24).translate(k * 2, 1, 0);
+      const base = pos.length / 3;
+      pos.push(...(g.getAttribute('position').array as Float32Array));
+      nor.push(...(g.getAttribute('normal').array as Float32Array));
+      for (const i of g.index!.array) idx.push(i + base);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(nor), 3));
+    g.setIndex(new THREE.BufferAttribute(new Uint32Array(idx), 1));
+    return new THREE.Mesh(g, new THREE.MeshStandardMaterial());
+  };
+  const triangles = (index: ArrayLike<number>, start: number, count: number): string[] => {
+    const out: string[] = [];
+    for (let i = start; i < start + count; i += 3) out.push([index[i], index[i + 1], index[i + 2]].join());
+    return out;
+  };
+
+  it('draw every triangle exactly once, get coarser with distance and leave no trace', async () => {
+    await lodReady();
+    const m = row();
+    const parent = new THREE.Group().add(m);
+    parent.updateMatrixWorld(true);
+    const all = triangles(m.geometry.index!.array, 0, m.geometry.index!.count).sort();
+    const chunks = new MeshChunks([m], 'high', true);
+    const pieces = m.children as THREE.Mesh[];
+    expect(pieces.length).toBeGreaterThan(3);
+    expect(pieces.flatMap((p) => triangles(p.geometry.index!.array, p.geometry.drawRange.start, p.geometry.drawRange.count)).sort()).toEqual(all);
+    for (const p of pieces) expect(p.geometry.boundingSphere!.radius).toBeLessThan(16);
+    expect(m.layers.mask).toBe(0);
+
+    const camera = new THREE.PerspectiveCamera(75, 16 / 9, 0.03, 400);
+    camera.position.set(-1.5, 1, 0);
+    camera.updateMatrixWorld();
+    chunks.update(camera, 1080);
+    const count = (p: THREE.Mesh): number => p.geometry.drawRange.count;
+    const sorted = [...pieces].sort((a, b) => a.geometry.boundingBox!.min.x - b.geometry.boundingBox!.min.x);
+    expect(count(sorted[sorted.length - 1])).toBeLessThan(count(sorted[0]) * 0.6);
+    // the coarse index lists stay inside the shared buffer and its vertices
+    for (const p of pieces) {
+      const { start, count: n } = p.geometry.drawRange;
+      const I = p.geometry.index!;
+      expect(start + n).toBeLessThanOrEqual(I.count);
+      for (let i = start; i < start + n; i++) expect(I.getX(i)).toBeLessThan(m.geometry.getAttribute('position').count);
+    }
+    chunks.dispose();
+    expect(m.children).toHaveLength(0);
+    expect(m.layers.mask).toBe(1);
+    expect(m.geometry.getAttribute('position')).toBeDefined();
+  });
+
+  it('keep the seam between two colours in place on every level', async () => {
+    await lodReady();
+    // a flat sheet of 80 × 80 cells, red left of a zigzag, white right of it, vertices doubled along the seam
+    const N = 80, pos: number[] = [], att: number[] = [], idx: number[] = [];
+    const at = new Map<string, number>();
+    const red = (x: number, y: number): boolean => x < 40 + (Math.floor(y / 4) % 2 ? 3 : -3);
+    const v = (x: number, y: number, c: boolean): number => {
+      const k = `${x},${y},${c}`;
+      if (!at.has(k)) { at.set(k, pos.length / 3); pos.push(x * 0.01, y * 0.01, 0); att.push(0, 0, 1, 1, c ? 0 : 1, c ? 0 : 1, 0); }
+      return at.get(k)!;
+    };
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+      const c = red(x, y);
+      idx.push(v(x, y, c), v(x + 1, y, c), v(x + 1, y + 1, c), v(x, y, c), v(x + 1, y + 1, c), v(x, y + 1, c));
+    }
+    const job = { id: 0, position: new Float32Array(pos), attributes: new Float32Array(att), index: new Uint32Array(idx), pieces: [{ start: 0, count: idx.length }] };
+    const lock = seamLock(job.position, job.attributes, new Uint8Array(pos.length / 3));
+    expect(lock.reduce((s, x) => s + x, 0)).toBeGreaterThan(80);
+    const { levels: [levels] } = buildLods(job);
+    expect(levels.length).toBeGreaterThan(0);
+    for (const l of levels) {
+      const area = [0, 0];
+      for (let i = 0; i < l.index.length; i += 3) {
+        const [a, b, c] = [l.index[i] * 3, l.index[i + 1] * 3, l.index[i + 2] * 3];
+        area[att[(a / 3) * 7 + 4] ? 1 : 0] += Math.abs((pos[b] - pos[a]) * (pos[c + 1] - pos[a + 1]) - (pos[c] - pos[a]) * (pos[b + 1] - pos[a + 1])) / 2;
+      }
+      expect(area[0]).toBeCloseTo(0.32, 2);
+      expect(area[1]).toBeCloseTo(0.32, 2);
+    }
+  });
+
+  it('leave small, blended and grouped meshes alone', () => {
+    const small = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
+    const glass = row();
+    (glass.material as THREE.Material).transparent = true;
+    const c = new MeshChunks([small, glass], 'low', true);
+    expect(c.stats.meshes).toBe(0);
+    c.dispose();
   });
 });

@@ -28,6 +28,7 @@ uniform highp sampler2D tDepth;
 uniform sampler2D tHistory;
 uniform highp sampler2D tVelocity;
 uniform highp sampler2D tPrevZ;
+uniform highp sampler2D tNormal;  // z = −2: a picture of far away things (the view through a window pane)
 uniform mat4 uReproject;       // current clip (no jitter) → previous clip
 uniform vec2 uJitter;          // internal pixels
 uniform vec2 uInSize;
@@ -95,7 +96,9 @@ void main() {
   vec3 cur = acc / max(wsum, 1e-5);
   float curW = clamp(wsum * (SHARPNESS / 3.14159), 0.02, 1.0);
 
-  // motion of this pixel
+  // motion of this pixel; what a window shows is far behind the pane it is painted on and moves like it
+  bool outside = texelFetch(tNormal, pBest, 0).z < -1.5;
+  if (outside) zBest = 0.99995;
   vec4 pc = uReproject * vec4(vUv * 2.0 - 1.0, zBest * 2.0 - 1.0, 1.0);
   vec2 huv = pc.xy / pc.w * 0.5 + 0.5;
   bool dyn = false;
@@ -124,7 +127,7 @@ void main() {
   float speed = length(mv);
 
   // hidden last frame? everything around the old position was clearly in front of this surface
-  if (uHasPrevZ > 0.5 && !dyn && speed > 0.5) {
+  if (uHasPrevZ > 0.5 && !dyn && !outside && speed > 0.5) {
     vec2 hp = huv * uPrevHalf - 0.5;
     ivec2 b = ivec2(floor(hp));
     ivec2 hm = ivec2(uPrevHalf + 0.5) - 1;
@@ -161,6 +164,7 @@ export interface TAAFrame {
   current: THREE.WebGLRenderTarget;
   depth: THREE.Texture;
   velocity: THREE.Texture | null;
+  normal: THREE.Texture;
   prevZ: THREE.Texture | null;
   prevInW: number;
   prevInH: number;
@@ -179,7 +183,7 @@ export class TAAPass {
   constructor() {
     this.hist = [makeTarget('sc:taaA'), makeTarget('sc:taaB')];
     this.mat = passMaterial('sc:taa', TAA_FRAG, {
-      tCurrent: { value: null }, tDepth: { value: null }, tHistory: { value: null }, tVelocity: { value: null }, tPrevZ: { value: null },
+      tCurrent: { value: null }, tDepth: { value: null }, tHistory: { value: null }, tVelocity: { value: null }, tPrevZ: { value: null }, tNormal: { value: null },
       uReproject: { value: new THREE.Matrix4() }, uJitter: { value: new THREE.Vector2() },
       uInSize: { value: new THREE.Vector2(1, 1) }, uOutSize: { value: new THREE.Vector2(1, 1) }, uPrevHalf: { value: new THREE.Vector2(1, 1) },
       uExposure: { value: 1 }, uHasVelocity: { value: 0 }, uHasPrevZ: { value: 0 }, uAccumulate: { value: 0 }, uReset: { value: 1 },
@@ -200,6 +204,7 @@ export class TAAPass {
     u.tCurrent.value = f.current.texture;
     u.tDepth.value = f.depth;
     u.tHistory.value = this.hist[this.index].texture;
+    u.tNormal.value = f.normal;
     u.tVelocity.value = f.velocity;
     u.uHasVelocity.value = f.velocity ? 1 : 0;
     u.tPrevZ.value = f.prevZ;

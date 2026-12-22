@@ -10,91 +10,80 @@ def pick(g, weights, n):
 
 # ───────────────────────────── carpet ─────────────────────────────
 
-def carpet_tile(t: Tile, seed: int, yarns, weights, gauge=3.9, stitch=3.5):
+def carpet(n: int = 1024, ss: int = 4, seed: int = 21):
     """
-    One 500 mm tile of textured loop pile, tufting rows along v. Every loop is a small yarn arch with its own
-    height and yarn colour; rows alternate high / low in a slow random structure like a real multi-level loop.
+    Dense low loop pile, 0.4 m, near white (tinted): tenth-gauge rows along v, every loop a tight arch of heathered
+    yarn, two pile heights in a small tufted figure. The runtime cuts it into 500 mm tiles laid quarter-turned.
     """
+    m = 400.0
+    t = Tile(n, n, m, m); T = t.scaled(ss)
+    nr, ns = 156, 136                                     # 2.56 mm rows, 2.94 mm stitches
+    gx, sy = m / nr, m / ns
     g = rng(seed)
-    nr, ns = round(t.mw / gauge), round(t.mh / stitch)
-    gx, sy = t.mw / nr, t.mh / ns
-    ci, cj = np.meshgrid(np.arange(nr), np.arange(ns))
-    ci, cj = ci.ravel(), cj.ravel()
-    n = ci.size
-    cx = (ci + 0.5) * gx + g.normal(0, 0.28, n)
-    cy = (cj + 0.5 + 0.5 * (ci % 2)) * sy + g.normal(0, 0.3, n)
-    # structure: soft organic high / low areas, a few stitches long and one or two rows wide
-    st = Tile(nr, ns, t.mw, t.mh)
-    struct = noise(st, seed + 1, 7, 42, 0.5, 2.2, math.pi / 2)[cj, ci]
-    level = np.clip(0.5 + 0.42 * struct, 0, 1)
-    z = 2.2 + 1.5 * level + g.normal(0, 0.16, n)
-    # yarn colours come in runs along a row (space-dyed), interrupted by single loops
-    run = equalise(noise(st, seed + 2, 7, 70, 0.7, 3.5, math.pi / 2))[cj, ci]
-    run = np.abs(run + g.normal(0, 0.16, n)) % 2
-    run = np.minimum(np.where(run > 1, 2 - run, run), 0.9999)
-    cum = np.cumsum(np.array(weights) / np.sum(weights))
-    yarn = np.searchsorted(cum, run)
+    ci, cj = np.meshgrid(np.arange(nr), np.arange(ns)); ci, cj = ci.ravel(), cj.ravel()
+    k = ci.size
+    cx = (ci + 0.5) * gx + g.normal(0, 0.10, k)
+    cy = (cj + 0.5 + 0.5 * (ci % 2)) * sy + g.normal(0, 0.14, k)
+    st = Tile(nr, ns, m, m)
+    # figure: short bars, two rows wide, high and low
+    bar = noise(Tile(nr // 2, ns, m, m), seed + 1, 6, 30, 0.3, 1.0)[cj, np.minimum(ci // 2, nr // 2 - 1)]
+    level = (bar > 0.35).astype(float)
+    z = 2.0 + 0.55 * level + g.normal(0, 0.09, k)
     lines, zs = [], []
-    a = g.normal(math.pi / 2, 0.2, n)
-    L = sy * 0.62
-    for i in range(n):
+    a = g.normal(math.pi / 2, 0.10, k)
+    L = sy * 0.60
+    for i in range(k):
         dx, dy = math.cos(a[i]) * L, math.sin(a[i]) * L
-        lines.append(np.array([[cx[i] - dx, cy[i] - dy], [cx[i] - dx * 0.4, cy[i] - dy * 0.4], [cx[i] + dx * 0.45, cy[i] + dy * 0.45], [cx[i] + dx, cy[i] + dy]]))
-        zs.append(np.array([z[i] - 1.5, z[i] - 0.1, z[i], z[i] - 1.1]))
-    h, tag = strokes(t, lines, rad=g.normal(1.42, 0.1, n), z=zs)
+        lines.append(np.array([[cx[i] - dx, cy[i] - dy], [cx[i] - dx * 0.45, cy[i] - dy * 0.45], [cx[i] + dx * 0.45, cy[i] + dy * 0.45], [cx[i] + dx, cy[i] + dy]]))
+        zs.append(np.array([z[i] - 1.25, z[i] - 0.08, z[i], z[i] - 0.95]))
+    h, tag = strokes(T, lines, rad=g.normal(1.22, 0.05, k), z=zs)
     base = tag < 0
-    h = np.maximum(h, 0.6)
-    tag = np.where(base, 0, tag)
-    # ply twist: diagonal creases across each loop
-    x, y = t.grid()
-    tw = np.sin((x * 0.9 + y * 1.0) * TAU / 1.25 + (tag * 2.399) % TAU)
-    fz = noise(t, seed + 3, 0.3, 1.4, 0.2)
-    h = h + 0.1 * tw + 0.1 * fz
-    yl = np.stack([hexc(c) for c in yarns])
-    tone = np.exp(g.normal(0, 0.12, n))
-    col = yl[yarn][tag] * (tone[tag] * (1 + 0.1 * tw + 0.08 * fz))[..., None]
-    return h.astype(F), col.astype(F), level[tag].astype(F)
+    h = np.maximum(h, 0.7); tag = np.where(base, 0, tag)
+    x, y = T.grid()
+    tw = np.sin((x * 1.0 + y * 0.8) * TAU / 0.95 + (tag * 2.399) % TAU)
+    fz = noise(T, seed + 3, 0.25, 1.1, 0.2)
+    h = h + 0.055 * tw + 0.05 * fz
+    # yarn: a dark, a mid and a light end twisted together; single loops show more of one
+    yn = g.normal(0, 1, k)
+    tone = 0.80 + 0.045 * yn + 0.05 * level - 0.13 * (g.random(k) < 0.05) + 0.11 * (g.random(k) < 0.05)
+    cav = np.clip((h - 1.0) / 2.1, 0, 1)
+    c = tone[tag] * (1 + 0.07 * tw + 0.05 * fz) * (0.30 + 0.70 * cav ** 0.7)
+    O = ao(h.astype(F), T, 3.2, dirs=8, steps=4)
+    nn = normal(h.astype(F), T, 0.60)
+    rough = np.full(T.shape, 0.93, F) - 0.04 * cav
+    al = np.ones(T.shape + (3,), F) * np.clip(c, 0, 1).astype(F)[..., None]
+    return dict(tile=t, albedo=down(al, ss), normal=down(nn, ss), rough=down(rough, ss), ao=down(O, ss), height=down(h.astype(F), ss))
 
 
-CARPET_YARNS = ["#5e6067", "#8f8b84", "#777980", "#a8a298", "#6f8686"]
-CARPET_W = [0.2, 0.33, 0.26, 0.18, 0.03]
-
-
-def carpet(n: int = 2048, ss: int = 3, seed: int = 21):
-    """2 x 2 m: sixteen 500 mm loop-pile tiles laid quarter-turned (rows alternate direction)."""
-    t = Tile(n, n, 2000, 2000)
-    k = 4
-    q = n // k
-    A = np.zeros((n, n, 3), F); N_ = np.zeros((n, n, 3), F); H = np.zeros((n, n), F); O = np.zeros((n, n), F); R = np.zeros((n, n), F)
+def plush(n: int = 1024, ss: int = 3, seed: int = 26):
+    """Cut-pile saxony, 0.5 m, near white (tinted): tips of twisted yarn standing close, leaning in drifts, soft hollows between."""
+    m = 500.0
+    t = Tile(n, n, m, m); T = t.scaled(ss)
     g = rng(seed)
-    ct = Tile(q * ss, q * ss, 500, 500)
-    x, y = ct.grid()
-    for j in range(k):
-        for i in range(k):
-            h, c, lv = carpet_tile(ct, seed * 50 + j * k + i, CARPET_YARNS, CARPET_W)
-            # tile edge: a hairline joint where the pile parts slightly
-            e = np.minimum(np.minimum(x, 500 - x), np.minimum(y, 500 - y)) + 0.35 * noise(ct, seed + 90 + i, 3, 20, 0.6)
-            seam = smooth(2.2, 0.2, e)
-            h = h * (1 - 0.45 * seam)
-            occ = ao(h, ct, 4.5, dirs=8, steps=4)
-            nn = normal(h, ct, 0.62)
-            # cavity: yarn deep between the loops is dark
-            c = c * (0.34 + 0.66 * np.clip((h - 0.9) / 2.3, 0, 1) ** 0.8)[..., None] * (1 - 0.3 * seam)[..., None]
-            c = c * (math.exp(g.normal(0, 0.022)))
-            # pile lean: tiles catch the light differently depending on how they were laid
-            lean = 0.055 + g.normal(0, 0.012)
-            nn[..., 1] += lean
-            if (i + j) % 2:
-                h, occ, lv = np.rot90(h), np.rot90(occ), np.rot90(lv)
-                c = np.rot90(c)
-                nn = np.rot90(nn)
-                nn = np.stack([nn[..., 1], -nn[..., 0], nn[..., 2]], -1)
-            ys, xs = slice(j * q, (j + 1) * q), slice(i * q, (i + 1) * q)
-            A[ys, xs] = down(c, ss); N_[ys, xs] = down(nn, ss); H[ys, xs] = down(h, ss); O[ys, xs] = down(occ, ss)
-            R[ys, xs] = down(0.95 - 0.07 * lv, ss)
-    # traffic: very soft tonal drift
-    A = A * (1 + 0.035 * noise(t, seed + 5, 150, 900, 1.0))[..., None]
-    return dict(tile=t, albedo=np.clip(A, 0, 1), normal=N_, rough=R, ao=O, height=H)
+    p = poisson(T, 2.7, seed, 1)
+    k = len(p)
+    lx, ly = noise(T, seed + 1, 18, 120, 1.2), noise(T, seed + 2, 18, 120, 1.2)
+    ix, iy = (p[:, 0] / T.dx).astype(int) % T.w, (p[:, 1] / T.dy).astype(int) % T.h
+    lean = np.stack([lx[iy, ix], ly[iy, ix] + 1.0], -1) * 1.0 + g.normal(0, 0.45, (k, 2))
+    z = 5.0 + g.normal(0, 0.55, k)
+    lines, zs = [], []
+    for i in range(k):
+        s = np.linspace(0, 1, 4)[:, None]
+        lines.append(p[i] + lean[i] * s * (0.35 + 0.35 * s))
+        zs.append(z[i] - 2.4 * (1 - s[:, 0]) ** 1.5)
+    h, tag = strokes(T, lines, rad=g.normal(1.12, 0.10, k), z=zs)
+    tag = np.where(tag < 0, 0, tag); h = np.maximum(h, 1.6)
+    x, y = T.grid()
+    tw = np.sin((x + y * 0.6) * TAU / 0.8 + (tag * 2.399) % TAU)
+    fz = noise(T, seed + 3, 0.3, 1.2, 0.3)
+    h = h + 0.10 * tw + 0.12 * fz
+    cav = np.clip((h - 2.4) / 3.6, 0, 1)
+    drift = noise(T, seed + 4, 12, 90, 1.1)
+    c = (0.83 + 0.05 * g.normal(0, 1, k)[tag] + 0.03 * drift) * (0.36 + 0.64 * cav ** 0.8) * (1 + 0.05 * tw)
+    O = ao(h.astype(F), T, 4, dirs=8, steps=4)
+    nn = normal(blur(h.astype(F), T, 0.25), T, 0.42)
+    al = np.ones(T.shape + (3,), F) * np.clip(c, 0, 1).astype(F)[..., None]
+    return dict(tile=t, albedo=down(al, ss), normal=down(nn, ss), rough=down(np.full(T.shape, 0.95, F), ss), ao=down(O, ss), height=down(h.astype(F), ss))
 
 
 # ───────────────────────────── woven upholstery ─────────────────────────────
@@ -196,23 +185,24 @@ def velvet(n: int = 512, ss: int = 2, seed: int = 221):
     return dict(tile=t, albedo=down(c, ss), normal=down(nn, ss), rough=down(np.clip(0.80 + 0.05 * lx + 0.03 * fine, 0, 1).astype(F), ss), ao=np.ones(t.shape, F), height=down(fine, ss))
 
 
-def felt(n: int = 512, ss: int = 3, seed: int = 226):
-    """Pressed PET acoustic felt: matted fibres, melange of light and dark strands."""
+def felt(n: int = 1024, ss: int = 2, seed: int = 226):
+    """Pressed PET acoustic felt, 0.3 m: a mat of long thin fibres, melange of light, mid and dark strands, slightly pilled."""
     m = 300.0
     t = Tile(n, n, m, m); T = t.scaled(ss)
-    g = rng(seed)
-    k = 26000
-    L = fibre_lines(T, k, (4, 16), 0.22, seed, seg=6)
-    zz = [np.full(7, z) for z in rng(seed + 40).uniform(0, 1.0, k)]
-    h, tag = strokes(T, L, 0.16, z=zz)
+    g = rng(seed + 77)                                # not the stream that places the fibres
+    k = 52000
+    L = fibre_lines(T, k, (6, 26), 0.20, seed, seg=7)
+    zz = [np.full(8, z) for z in rng(seed + 40).uniform(0, 0.9, k)]
+    h, tag = strokes(T, L, g.uniform(0.10, 0.17, k), z=zz)
     h = np.maximum(h, 0)
-    tone = g.normal(0, 0.10, k) + np.where(g.random(k) < 0.08, -0.32, 0)
-    v = 0.86 * (1 + tone[np.maximum(tag, 0)]) * (0.72 + 0.28 * np.clip(h, 0, 1))
+    u = g.random(k)
+    tone = g.normal(0, 0.07, k) + np.where(u < 0.13, -0.42, 0) + np.where(u > 0.90, 0.17, 0)
+    v = 0.80 * (1 + tone[np.maximum(tag, 0)]) * (0.62 + 0.38 * np.clip(h, 0, 1) ** 0.8)
     clump = noise(T, seed + 2, 6, 60, 0.9)
-    v = v * (1 + 0.03 * clump)
-    H = 0.35 * h + 0.10 * clump
+    v = v * (1 + 0.035 * clump)
+    H = 0.26 * h + 0.12 * clump
     c = np.repeat(np.clip(v, 0, 1)[..., None], 3, -1).astype(F)
-    return dict(tile=t, albedo=down(c, ss), normal=down(normal(H.astype(F), T, 0.55), ss), rough=np.full(t.shape, 0.96, F), ao=down(ao(H.astype(F), T, 1.4, 1, 8, 4), ss), height=down(H.astype(F), ss))
+    return dict(tile=t, albedo=down(c, ss), normal=down(normal(H.astype(F), T, 0.45), ss), rough=np.full(t.shape, 0.96, F), ao=down(ao(H.astype(F), T, 1.4, 1, 8, 4), ss), height=down(H.astype(F), ss))
 
 
 def leather(n: int = 1024, ss: int = 2, seed: int = 231):

@@ -50,7 +50,7 @@ fn rect_light_analytic() {
         let mut s = scene(vec![mat("black", 0.0, 0.0), mat("panel", 0.0, 4.0)]);
         s.meshes.push(quad(Role::Occluder, v3(-20.0, 0.0, 20.0), v3(20.0, 0.0, 20.0), v3(20.0, 0.0, -20.0), v3(-20.0, 0.0, -20.0), 0));
         if virt {
-            s.lights.push(JLight { kind: "rect".into(), pos: c.arr(), dir: None, right: None, size: Some([1.2, 0.6]), color: [1.0; 3], intensity: 4.0, angle: None, penumbra: None, radius: None });
+            s.lights.push(JLight { kind: "rect".into(), pos: c.arr(), dir: None, right: None, size: Some([1.2, 0.6]), color: [1.0; 3], intensity: 4.0, angle: None, penumbra: None, radius: None, profile: None });
         } else {
             s.meshes.push(quad(Role::Occluder, q[0], q[1], q[2], q[3], 1));
             assert!(s.meshes[1].nrm[0].y < -0.99);
@@ -76,7 +76,7 @@ fn rect_light_analytic() {
 fn point_and_spot() {
     let mut s = scene(vec![mat("black", 0.0, 0.0)]);
     s.meshes.push(quad(Role::Occluder, v3(-20.0, 0.0, 20.0), v3(20.0, 0.0, 20.0), v3(20.0, 0.0, -20.0), v3(-20.0, 0.0, -20.0), 0));
-    let light = |kind: &str| JLight { kind: kind.into(), pos: [0.0, 2.0, 0.0], dir: None, right: None, size: None, color: [1.0, 0.5, 0.25], intensity: 8.0, angle: Some(40.0), penumbra: Some(0.2), radius: Some(0.02) };
+    let light = |kind: &str| JLight { kind: kind.into(), pos: [0.0, 2.0, 0.0], dir: None, right: None, size: None, color: [1.0, 0.5, 0.25], intensity: 8.0, angle: Some(40.0), penumbra: Some(0.2), radius: Some(0.02), profile: None };
     s.lights.push(light("point"));
     let up = v3(0.0, 1.0, 0.0);
     let (l, _) = l0(&s, v3(1.0, 0.0, 0.0), up, 512, 1.0, false);
@@ -154,7 +154,7 @@ fn energy_is_conserved() {
     let mut s = scene(vec![mat("black", 0.0, 0.0), mat("panel", 0.0, 5.0)]);
     s.meshes.push(cube(Role::Occluder, v3(-2.0, 0.0, -1.5), v3(2.0, 3.0, 1.5), 0, true));
     s.meshes.push(cube(Role::Occluder, v3(-0.3, 1.4, -0.3), v3(0.3, 1.5, 0.3), 1, false));
-    s.lights.push(JLight { kind: "point".into(), pos: [1.2, 2.0, 0.5], dir: None, right: None, size: None, color: [1.0; 3], intensity: 2.0, angle: None, penumbra: None, radius: Some(0.0) });
+    s.lights.push(JLight { kind: "point".into(), pos: [1.2, 2.0, 0.5], dir: None, right: None, size: None, color: [1.0; 3], intensity: 2.0, angle: None, penumbra: None, radius: Some(0.0), profile: None });
     let w = World::new(&s);
     let lights = Lights::new(&w, &s.lights);
     let t = Tracer { w: &w, lights: &lights, cache: None, near: 0.0, max_depth: 2 };
@@ -262,4 +262,109 @@ fn light_tree_probabilities_sum_to_one() {
         }
     }
     assert!(kept > 0.75, "the tree wastes {:.0} % of the samples", 100.0 - kept * 100.0);
+}
+
+#[test]
+fn spot_profiles_have_their_shape() {
+    use crate::lights::Profile::*;
+    // peak near one, dark at the edge, never negative
+    for p in [Spot, Scallop, Par, Bulkhead, Ring, Gobo, Blinds] {
+        let mut top = 0.0f32;
+        for i in 0..200 {
+            for j in 0..32 {
+                let x = i as f32 / 199.0;
+                let (s, c) = (j as f32 * 0.19635).sin_cos();
+                let v = p.eval(x, x * c, x * s);
+                assert!((0.0..=1.35).contains(&v), "{p:?} {x} {v}");
+                top = top.max(v);
+            }
+        }
+        assert!(top > 0.6, "{p:?} {top}");
+        assert!(p.eval(1.0, 1.0, 0.0) < 0.05, "{p:?}");
+    }
+    assert!(Scallop.eval(0.83, 0.83, 0.0) > Scallop.eval(0.5, 0.5, 0.0) * 1.6);
+    assert!(Spot.eval(0.0, 0.0, 0.0) > Spot.eval(0.6, 0.6, 0.0) * 3.0);
+}
+
+/// A narrow room: saturated orange left wall, cobalt right wall, white rest.
+fn painted() -> Scene {
+    let mut s = scene(vec![mat("white", 0.8, 0.0), mat("orange", 0.4, 0.0), mat("cobalt", 0.4, 0.0), mat("panel", 0.0, 6.0)]);
+    s.mats[1].albedo = v3(0.75, 0.22, 0.03);
+    s.mats[2].albedo = v3(0.03, 0.09, 0.55);
+    let mut room = cube(Role::Occluder, v3(-1.5, 0.0, -2.0), v3(1.5, 3.0, 2.0), 0, true);
+    (room.mat[0], room.mat[1]) = (2, 2); // +x
+    (room.mat[2], room.mat[3]) = (1, 1); // -x
+    s.meshes.push(room);
+    let mut panel = cube(Role::Occluder, v3(-0.3, 2.95, -0.6), v3(0.3, 2.98, 0.6), 0, false);
+    (panel.mat[6], panel.mat[7]) = (3, 3);
+    s.meshes.push(panel);
+    s
+}
+
+#[test]
+fn saturated_walls_bleed_into_the_room() {
+    let s = painted();
+    let up = v3(0.0, 1.0, 0.0);
+    let (left, right, mid) = (v3(-1.35, 0.0, 0.3), v3(1.35, 0.0, 0.3), v3(0.0, 0.0, 0.3));
+    for p in [left, right, mid] {
+        let (a, _) = l0(&s, p, up, 32768, 1.0, false);
+        let (b, _) = l0(&s, p, up, 32768, 1.0, true);
+        // every channel on its own: a cache that only gets the brightness right would grey out the room
+        for k in 0..3 {
+            close(b[k], a[k], 0.025, "colour channel");
+        }
+    }
+    let (l, _) = l0(&s, left, up, 16384, 1.0, true);
+    let (r, _) = l0(&s, right, up, 16384, 1.0, true);
+    let (m, _) = l0(&s, mid, up, 16384, 1.0, true);
+    println!("floor next to orange {l:?}, middle {m:?}, next to cobalt {r:?}");
+    assert!(l.x / l.z > 1.2 * (m.x / m.z), "orange does not reach the floor");
+    assert!(r.z / r.x > 1.12 * (m.z / m.x), "cobalt does not reach the floor");
+}
+
+#[test]
+fn slats_in_front_of_a_coloured_wall() {
+    // 3 cm slats with 3 cm gaps, 3 cm deep: thinner than any cell of the cache
+    let mut s = painted();
+    s.mats.push(mat("oak", 0.45, 0.0));
+    for i in 0..50 {
+        let z = -1.5 + i as f32 * 0.06;
+        s.meshes.push(cube(Role::Occluder, v3(-1.5, 0.0, z), v3(-1.47, 3.0, z + 0.03), 4, false));
+    }
+    // in a gap on the wall, on the front of a slat, on its flank
+    for (p, n) in [(v3(-1.5, 1.3, 0.045 - 0.0), v3(1.0, 0.0, 0.0)), (v3(-1.47, 1.3, 0.015), v3(1.0, 0.0, 0.0)), (v3(-1.485, 1.3, 0.03), v3(0.0, 0.0, 1.0))] {
+        let (a, _) = l0(&s, p, n, 32768, 1.0, false);
+        let (b, _) = l0(&s, p, n, 32768, 1.0, true);
+        for k in 0..3 {
+            close(b[k], a[k], 0.04, "between the slats");
+        }
+    }
+}
+
+#[test]
+fn hundreds_of_tiny_lamps_are_not_noisier_than_one_panel() {
+    // 400 festoon bulbs of 3 cm: what each contributes is tiny, all of them together light the room
+    let mut s = scene(vec![mat("white", 0.6, 0.0), mat("bulb", 0.0, 60.0)]);
+    s.meshes.push(cube(Role::Occluder, v3(-5.0, 0.0, -5.0), v3(5.0, 4.0, 5.0), 0, true));
+    for i in 0..400 {
+        let (x, z) = ((i % 20) as f32 * 0.45 - 4.3, (i / 20) as f32 * 0.45 - 4.3);
+        s.meshes.push(cube(Role::Occluder, v3(x, 3.5, z), v3(x + 0.03, 3.53, z + 0.03), 1, false));
+    }
+    let up = v3(0.0, 1.0, 0.0);
+    let w = World::new(&s);
+    let lights = Lights::new(&w, &s.lights);
+    let cache = Cache::build(&w, &lights, 20_000, 128, 64);
+    let t = Tracer { w: &w, lights: &lights, cache: Some(&cache), near: 0.4, max_depth: 8 };
+    // spread of independent estimates with the samples a lightmap texel gets at first
+    let est: Vec<f32> = (0..64)
+        .map(|k| {
+            let mut a = Accum::default();
+            gather(&t, up, 0, 96, 0.75, 1000 + k, |_, _| Some(v3(0.3, EPS, 0.2)), &mut a);
+            a.l0.lum() / 96.0
+        })
+        .collect();
+    let m = est.iter().sum::<f32>() / 64.0;
+    let sd = (est.iter().map(|e| (e - m).powi(2)).sum::<f32>() / 63.0).sqrt();
+    println!("mean {m:.3}, spread {:.1} %", sd / m * 100.0);
+    assert!(sd / m < 0.08, "{} %", sd / m * 100.0);
 }

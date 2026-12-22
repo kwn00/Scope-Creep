@@ -114,6 +114,40 @@ function carGeometry(): THREE.BufferGeometry {
   out.setIndex(idx);
   return out;
 }
+/** A crown out of lumps: a sphere pushed in and out, with normals that keep the lumps soft. */
+function crownGeometry(): THREE.BufferGeometry {
+  const g = new THREE.IcosahedronGeometry(1, 3);
+  const p = g.getAttribute('position') as THREE.BufferAttribute;
+  const n = g.getAttribute('normal') as THREE.BufferAttribute;
+  const lobes = [[0.1, 0.75, 0.1, 0.62], [0.62, 0.25, 0.2, 0.56], [-0.55, 0.3, 0.35, 0.58], [-0.2, 0.2, -0.65, 0.57], [0.4, 0.1, -0.5, 0.52], [0.1, -0.15, 0.62, 0.55], [-0.6, -0.15, -0.25, 0.5], [0.0, -0.1, 0.0, 0.62]];
+  const v = new THREE.Vector3();
+  const c = new THREE.Vector3();
+  const m = new THREE.Vector3();
+  for (let i = 0; i < p.count; i++) {
+    v.fromBufferAttribute(p, i).normalize();
+    // farthest intersection of the direction with the union of lobes
+    let best = 0.3;
+    m.copy(v);
+    for (const [x, y, z, r] of lobes) {
+      c.set(x, y, z);
+      const b = v.dot(c);
+      const d = b * b - c.lengthSq() + r * r;
+      if (d <= 0) continue;
+      const t = b + Math.sqrt(d);
+      if (t > best) {
+        best = t;
+        m.copy(v).multiplyScalar(t).sub(c).normalize();
+      }
+    }
+    const k = best * (1 + 0.07 * Math.sin(v.x * 23 + v.y * 17) * Math.sin(v.z * 19 + v.y * 29));
+    p.setXYZ(i, v.x * k, v.y * k, v.z * k);
+    m.lerp(v, 0.35).normalize();
+    n.setXYZ(i, m.x, m.y, m.z);
+  }
+  g.deleteAttribute('uv');
+  return g;
+}
+
 function geos(): NonNullable<typeof baseGeo> {
   if (baseGeo) return baseGeo;
   const box = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
@@ -122,7 +156,7 @@ function geos(): NonNullable<typeof baseGeo> {
   const cone = new THREE.ConeGeometry(0.5, 1, 12, 1, true).translate(0, 0.5, 0);
   const pyramid = new THREE.ConeGeometry(0.7071, 1, 4, 1).rotateY(Math.PI / 4).translate(0, 0.5, 0);
   const sphere = new THREE.SphereGeometry(0.5, 20, 12);
-  const tree = new THREE.IcosahedronGeometry(1, 1);
+  const tree = crownGeometry();
   const treeLo = new THREE.IcosahedronGeometry(1, 0);
   const octa = new THREE.OctahedronGeometry(0.5, 0);
   const car = carGeometry();
@@ -141,7 +175,7 @@ const WALLS = {
   frame: ['#d4d9dc', '#aeb5ba', '#e8eae8', '#7d858c', '#3c4248'].map(C),
   accent: ['#5fa8a0', '#d9826a', '#e5b86a'].map(C),
 };
-const GLASS = ['#4f8f92', '#4d76a6', '#6c8aa3', '#6f9a8e', '#8a7458', '#a9b6bf', '#3c4b5c', '#5b7d8f'].map(C);
+const GLASS = ['#5d8486', '#587190', '#71838f', '#75897f', '#8a7458', '#a5abae', '#454c55', '#64767f', '#7f8488'].map(C);
 
 function pick<T>(r: () => number, a: readonly T[]): T {
   return a[Math.floor(r() * a.length) % a.length];

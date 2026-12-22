@@ -15,6 +15,7 @@
  * ≈ 0.15 ms each where they matter (distance early-out).
  */
 import * as THREE from 'three';
+import { translucencyOf } from './translucency';
 
 export const MAX_OCCLUDERS = 8;
 /** Zones + one for the whole level. */
@@ -216,7 +217,7 @@ float giOcclusion( vec3 p, vec3 n, vec3 L1 ) {
     vis *= 1.0 - giBlock( i, p, axis, s ) * R.y * smoothstep( 90.0, 40.0, x );
   }
   // a little more than physical: where a prop stands or hovers is the main depth cue of the game
-  return pow( vis, 1.35 );
+  return pow( vis, 1.5 );
 }
 
 /* ── reflection probes ──────────────────────────────────────────────────────────────────────── */
@@ -334,15 +335,26 @@ const MAPS = /* glsl */ `
   {
     // L1 → irradiance without negative lobes (Geomerics)
     float r = min( length( giD ), 0.98 );
-    float q = 0.5 + 0.5 * dot( giD / max( r, 1e-3 ), giN );
+    float c = dot( giD / max( r, 1e-3 ), giN );
     float a = ( 1.0 - r ) / ( 1.0 + r );
     float e = 1.0 + 2.0 * r;
-    giL *= a + ( 1.0 - a ) * ( e + 1.0 ) * pow( max( q, 1e-4 ), e );
+    float front = a + ( 1.0 - a ) * ( e + 1.0 ) * pow( max( 0.5 + 0.5 * c, 1e-4 ), e );
+    #ifdef SC_TRANS
+      front = mix( front, a + ( 1.0 - a ) * ( e + 1.0 ) * pow( max( 0.5 - 0.5 * c, 1e-4 ), e ), SC_TRANS );
+    #endif
+    giL *= front;
   }
   #else
   {
+    // sheets show the same light on both sides (that is what is baked): bumps bend it on the side it was baked for
+    vec3 giNb = dot( giN, giNg ) < 0.0 ? - giN : giN;
     float k = 1.25;
-    giL *= clamp( ( 1.0 + k * dot( giD, giN ) ) / max( 1.0 + k * dot( giD, giNg ), 0.25 ), 0.0, 2.5 );
+    giL *= clamp( ( 1.0 + k * dot( giD, giNb ) ) / max( 1.0 + k * dot( giD, giNg ), 0.25 ), 0.0, 2.5 );
+    #if defined( SC_LEAF ) && defined( SC_TRANS )
+      // a leaf passes about as much light as it reflects, and what comes through is yellower: the baked mean of both
+      // sides counts once for each way
+      giL *= vec3( 1.5, 1.55, 1.0 );
+    #endif
   }
   #endif
   float giOccl = giOcclusion( giP, giNf, giD );
@@ -418,13 +430,16 @@ float giSunShadow( sampler2DShadow map, vec3 viewNormal ) {
     float dist = sum / cnt * scSunSize.z;
     float r = clamp( dist * scSunSize.w, 1.1 * texel, reach );
     float lit = 0.0;
+    // far away a penumbra is a few pixels wide: half of the taps do
+    int taps = vViewPosition.z > 16.0 ? ( SC_TAPS + 1 ) / 2 : SC_TAPS;
     for ( int i = 0; i < SC_TAPS; i ++ ) {
+      if ( i >= taps ) break;
       float fi = float( i );
       float th = fi * 2.3999632;
-      vec2 o = rot * vec2( cos( th ), sin( th ) ) * sqrt( ( fi + 0.5 ) / float( SC_TAPS ) ) * r * toUv;
+      vec2 o = rot * vec2( cos( th ), sin( th ) ) * sqrt( ( fi + 0.5 ) / float( taps ) ) * r * toUv;
       lit += textureLod( map, vec3( c.xy + o, c.z + dot( g, o ) - bias ), 0.0 );
     }
-    return lit / float( SC_TAPS );
+    return lit / float( taps );
   #else
     float lit = 0.0;
     for ( int i = 0; i < 5; i ++ ) {
@@ -439,6 +454,23 @@ float giSunShadow( sampler2DShadow map, vec3 viewNormal ) {
 #endif
 `;
 
+/** Sunlight from behind through leaves, curtains, paper: colour deepens on the way through. */
+const SUN_THROUGH = /* glsl */ `
+#if defined( SC_TRANS ) && defined( SC_GI ) && defined( USE_SHADOWMAP ) && defined( RE_Direct ) && NUM_DIR_LIGHT_SHADOWS > 0
+{
+  DirectionalLight scSun = directionalLights[ 0 ];
+  float scNl = - dot( nonPerturbedNormal, scSun.direction );
+  if ( scNl > 0.0 ) {
+    float scLit = receiveShadow ? giSunShadow( directionalShadowMap[ 0 ], - nonPerturbedNormal ) : 1.0;
+    float scMax = max( diffuseColor.r, max( diffuseColor.g, diffuseColor.b ) );
+    vec3 scThrough = diffuseColor.rgb * ( 0.5 + 0.5 * diffuseColor.rgb / max( scMax, 1e-4 ) );
+    // sheets are never quite flat: the light spreads over more angles than Lambert's cosine
+    reflectedLight.directDiffuse += scThrough * scSun.color * ( RECIPROCAL_PI * SC_TRANS * scLit * ( 0.25 + 0.75 * scNl ) );
+  }
+}
+#endif
+`;
+
 let lightsBegin: string | null = null;
 /** three's light loop with its shadow lookup for directional lights exchanged. */
 function patchedLights(): string {
@@ -446,7 +478,7 @@ function patchedLights(): string {
   const src = THREE.ShaderChunk.lights_fragment_begin;
   const re = /getShadow\( directionalShadowMap\[ i \],[^;?]*vDirectionalShadowCoord\[ i \] \)/;
   if (!re.test(src)) console.warn('[lighting] three.js changed its shadow lookup: using the built-in filter');
-  lightsBegin = src.replace(re, 'giSunShadow( directionalShadowMap[ i ], nonPerturbedNormal )');
+  lightsBegin = `${src.replace(re, 'giSunShadow( directionalShadowMap[ i ], nonPerturbedNormal )')}\n${SUN_THROUGH}`;
   return lightsBegin;
 }
 
@@ -484,17 +516,18 @@ export function makeVariant(source: THREE.Material, kind: VariantKind, opts: Var
   if (opts.emissiveIntensity !== undefined) own('emissiveIntensity', opts.emissiveIntensity);
   if (opts.emissive) own('emissive', opts.emissive);
   const taps = (): number => shadowTaps;
+  const trans = translucencyOf(base);
   own('onBeforeCompile', (shader: Shader, renderer: THREE.WebGLRenderer) => {
     base.onBeforeCompile(shader, renderer);
-    patchShader(shader, kind, taps());
+    patchShader(shader, kind, taps(), trans);
   });
-  own('customProgramCacheKey', () => `${base.customProgramCacheKey()}|scgi${kind}|${taps()}`);
+  own('customProgramCacheKey', () => `${base.customProgramCacheKey()}|scgi${kind}|${taps()}|${trans}`);
   return v;
 }
 
-function patchShader(s: Shader, kind: VariantKind, taps: number): void {
+function patchShader(s: Shader, kind: VariantKind, taps: number, trans: number): void {
   for (const [k, u] of Object.entries(GI)) s.uniforms[k] = u as THREE.IUniform;
-  const def = `#define SC_GI ${kind}\n#define SC_TAPS ${taps}\n`;
+  const def = `#define SC_GI ${kind}\n#define SC_TAPS ${taps}\n${trans > 0 ? `#define SC_TRANS ${trans.toFixed(3)}\n` : ''}`;
   s.vertexShader = def + s.vertexShader
     .replace('#include <uv_pars_vertex>', `#include <uv_pars_vertex>\n${VERT_PARS}`)
     .replace('#include <project_vertex>', `#include <project_vertex>\n${VERT_MAIN}`);

@@ -8,7 +8,7 @@
  */
 import * as THREE from 'three';
 import { CONFIG } from '../config';
-import { setArtQuality, setArtTier, setDecorQuality, setTextureLodBias, setupEnvironment, type EnvironmentHandle } from '../art';
+import { releaseTextures, setArtQuality, setArtTier, setDecorQuality, setTextureLodBias, setupEnvironment, type EnvironmentHandle } from '../art';
 import { initLoaders, prepareLevelAssets } from '../assets';
 import type { AudioEngine, CrosshairState, LevelDef, Quality, Settings, Txt, UIController, Vec3 } from '../types';
 import { RAPIER } from './physics';
@@ -22,6 +22,7 @@ import { DEG, DisposeBin, clamp, forwardFromYawPitch } from './util';
 import { buildExterior, type ExteriorHandle } from '../art/exterior';
 import { buildDetail, type DetailHandle } from './detail';
 import { LevelLighting } from '../lighting/level';
+import { lodReady } from '../render/chunks';
 import { QualityGovernor, RenderPipeline, installGBuffer, qualityProfile, renderDirect, supportsHdr, type FrameInfo, type GradeParams, type PipelineStats } from '../render';
 
 export type GameMode = 'idle' | 'attract' | 'playing' | 'paused' | 'complete';
@@ -146,6 +147,8 @@ export class Game {
     this.testMode = opts.testMode;
     this.settings = opts.settings;
     this.realtime = !opts.testMode;
+    // the exporter of the light bake wants the plain meshes, screenshots want the same picture every time
+    if (opts.testMode) LevelLighting.pieces = new URLSearchParams(window.location.search).has('bake') ? 'off' : 'sync';
 
     this.camera = new THREE.PerspectiveCamera(opts.settings.fov, 16 / 9, 0.03, 400);
     this.camera.rotation.order = 'YXZ';
@@ -239,7 +242,8 @@ export class Game {
     this.dynres.reset();
   }
 
-  private resize(): void {
+  /** Fit canvas, camera and render targets to the window and to the renderer's pixel ratio. */
+  resize(): void {
     const w = Math.max(1, this.container.clientWidth || window.innerWidth);
     const h = Math.max(1, this.container.clientHeight || window.innerHeight);
     this.cssW = w;
@@ -282,13 +286,16 @@ export class Game {
   }
 
   /** Render diagnostics for probes / debugging. */
-  renderDebug(): { quality: Quality; scale: number; frameMs: number; pixelRatio: number; pipeline: PipelineStats | null } {
+  renderDebug(): { quality: Quality; scale: number; frameMs: number; pixelRatio: number; pipeline: PipelineStats | null; lighting: LevelLighting['stats'] | null; calls: number; triangles: number } {
     return {
       quality: this.settings.quality,
       scale: this.dynres.scale,
       frameMs: Math.round(this.dynres.frameMs * 10) / 10,
       pixelRatio: this.renderer.getPixelRatio(),
       pipeline: this.pipeline ? this.pipeline.stats() : null,
+      lighting: this.rt?.lighting.stats ?? null,
+      calls: this.renderer.info.render.calls,
+      triangles: this.renderer.info.render.triangles,
     };
   }
 
@@ -321,6 +328,7 @@ export class Game {
       bakeStats: lighting.header?.stats ?? null,
       exposure: def.visual?.exposure,
       volumetric: def.visual?.volumetric,
+      grade: def.visual?.grade,
       bounds: stat.bounds,
     });
     rt.exterior = buildExterior(this.scene, this.renderer, preset, stat.bounds, q);
@@ -390,8 +398,30 @@ export class Game {
   }
 
   /** Download and decode what a level needs (textures, models, baked light). Never rejects. */
-  prepare(def: LevelDef, onProgress?: (f: number) => void): Promise<void> {
-    return prepareLevelAssets(def, this.settings.quality, onProgress);
+  async prepare(def: LevelDef, onProgress?: (f: number) => void): Promise<void> {
+    // modules report when they are done, the loading manager after every file: together the bar moves evenly
+    let modules = 0;
+    let files = 0;
+    let base = -1;
+    let shown = 0;
+    const report = (): void => {
+      const f = Math.min(1, 0.45 * modules + 0.55 * Math.max(files, modules * modules));
+      if (f > shown) onProgress?.((shown = f));
+    };
+    const manager = THREE.DefaultLoadingManager;
+    const before = manager.onProgress;
+    if (onProgress) manager.onProgress = (url, done, total) => {
+      before?.(url, done, total);
+      if (base < 0) base = done - 1;
+      files = (done - base) / Math.max(1, total - base);
+      report();
+    };
+    try {
+      await prepareLevelAssets(def, this.settings.quality, (f) => { modules = f; report(); });
+    } finally {
+      if (onProgress) manager.onProgress = before;
+    }
+    if (this.testMode) await lodReady();
   }
 
   /**
@@ -402,6 +432,7 @@ export class Game {
   load(def: LevelDef): void {
     this.build(def);
     this.captureLevel();
+    releaseTextures(def.id);
   }
 
   /** Like load(), but shaders compile in the background before anything is drawn. False: superseded. */
@@ -416,7 +447,46 @@ export class Game {
     }
     if (this.rt !== rt) return false;
     this.captureLevel();
+    releaseTextures(def.id); // the previous level is gone: its textures leave the GPU (they stay in memory)
+    this.calibrate();
     return true;
+  }
+
+  /** Tier (and canvas size) that has been measured on this machine. */
+  private calibrated = '';
+
+  /**
+   * Time a few real frames behind the loading bar and start the governor from there: a machine that cannot hold
+   * the tier begins at a lower resolution instead of stuttering its way down. Once per tier and window size.
+   */
+  private calibrate(): void {
+    const key = `${this.settings.quality}|${this.cssW}x${this.cssH}`;
+    if (this.testMode || this.calibrated === key || !this.rt || !qualityProfile(this.settings.quality).dynamicRes) return;
+    this.calibrated = key;
+    const gl = this.renderer.getContext();
+    const px = new Uint8Array(4);
+    const times: number[] = [];
+    const t0 = performance.now();
+    // reading a pixel back waits for the GPU; the first frames still upload textures and compile
+    for (let i = 0; i < 12 && (i < 3 || performance.now() - t0 < 400); i++) {
+      const t = performance.now();
+      this.renderFrame(1 / 60);
+      this.renderer.setRenderTarget(null);
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      times.push(performance.now() - t);
+    }
+    const steady = times.slice(Math.min(3, times.length - 1)).sort((a, b) => a - b);
+    this.dynres.prime(steady[steady.length >> 1]);
+    this.applyRenderScale(this.dynres.scale);
+  }
+
+  /** A level whose files are fetched during play, once things are calm (the next one). */
+  private upcoming: LevelDef | null = null;
+  private calmMs = 0;
+
+  preloadWhilePlaying(def: LevelDef | null): void {
+    this.upcoming = def;
+    this.calmMs = 0;
   }
 
   /** > 0 while shaders compile: nothing is drawn. */
@@ -693,6 +763,15 @@ export class Game {
     if (this.mode === 'playing' && this.realtime && qualityProfile(this.settings.quality).dynamicRes) {
       if (this.dynres.update(rawMs)) this.applyRenderScale(this.dynres.scale);
     }
+    if (this.upcoming && this.mode === 'playing') {
+      // a quarter of a minute in, and only while frames are on time: decoding costs a little
+      this.calmMs = this.dynres.frameMs < 20 ? this.calmMs + Math.min(rawMs, 100) : 0;
+      if (this.calmMs > 15000) {
+        const next = this.upcoming;
+        this.upcoming = null;
+        void this.prepare(next);
+      }
+    }
     this.renderFrame(frameDt, alpha);
   }
 
@@ -730,6 +809,8 @@ export class Game {
     f.testMode = this.testMode;
     f.sun = null;
     f.volume = null;
+    f.illuminant = null;
+    f.cones = undefined;
     if (!rt) {
       this.movers = null;
       this.frameSun = null;
@@ -749,6 +830,8 @@ export class Game {
       f.sun = this.frameSun;
     }
     f.volume = rt.lighting.haze;
+    f.illuminant = rt.lighting.illuminantAt(this.camera.position);
+    f.cones = rt.lighting.cones;
     return f;
   }
 

@@ -50,4 +50,4 @@ it.skipIf(!fs.existsSync(file))('a prop added after bind() gets the baked-light 
   expect(late.mesh.material).toBe(lit);
   lighting.dispose();
   for (const p of [first, late]) expect(p.mesh.material).toBe(p.own);
-});
+}, 20_000); // mostly imports of the whole renderer and all levels: 2 s alone, more on a busy machine

@@ -35,10 +35,12 @@ def build(kind: str, size=(1.0, 1.0, 1.0), variant=0, detail=2, seed=1):
     kd = KINDS[kind]
     k = Kit(*map(float, size), variant=variant, detail=detail, seed=seed)
     k.crevice = kd.crevice
+    k.hangs = kd.hangs
     kd.fn(k)
     bufs = k.finish(cull=kd.cull)
-    if k.stats['tris'] > kd.budget:
-        k.notes.append(f"over budget: {k.stats['tris']} > {kd.budget} triangles")
+    budget = getattr(k, 'budget', kd.budget)
+    if k.stats['tris'] > budget:
+        k.notes.append(f"over budget: {k.stats['tris']} > {budget} triangles")
     return k, bufs
 
 

@@ -1,9 +1,11 @@
 import type { LevelMeta } from '../../types';
 import type { ScreenCtx, ScreenView } from '../context';
 import { h, svg } from '../dom';
-import { ICON } from '../icons';
+import { markSvg } from '../brand';
 import { estimateLabel, MEMO_QUIPS, pick, t, txt } from '../strings';
+import { keyList } from './title';
 
+/** The briefing: a printed work order, held up in front of the room it is about. */
 export function introScreen(ctx: ScreenCtx, level: LevelMeta): ScreenView {
   let fired = false;
   const dismiss = (e: Event) => {
@@ -15,47 +17,23 @@ export function introScreen(ctx: ScreenCtx, level: LevelMeta): ScreenView {
     ctx.events.onIntroDismissed();
   };
 
-  const start = h(
-    'button',
-    { class: 'sc-intro__start', type: 'button', 'data-fk': 'intro-start' },
-    h('span', { class: 'sc-intro__start-main' }, svg(ICON.play), t('clickToStart')),
-    h('small', null, t('clickToStartSub')),
-  );
+  const start = h('button', { class: 'sc-btn sc-btn--primary sc-order__start', type: 'button', 'data-fk': 'intro-start' }, t('clickToStart'));
+  const field = (label: string, value: string) => h('div', null, h('dt', null, label), h('dd', null, value));
 
-  const meta = (label: string, value: HTMLElement | string, icon?: string) =>
-    h('div', { class: 'sc-intro__meta-item' }, h('dt', null, label), h('dd', null, icon ? svg(icon) : null, value));
-
-  const card = h(
+  const order = h(
     'article',
-    { class: 'sc-intro__card sc-card', 'aria-labelledby': 'sc-intro-title' },
-    h(
-      'div',
-      { class: 'sc-intro__head' },
-      h('span', { class: 'sc-key sc-key--lg' }, svg(ICON.box), level.ticket),
-      h('span', { class: 'sc-chip' }, t('story')),
-      h('span', { class: 'sc-chip sc-chip--progress' }, h('span', { class: 'sc-dot sc-dot--pulse' }), t('inProgress')),
-    ),
-    h('h1', { class: 'sc-intro__title', id: 'sc-intro-title' }, txt(level.title)),
-    h('div', { class: 'sc-eyebrow' }, svg(ICON.target), t('objective')),
-    h('p', { class: 'sc-intro__obj' }, txt(level.objective)),
-    h(
-      'dl',
-      { class: 'sc-intro__meta' },
-      meta(t('assignee'), h('span', { class: 'sc-avatar-row' }, h('span', { class: 'sc-avatar' }, svg(ICON.user)), t('assigneeYou'))),
-      meta(t('estimate'), estimateLabel(level.parSeconds), ICON.clock),
-      meta(t('priority'), h('span', { class: 'sc-prio' }, t('priorityValue')), ICON.priority),
-    ),
-    h(
-      'aside',
-      { class: 'sc-sticky sc-sticky--card', 'aria-hidden': 'true' },
-      h('span', { class: 'sc-sticky__tape' }),
-      h('p', null, pick(MEMO_QUIPS, level.order - 1)),
-      h('p', { class: 'sc-sticky__sig' }, t('fromManagement')),
-    ),
-    start,
+    { class: 'sc-order', 'aria-labelledby': 'sc-intro-title' },
+    h('header', { class: 'sc-order__head' }, svg(markSvg(), 'sc-mark'), h('b', null, 'Parallax & Partners'), h('span', null, t('workOrder'))),
+    h('div', { class: 'sc-order__no sc-num' }, level.ticket),
+    h('h1', { class: 'sc-order__title', id: 'sc-intro-title' }, txt(level.title)),
+    h('p', { class: 'sc-order__obj' }, txt(level.objective)),
+    h('dl', { class: 'sc-order__fields' }, field(t('assignee'), t('assigneeYou')), field(t('estimate'), estimateLabel(level.parSeconds)), field(t('priority'), t('priorityValue')), field(t('signature'), t('signatureValue'))),
+    h('aside', { class: 'sc-order__note', 'aria-hidden': 'true' }, pick(MEMO_QUIPS, level.order - 1)),
+    level.order <= 1 ? h('div', { class: 'sc-order__keys' }, keyList()) : null,
+    h('footer', { class: 'sc-order__foot' }, start, h('small', null, t('clickToStartSub'))),
   );
 
-  const el = h('section', { class: 'sc-screen sc-intro', onClick: dismiss }, card);
+  const el = h('section', { class: 'sc-screen sc-intro', onClick: dismiss }, h('div', { class: 'sc-intro__shade', 'aria-hidden': 'true' }), order);
   return {
     el,
     initialFocus: null,

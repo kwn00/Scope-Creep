@@ -7,6 +7,9 @@
  * Shared resources (materials, template geometry) are cached across levels and flagged
  * `userData.shared`; per-level merged geometry is disposed on unload.
  *
+ * The designed architecture of a level (`visual.arch`, src/game/arch) is built here too and comes first: the automatic
+ * detail leaves out whatever a piece covers (skirtings, casings, sockets, ceiling fixtures).
+ *
  * Quality tiers:
  *  - low:    frames only (doors, openings, glazing, fake windows, light trims) — a handful of boxes.
  *  - medium: + ceiling fixtures (diffusers, returns, detectors, sprinklers), outlets & switches,
@@ -17,6 +20,7 @@
  */
 import * as THREE from 'three';
 import type { LevelDef, Quality } from '../../types';
+import { buildArch, solveArch } from '../arch';
 import { analyzeLevel } from './analyze';
 import { buildCeilings } from './ceiling';
 import { type Ctx, makeCtx, qualityCfg } from './ctx';
@@ -44,8 +48,9 @@ export interface DetailHandle {
  * Exposed for tests / tooling; buildDetail() turns the result into meshes.
  */
 export function generateDetail(def: LevelDef, quality: Quality): Ctx {
-  const a = analyzeLevel(def);
-  const ctx = makeCtx(a, qualityCfg(quality), makeRng(`detail:${def.id}`));
+  const arch = solveArch(def);
+  const a = arch?.ctx.a ?? analyzeLevel(def);
+  const ctx = makeCtx(a, qualityCfg(quality), makeRng(`detail:${def.id}`), arch?.claims ?? null, arch?.skins.hidden ?? null);
   // order matters: frames claim their space first, then ceilings, then the small wall fittings
   buildFrames(ctx);
   buildCeilings(ctx);
@@ -59,6 +64,7 @@ export function buildDetail(def: LevelDef, quality: Quality): DetailHandle {
   group.name = 'detail';
   const owned: THREE.BufferGeometry[] = [];
   let stats: DetailStats | undefined;
+  const arch = buildArch(def);
   try {
     const ctx = generateDetail(def, quality);
     ctx.B.build(group, owned);
@@ -76,6 +82,7 @@ export function buildDetail(def: LevelDef, quality: Quality): DetailHandle {
     owned.length = 0;
     group.clear();
   }
+  if (arch.group.children.length) group.add(arch.group);
   group.matrixAutoUpdate = false;
   group.updateMatrix();
   return {
@@ -84,6 +91,7 @@ export function buildDetail(def: LevelDef, quality: Quality): DetailHandle {
     dispose() {
       for (const g of owned) g.dispose();
       owned.length = 0;
+      arch.dispose();
       group.clear();
     },
   };

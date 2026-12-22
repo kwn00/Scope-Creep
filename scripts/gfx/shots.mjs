@@ -4,7 +4,7 @@
  * each frame (draw calls and triangles; scripts/gfx/cost.mjs is the exact audit) and the sampler count of every shader.
  *
  *   node scripts/gfx/shots.mjs --dist <dir> --out <dir> [--levels sc-101,sc-104] [--only name,name]
- *        [--q high,low] [--views file.json] [--w 1280 --h 720] [--aa 4] [--nospawn] [--noshot] [--hud] [--sheet]
+ *        [--at "name:x,y,z,yaw,pitch;…"] [--q high,low] [--views file.json] [--w 1280 --h 720] [--aa 4] [--nospawn] [--noshot] [--hud] [--sheet]
  *
  * About 6 s per view at 1280x720 with --aa 4 (sub-frames), 1.5 s with --w 960 --h 540 --aa 2 (drafts), plus
  * 20 s per run. Keep a run under a minute with --only, and run it through scripts/gfx/slot.sh when others
@@ -32,6 +32,8 @@ const ONLY = opt('--only', null);
 const W = Number(opt('--w', '1280'));
 const H = Number(opt('--h', '720'));
 const AA = Math.max(1, Number(opt('--aa', '4')));
+/** Extra views from the command line: name:x,y,z,yaw,pitch;name:… (feet position, degrees). Only these, unless --only names others. */
+const AT = opt('--at', '').split(';').filter(Boolean).map((v, i) => { const [n, p] = v.includes(':') ? v.split(':') : [`at${i + 1}`, v]; const [x, y, z, yaw = 0, pitch = 0] = p.split(',').map(Number); return { name: n.trim(), pos: [x, y, z], yaw, pitch }; });
 const NOSPAWN = args.includes('--nospawn');
 const NOSHOT = args.includes('--noshot');
 const req = createRequire(import.meta.url);
@@ -87,11 +89,11 @@ for (const q of QS) {
     let maxC = 0, maxT = 0;
     const views = [];
     if (!NOSPAWN) views.push({ name: 'spawn', pos: meta.pos, yaw: meta.yaw, pitch: meta.pitch });
-    views.push(...(VIEWS[id] ?? []));
+    views.push(...(VIEWS[id] ?? []), ...AT.map((v) => ({ ...v, at: true })));
     let vi = 0;
     for (const v of views) {
       vi++;
-      if (ONLY && !ONLY.split(',').some((o) => v.name.includes(o))) continue;
+      if ((ONLY || AT.length) && !v.at && !(ONLY ?? '').split(',').some((o) => o && v.name.includes(o))) continue;
       // A mesh vertex lying exactly in the camera plane (w = 0, easy to hit with round coordinates) makes
       // SwiftShader draw its triangles with a wrong depth: nudge every view off the round numbers.
       await page.evaluate((v) => { v = { ...v, pos: [v.pos[0] + 0.013, v.pos[1], v.pos[2] + 0.017] }; const aim = () => { window.__scope.teleport(v.pos, v.yaw ?? 0, v.pitch ?? 0); if (v.target) window.__scope.lookAt(v.target); }; aim(); window.__scope.step(1); aim(); }, v);

@@ -1,7 +1,7 @@
 # Scope Creep — graphics production pipeline
 
 This document is the contract between everybody who touches graphics. `docs/SPEC.md` stays the contract
-for gameplay. If the two disagree about gameplay, SPEC.md wins.
+for gameplay. If the two disagree about gameplay, SPEC.md wins. Designing a level? Start with `docs/LEVEL_KIT.md`.
 
 ## 0. Goals and hard rules
 
@@ -54,13 +54,14 @@ public/gfx/basis/                    Basis transcoder (copied from three/example
 public/gfx/tex/<set>.<map>.ktx2      material texture sets (map = albedo | normal | orm | emissive | height)
 public/gfx/decor/<levelId>.glb.gz    that level's decor templates (Blender), quantised, meshopt, gzip
 public/gfx/props/                    hero props (Blender)
+public/gfx/elements/                 relief maps of plates, doors, paper (tools/blender/elements/maps.py)
 public/gfx/bake/<levelId>.scb        baked lighting (codec: src/lighting/codec.ts)
 public/gfx/manifest.json             every file with size and hash; what is not listed does not exist
 tools/                               offline tools (Rust light baker, Blender kit, texture generators)
 scripts/gfx/                         node drivers for the tools
 ```
 
-Budgets: common assets ≤ 14 MB, each level ≤ 6 MB on top, everything together ≤ 90 MB. Files are served
+Budgets: each level ≤ 5 MB decor and ≤ 5 MB baked light on top of the shared textures and props, everything together ≤ 130 MB. Files are served
 immutable-cached, so names carry a version query (`?v=<hash>` from `public/gfx/manifest.json`).
 §9 has the numbers of the current build.
 
@@ -105,6 +106,12 @@ from the nearest dynamic props (uniform array, ≤ 8). No extra shadow maps.
 level bounds), captured after the level is lit, chosen per fragment. Probe specular is multiplied by a
 normalisation term from the local baked `L0`, so dark corners do not reflect a bright room. Screen-space
 reflections (high / ultra) refine it on glossy surfaces.
+
+**Translucency.** Leaves, lamp shades, curtains, banners, paper let light through, in the baker and at runtime: by material name
+(`src/lighting/translucency.ts`) or `material.userData.translucency` (0…1).
+
+**Lamps.** `visual.lights` have a photometric `profile` (`flood spot scallop par bulkhead ring gobo blinds`) and, for spots, a visible
+cone (`beam`). Lamp decor is raised to the flux in `LAMP_FLUX` (`src/lighting/export.ts`).
 
 **All tiers use the bake**, including `low` (it replaces work, it does not add any).
 
@@ -163,8 +170,10 @@ count and bounds of the `vertex` receivers. A wrong layout hash logs one warning
 dynamic lighting; a single mesh that does not match falls back to the light volume. `npm test` checks the layout
 hash and `defHash` (everything in the definition that changes light) and fails when a campaign level's bake is
 stale.
-A change of `presets.ts`, of a material's mean colour or of a decor model does **not** make the test fail but does
-make the bake wrong: bake again after any of them.
+Since `BAKE_REVISION` 2 every bake also stores what went into it (`src/lighting/inputs.ts`): resolved preset, finishes, mean colours
+of the texture sets, hash of the decor file, revision of exporter and baker. The test names what changed. Raise
+`BAKE_REVISION` when the exporter or the baker changes the light. All bakes in one release must have the same revision.
+Sign fields `finish`, `mount` and `tint` are not part of it: bake again when a neon sign changes its colour.
 
 ## 5. Level visuals
 
@@ -177,8 +186,14 @@ interface VisualDef {
   exposure?: number;                                        // multiplier
   volumetric?: number;                                      // multiplier on haze / shafts
   lights?: BakedLightDef[];                                 // bake-only lights, no runtime cost, no cap
+  grade?: GradeDef;                                         // look of the picture, no new bake
+  arch?: ArchDef[];                                         // architecture on the solids (docs/ARCH_KIT.md)
 }
 ```
+
+`GradeDef` (all optional, relative to the preset): `contrast saturation bloom vignette` (multipliers), `warmth tint` (−1…1), `shadows
+highlights` (css, near white), `adapt` (0…1), `haze { density color base falloff }`, `mist { floor height density color }`, `dust`. In the engine
+`GradeParams.contrast` is a slope in stops around `pivot`, 1 = none (`src/render/tonemap.ts`, `grade.ts`).
 
 ## 6. Decor and props (Blender)
 
@@ -194,6 +209,10 @@ Meshes carry `position, normal, uv, color`; the glTF material name is the runtim
 slots are in metres. Slot `atlas:<rect>` has 0‥1 UVs and is mapped to the printed / screen atlas at runtime.
 
 ## 7. Materials
+
+Big static meshes are drawn in pieces (`src/render/chunks.ts`): each is culled on its own and picks one of three levels of detail
+that a worker makes at load time (`lod.ts`). The simplifier locks vertices where two colours meet, small lettering and curved
+labels, so printed things keep their outline. Decor thus costs what is seen, not what is placed.
 
 Texture sets are generated offline (`tools/textures`), 1024² or 2048², KTX2 (UASTC normals, ETC1S or UASTC
 colour) with mipmaps, tileable, metric (`tools/textures/sets.json` records metres per tile). World materials
@@ -213,7 +232,7 @@ noted; `u` follows the grain / brushing direction. Texture sets are authored nea
 | `leather` | full-grain leather, soft creases | 0.4 |
 | `oak`, `walnut`, `birch`, `ply` | real-wood veneers with visible figure (untinted unless darkened), plywood edge layers | 1.2, 1.2, 1.2, 0.3 |
 | `metal`, `steel`, `chrome`, `brass` | brushed, galvanised spangle, polished, satin brass | 0.5, 0.8, –, 0.5 |
-| `stone`, `marble`, `terrazzo`, `concrete` | quartz worktop, veined marble, terrazzo chips, smooth cast concrete | 0.8, 2.0, 1.0, 2.0 |
+| `stone`, `marble`, `terrazzo`, `concrete` | quartz worktop, veined marble, terrazzo chips, smooth cast concrete | 0.8, 2.0, 1.2, 2.0 |
 | `cardboard`, `corrugated`, `paper`, `cork` | kraft liner, flute edge, uncoated paper, cork | 0.6, 0.1, 0.3, 0.5 |
 | `perf`, `mesh`, `louver` | perforated sheet (alpha), chair mesh (alpha), blind slats | 0.1, 0.05, 1 slat |
 | `rug` | rug designs by variant, 0‥1 UV over the rug | – |
@@ -234,12 +253,14 @@ The older slot names `wood` (= `oak`) and `blob` stay valid for the procedural f
 
 Tools for that (all take `--dist <dir>`; build with `npx vite build --outDir <dir>`, never two at a time into `dist`):
 
+- `node scripts/gfx/level.mjs <level>` the whole loop of a designer in a private folder: build, models, bake, pictures, publish.
 - `node scripts/gfx/shots.mjs --dist <dir> --out <dir> --levels sc-101 [--only spawn,desk] [--q high,low] --sheet`
   renders fixed views of a level (`scripts/gfx/views.json`), reports draw calls / triangles per view and the
-  sampler count of every shader program.
+  sampler count of every shader program. `--at "name:x,y,z,yaw,pitch;…"` looks from anywhere.
 - `node scripts/gfx/cost.mjs --dist <dir> [--levels …] [--q …] [--top]` GPU memory, download size and load time per level.
 - `node scripts/gfx/check-support.mjs --dist <dir> [--levels …]` casts rays from every decor item: lists what floats
   or stands on less than half of its feet. Known false positives: pipes in a pit, planters sunk in a trough.
+- `python tools/blender/backfaces.py [kind …]` finds parts of models that are inside out (the engine does not draw them).
 - `node scripts/e2e.mjs [levelId…] --shots [--q low|medium|high|ultra] --dist <dir> --out <dir>` plays the solutions.
 - `npx vitest run tests/gameplay-freeze.test.ts` proves gameplay data is unchanged. Never update its snapshots.
 - `node scripts/gfx/manifest.mjs [--root <dir>]` must run after any file under `public/gfx` changes (loaders skip
@@ -253,30 +274,33 @@ Order after a change: decor / props / textures → `bake.mjs` → `npx vitest ru
 ## 9. Budgets and where the current build stands
 
 Budget at `high`: at most 450 draw calls and 1.6 M triangles in any view (summed over all passes, shadow map
-included), 16 samplers in any fragment shader, 3 MB per bake.
+included), 16 samplers in any fragment shader, 700 MB of GPU memory at 1080p, 25 MB cold download per level, of which 5 MB decor
+and 5 MB bake.
 
 | Level | Draw calls | Triangles | Samplers | GPU memory | Level download | of which bake |
 |---|---|---|---|---|---|---|
-| sc-101 | 238 | 704 k | 11 | 548 MB | 18.7 MB | 1.9 MB |
-| sc-102 | 169 | 406 k | 14 | 452 MB | 14.3 MB | 1.2 MB |
-| sc-103 | 166 | 311 k | 14 | 413 MB | 12.1 MB | 1.0 MB |
-| sc-104 | 114 | 461 k | 12 | 357 MB | 9.7 MB | 1.5 MB |
-| sc-105 | 217 | 604 k | 14 | 484 MB | 16.4 MB | 1.8 MB |
-| sc-106 | 289 | 1302 k | 11 | 576 MB | 18.0 MB | 3.5 MB |
-| sc-107 | 232 | 601 k | 14 | 491 MB | 15.5 MB | 1.9 MB |
-| sc-108 | 313 | 854 k | 14 | 515 MB | 17.6 MB | 1.8 MB |
-| sc-109 | 184 | 320 k | 14 | 444 MB | 14.3 MB | 0.9 MB |
-| sc-110 | 303 | 1258 k | 14 | 652 MB | 20.4 MB | 3.3 MB |
+| sc-101 | 359 | 908 k | 11 | 643 MB | 26 MB | 3.9 MB |
+| sc-102 | 204 | 429 k | 14 | 508 MB | 17.7 MB | 1.4 MB |
+| sc-103 | 211 | 354 k | 14 | 496 MB | 16.7 MB | 1.2 MB |
+| sc-104 | 181 | 436 k | 14 | 434 MB | 15.2 MB | 2.1 MB |
+| sc-105 | 258 | 612 k | 14 | 558 MB | 20.6 MB | 2.2 MB |
+| sc-106 | 351 | 845 k | 14 | 645 MB | 21.3 MB | 4.2 MB |
+| sc-107 | 294 | 570 k | 14 | 565 MB | 19.5 MB | 2.4 MB |
+| sc-108 | 392 | 816 k | 14 | 576 MB | 20.9 MB | 2.3 MB |
+| sc-109 | 200 | 376 k | 14 | 517 MB | 17.2 MB | 1.1 MB |
+| sc-110 | 430 | 987 k | 14 | 736 MB | 26.7 MB | 5.2 MB |
+
+sc-101 is the rebuilt level; the others still wait for their redesign and will grow towards its numbers.
 
 Draw calls and triangles are the worst of the fixed views in `views.json` (1280×720), not of every spot a player can
 reach. GPU memory is every texture, render target and buffer allocated at 1920×1080. Downloads are cold-cache; levels
-share most textures and props, so the whole of `public/gfx` is 48 MB. The app itself adds 2.1 MB. (1 MB = 2^20 bytes.)
+share most textures and props, so the whole of `public/gfx` is 85 MB. The app itself adds 2.8 MB. (1 MB = 2^20 bytes.)
 
-Over budget: the bakes of sc-106 (3.5 MB) and sc-110 (3.3 MB).
+Over budget: sc-110 (736 MB at `high`, 26.7 MB download, bake 5.2 MB) and the download of sc-101 (26 MB). The biggest single items in
+sc-110 are the exterior cube (56 MB with its distances), two 4096² shadow maps (96 MB) and the sign atlas (33 MB, capped in `src/art/signs.ts`).
 
-Tiers, measured on sc-106: `low` 325 MB, `medium` 494 MB, `high` 576 MB, `ultra` 636 MB. The tiers change render
-targets, post passes and texture memory but hardly any geometry: `low` still draws about 1.2 M triangles there, so weak integrated GPUs
-would gain most from decor LODs.
+Tiers, measured on sc-101: `low` 336 MB, `medium` 535 MB, `high` 643 MB, `ultra` 737 MB; worst view 382 / 371 / 359 / 388 draw calls. The
+tiers change render targets, post passes, texture memory and how early the levels of detail (§7) switch.
 
 **Frame time on a real GPU has never been measured.** The estimate for an M1 at `high` (about 5.2 ms of passes plus
 3–4.5 ms of scene at 2.8 MP, see the header of `src/render/pipeline.ts`) is counted from the shaders. Check it on
@@ -284,14 +308,18 @@ hardware before relying on it.
 
 ## 10. Finishes and architecture
 
-Design brief: `docs/ART_BIBLE.md`. Contracts:
+Design brief: `docs/ART_BIBLE.md`. Reference for designers: `docs/LEVEL_KIT.md` (finishes with tints, every piece with an example, every
+model with its variants, signs, light). Pieces in detail: `docs/ARCH_KIT.md`. Contracts:
 
 - `SolidDef.finish?: Finish | Partial<Record<Face, Finish>>` changes how a solid (or one face: `px nx py ny pz nz`)
   looks without touching `material`, which keeps its gameplay meaning (glass, void, skyWindow and hazard keep their
   look). `Finish = { name: FinishName, tint?: string, scale?: number, turn?: 0 | 90 }` or just the name.
+- `finishMaterial(finish, { vertexColors? })` in `src/art/materials.ts` makes the shared material (never mutate or dispose it); UVs in
+  metres. Structure (slab rasters, bonds, slats, T-grid, padding) is drawn by the surface shader and filtered with distance; maps carry
+  only the stone or the paint. `finishTextureSets()` / `addSetProvider()` tell the preloader what a level needs,
+  `releaseTextures(levelId)` frees the GPU copies of all other sets (Game calls it once a level has replaced the previous one).
 - `LevelDef.visual.arch?: ArchDef[]`: cladding, trims, coves, ceilings, light fittings, supergraphics, floor inlays.
   Pure decoration built by `src/game/arch`, batched, static, lit by the bake; emissive parts light the room.
 - The automatic detail (`src/game/detail`) follows the finishes: T-grid fixtures only in acoustic-tile ceilings.
-- `DecorDef.blocksPlayer`: see `src/types.ts`.
+- `DecorDef.blocksPlayer`: see `src/types.ts` and LEVEL_KIT.md §6.
 - Machine-wide job slots: run browsers, bakes and Blender renders through `scripts/gfx/slot.sh <command>`.
-

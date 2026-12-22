@@ -359,6 +359,47 @@ function fillHoles(planes: Float32Array[], valid: Uint8Array, w: number, h: numb
   }
 }
 
+/**
+ * Chroma at half resolution, weighted by brightness: a nearly black texel under a skirting has no colour worth
+ * keeping and must not tint its lit neighbours (it showed as a red seam under brass sills). A cell that is dark as a
+ * whole next to a lit one takes the colour of the lit side, because the decoder blends the two.
+ */
+function halveChroma(p: Float32Array, light: Float32Array, w: number, h: number): Float32Array {
+  const W = (w + 1) >> 1;
+  const H = (h + 1) >> 1;
+  const c = new Float32Array(W * H);
+  const s = new Float32Array(W * H);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const x1 = Math.min(w - 1, 2 * x + 1);
+    const y1 = Math.min(h - 1, 2 * y + 1);
+    let a = 0;
+    let b = 0;
+    for (const i of [2 * y * w + 2 * x, 2 * y * w + x1, y1 * w + 2 * x, y1 * w + x1]) {
+      const l = light[i] + 1e-6;
+      a += p[i] * l;
+      b += l;
+    }
+    c[y * W + x] = a / b;
+    s[y * W + x] = b / 4;
+  }
+  const out = c.slice();
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = y * W + x;
+    let a = 0;
+    let b = 0;
+    let top = 0;
+    for (let v = Math.max(0, y - 1); v <= Math.min(H - 1, y + 1); v++) for (let u = Math.max(0, x - 1); u <= Math.min(W - 1, x + 1); u++) {
+      const j = v * W + u;
+      a += c[j] * s[j];
+      b += s[j];
+      if (s[j] > top) top = s[j];
+    }
+    const t = Math.min(1, Math.max(0, 1 - (s[i] / top) * 6)); // 1 = black beside light
+    if (t > 0) out[i] += (a / b - out[i]) * t;
+  }
+  return out;
+}
+
 /** Half resolution; sample j sits between texels 2j and 2j+1. */
 function halve(p: Float32Array, w: number, h: number): Float32Array {
   const W = (w + 1) >> 1;
@@ -432,7 +473,9 @@ export function encodeScb(src: ScbSource): Uint8Array {
   const W = (w + 1) >> 1;
   const H = (h + 1) >> 1;
   add('lm.y', encodePlane(lm[0], w, h, Q_LM.y));
-  ['lm.cr', 'lm.cb', 'lm.dx', 'lm.dy', 'lm.dz'].forEach((name, k) => add(name, encodePlane(halve(lm[k + 1], w, h), W, H, k < 2 ? Q_LM.c : Q_LM.d)));
+  const light = new Float32Array(n);
+  for (let i = 0; i < n; i++) if (valid[i]) light[i] = lum(Math.max(0, src.lmL0[i * 3]), Math.max(0, src.lmL0[i * 3 + 1]), Math.max(0, src.lmL0[i * 3 + 2]));
+  ['lm.cr', 'lm.cb', 'lm.dx', 'lm.dy', 'lm.dz'].forEach((name, k) => add(name, encodePlane(k < 2 ? halveChroma(lm[k + 1], light, w, h) : halve(lm[k + 1], w, h), W, H, k < 2 ? Q_LM.c : Q_LM.d)));
 
   // vertices
   const vt = split(src.vtxL0, src.vtxL1, src.vertexCount);

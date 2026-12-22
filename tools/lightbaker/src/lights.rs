@@ -20,6 +20,74 @@ pub enum Kind {
     Spot,
 }
 
+/// Beam of a spot, as a factor on its intensity. `x` = angle / half angle (0 centre … 1 edge), `u`, `v` = position in
+/// the picture the beam would throw on a wall (-1 … 1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Profile {
+    Flood,
+    /// Bright core in a wide, faint skirt: accent light.
+    Spot,
+    /// Wall washer: even field with a bright rim and a crisp edge; close to a wall it draws arches.
+    Scallop,
+    /// Theatre can: a hard inner beam and a dim outer one.
+    Par,
+    /// Lamp behind a wire guard.
+    Bulkhead,
+    Ring,
+    /// Through leaves.
+    Gobo,
+    /// Through slats.
+    Blinds,
+}
+impl Profile {
+    fn parse(s: Option<&str>) -> Profile {
+        match s {
+            Some("spot") => Profile::Spot,
+            Some("scallop") => Profile::Scallop,
+            Some("par") => Profile::Par,
+            Some("bulkhead") => Profile::Bulkhead,
+            Some("ring") => Profile::Ring,
+            Some("gobo") => Profile::Gobo,
+            Some("blinds") => Profile::Blinds,
+            _ => Profile::Flood,
+        }
+    }
+    pub fn eval(self, x: f32, u: f32, v: f32) -> f32 {
+        let g = |a: f32, w: f32| (-((x - a) / w).powi(2)).exp();
+        let edge = |a: f32, b: f32| smooth(b, a, x);
+        match self {
+            Profile::Flood => 1.0,
+            Profile::Spot => 0.82 * g(0.0, 0.36) + 0.18 * edge(0.55, 1.0),
+            Profile::Scallop => (0.42 + 0.58 * g(0.83, 0.13) + 0.3 * g(0.0, 0.3)) * edge(0.93, 1.0),
+            Profile::Par => 0.72 * edge(0.48, 0.6) + 0.28 * edge(0.86, 1.0),
+            Profile::Bulkhead => {
+                // two rings and four spokes of wire, seen from the lamp as soft bars
+                let wire = |d: f32| 1.0 - 0.6 * (-(d / 0.055).powi(2)).exp();
+                let spokes = wire(u.abs().min(v.abs()) * (x > 0.12) as u32 as f32 + (x <= 0.12) as u32 as f32);
+                wire(x - 0.38) * wire(x - 0.72) * spokes * edge(0.8, 1.0)
+            }
+            Profile::Ring => 0.12 * edge(0.85, 1.0) + 0.88 * g(0.72, 0.13),
+            Profile::Gobo => {
+                let n = 0.6 * noise(u * 2.3 + 7.1, v * 2.3 + 3.7) + 0.4 * noise(u * 5.7 + 1.3, v * 5.7 + 9.2);
+                (0.1 + 0.9 * smooth(0.44, 0.58, n)) * edge(0.8, 1.0)
+            }
+            Profile::Blinds => {
+                let s = (v * 7.0 + 0.3).rem_euclid(1.0);
+                (0.05 + 0.95 * smooth(0.0, 0.12, s) * smooth(0.62, 0.5, s)) * edge(0.85, 1.0)
+            }
+        }
+    }
+}
+
+/// Smooth value noise 0 … 1.
+fn noise(x: f32, y: f32) -> f32 {
+    let (ix, iy) = (x.floor(), y.floor());
+    let (fx, fy) = (smooth(0.0, 1.0, x - ix), smooth(0.0, 1.0, y - iy));
+    let h = |a: f32, b: f32| (hash2((ix + a) as i32 as u32, (iy + b) as i32 as u32 ^ 0x9e37) & 0xffff) as f32 / 65535.0;
+    let (a, b) = (h(0.0, 0.0) + (h(1.0, 0.0) - h(0.0, 0.0)) * fx, h(0.0, 1.0) + (h(1.0, 1.0) - h(0.0, 1.0)) * fx);
+    a + (b - a) * fy
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Light {
     pub kind: Kind,
@@ -34,6 +102,10 @@ pub struct Light {
     pub radius: f32,
     pub cos_in: f32,
     pub cos_out: f32,
+    pub profile: Profile,
+    /// Spots: axes of the picture in the beam and the tangent of the half angle.
+    pub ax: [V3; 2],
+    pub tan_out: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -175,7 +247,21 @@ fn smooth(a: f32, b: f32, x: f32) -> f32 {
 impl Light {
     fn surface(kind: Kind, tri: u32, p: [V3; 3], le: V3, two_sided: bool) -> Light {
         let c = (p[1] - p[0]).cross(p[2] - p[0]);
-        Light { kind, tri, p, n: c.norm(), area: c.len() * 0.5, two_sided, le, radius: 0.0, cos_in: 1.0, cos_out: 0.0 }
+        Light { kind, tri, p, n: c.norm(), area: c.len() * 0.5, two_sided, le, radius: 0.0, cos_in: 1.0, cos_out: 0.0, profile: Profile::Flood, ax: [V3::ZERO; 2], tan_out: 1.0 }
+    }
+    /// Share of a spot's intensity in direction `d` (unit, away from the lamp).
+    pub fn beam(&self, d: V3) -> f32 {
+        let c = d.dot(self.n);
+        if c <= self.cos_out {
+            return 0.0;
+        }
+        if self.profile == Profile::Flood {
+            return smooth(self.cos_out, self.cos_in, c);
+        }
+        let k = 1.0 / (c.max(1e-3) * self.tan_out);
+        let (u, v) = (d.dot(self.ax[0]) * k, d.dot(self.ax[1]) * k);
+        let x = c.clamp(-1.0, 1.0).acos() / self.cos_out.clamp(-1.0, 1.0).acos();
+        self.profile.eval(x, u, v)
     }
     fn bounds(&self) -> Bounds {
         let mut b = Aabb::EMPTY;
@@ -279,6 +365,9 @@ impl Lights {
                 k => {
                     let half = l.angle.unwrap_or(40.0).to_radians().clamp(0.01, 1.55);
                     let pen = l.penumbra.unwrap_or(0.5).clamp(0.0, 1.0);
+                    // u: along `right` (default: level), v: the rest
+                    let r = l.right.map(V3::from).unwrap_or(if dir.y.abs() > 0.99 { v3(1.0, 0.0, 0.0) } else { v3(0.0, 1.0, 0.0).cross(dir) });
+                    let r = (r - dir * r.dot(dir)).norm();
                     list.push(Light {
                         kind: if k == "spot" { Kind::Spot } else { Kind::Point },
                         tri: u32::MAX,
@@ -288,8 +377,11 @@ impl Lights {
                         two_sided: false,
                         le: c,
                         radius: l.radius.unwrap_or(0.06).max(0.0),
-                        cos_in: (half * (1.0 - pen)).cos(),
+                        cos_in: if l.profile.as_deref().unwrap_or("flood") == "flood" { (half * (1.0 - pen)).cos() } else { half.cos() },
                         cos_out: half.cos(),
+                        profile: Profile::parse(l.profile.as_deref()),
+                        ax: [r, dir.cross(r)],
+                        tan_out: half.tan(),
                     });
                 }
             }
@@ -483,7 +575,7 @@ impl Lights {
                 let dir = w / dist;
                 let mut le = l.le / d2.max(l.radius * l.radius).max(1e-4);
                 if l.kind == Kind::Spot {
-                    le *= smooth(l.cos_out, l.cos_in, -dir.dot(l.n));
+                    le *= l.beam(-dir);
                 }
                 Some(LightSample { dir, dist, le, pdf: pmf, delta: true, index: i })
             }

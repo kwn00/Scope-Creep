@@ -17,6 +17,8 @@ import type { RefineCache } from './tessellate';
 
 /** Longest edge of a vertex-lit triangle (m). Odd on purpose: no modelled edge has exactly this length. */
 const MAX_EDGE = 0.4837;
+/** Rugs lie where the shadows of all the furniture on them are: they need light at the scale of a table leg's shade. */
+const RUG_EDGE = 0.1713;
 
 /** How one mesh is handled, decided once per mesh. */
 export interface TaggedMesh {
@@ -121,7 +123,7 @@ export function tagLevel(root: THREE.Object3D, lighting: ResolvedLighting, opts:
     if (mesh.isMesh) {
       const t = classify(mesh, dyn, sig, lighting);
       if (t.kind === 'vertex') {
-        const g = opts.refine.get(mesh.geometry, MAX_EDGE);
+        const g = opts.refine.get(mesh.geometry, /:rug$/.test(mesh.name) ? RUG_EDGE : MAX_EDGE);
         if (g !== mesh.geometry) {
           opts.owned.push({ mesh, original: mesh.geometry, refined: g });
           mesh.geometry = g;
@@ -238,17 +240,25 @@ export function volumeOf(min: Vec3, max: Vec3): BakeVolume {
   return { min: [...min], max: [...max], dims: dims() };
 }
 
-/** Hash of everything the bake of a level depends on that is in its definition (texts excluded). */
-export function defHash(def: LevelDef): string {
+/**
+ * Hash of everything the bake of a level depends on that is in its definition: no texts, nothing that is only
+ * the look of the picture (exposure, haze, grade, visible beams). `legacy`: as bakes before inputs.ts had it.
+ */
+export function defHash(def: LevelDef, legacy = false): string {
   const pick = (e: LevelDef['elements'][number]): unknown => {
     if (e.type === 'hint') return null;
     if (e.type === 'sign') return ['sign', e.pos, e.rotY ?? 0, e.size, e.style ?? 'memo'];
     if (e.type === 'decor') return ['decor', e.kind, e.pos, e.rotY ?? 0, e.size, e.variant ?? 0, e.color ?? ''];
     return e;
   };
+  let visual: unknown = def.visual ?? null;
+  if (!legacy && def.visual) {
+    const { exposure: _e, volumetric: _v, grade: _g, zones: _z, ...baked } = def.visual;
+    visual = { ...baked, lights: baked.lights?.map(({ beam: _b, ...l }) => l) };
+  }
   return hashText(JSON.stringify([
-    def.solids.map((s) => [s.pos, s.size, s.rot ?? 0, s.material, s.visible === false ? 0 : 1]),
-    def.elements.map(pick), def.spawn.pos, def.lighting ?? 'office', def.visual ?? null,
+    def.solids.map((s) => [s.pos, s.size, s.rot ?? 0, s.material, s.visible === false ? 0 : 1, ...(legacy || !s.finish ? [] : [s.finish])]),
+    def.elements.map(pick), def.spawn.pos, def.lighting ?? 'office', visual,
   ]));
 }
 

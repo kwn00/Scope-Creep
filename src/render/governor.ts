@@ -24,6 +24,7 @@ export interface GovernorState {
 const OVER = 22;        // ms: clearly missing 60 Hz
 const FAST = 13;        // ms: headroom on a high-refresh display
 const STEADY = 18;      // ms: holding 60 Hz
+const PRIME_TARGET = 13; // ms a frame may take when nothing waits for the display
 
 export class QualityGovernor {
   scale = 1;
@@ -55,6 +56,26 @@ export class QualityGovernor {
     this.ceilingTtl = 0;
     this.levelTtl = 0;
     this.levelPenalty = 20000;
+  }
+
+  /**
+   * Start from a measurement instead of from full quality: `ms` = one whole frame at scale 1, all features on
+   * (Game.calibrate). Slow machines begin where they would have ended after seconds of stutter; whatever turns
+   * out to be too pessimistic is taken back by update() as usual.
+   */
+  prime(ms: number): void {
+    this.reset();
+    if (!(ms > PRIME_TARGET)) return;
+    // about two thirds of a frame follow the number of pixels
+    const fits = Math.sqrt(Math.max(0.05, (PRIME_TARGET / ms - 0.33) / 0.67));
+    this.scale = Math.round(Math.min(1, Math.max(this.min, fits)) * 20) / 20;
+    let left = ms * (0.33 + 0.67 * this.scale * this.scale);
+    while (left > 16 && this.featureLevel < MAX_FEATURE_LEVEL) {
+      this.featureLevel++;
+      left *= 0.8;
+    }
+    this.avg = Math.min(left, 20);
+    this.levelTtl = this.featureLevel ? 12000 : 0;
   }
 
   /** Smoothed frame time (ms). */

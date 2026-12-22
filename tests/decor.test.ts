@@ -29,7 +29,7 @@ const ALL: Record<DecorKind, true> = {
   stanchion: true, bodyScanner: true, xrayMachine: true, sideTable: true, pouf: true, phoneBooth: true, magazineRack: true,
   wallSconce: true, curtain: true, banner: true, tree: true, greenWall: true, sculpture: true, mobile: true,
   cardCatalog: true, libraryLadder: true, globe: true, typewriter: true, trophyCase: true, podium: true, infoTotem: true,
-  fountain: true, mannequin: true, filmLight: true, scaffold: true,
+  fountain: true, mannequin: true, filmLight: true, scaffold: true, landmark: true,
 };
 const KINDS = Object.keys(ALL) as DecorKind[];
 

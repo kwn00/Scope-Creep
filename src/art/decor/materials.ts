@@ -58,6 +58,9 @@ function worldTex(name: MaterialName): TexSet {
 const cloth = (sheen: number, sheenRoughness: number, color = '#ffffff') => (rich: boolean): Params =>
   ({ sheen: rich ? sheen : 0, sheenRoughness, sheenColor: new THREE.Color(color) });
 
+/** Brightness of monitors and TVs (linear). */
+const SCREEN = new THREE.Color(0.6, 0.6, 0.6);
+
 const FALL = {
   wood: (tint = '#ffffff') => (): Params => {
     const t = worldTex('wood');
@@ -85,7 +88,7 @@ const SURFACES: Partial<Record<DecorSlot, SlotSpec>> = {
   // textiles
   fabric: { surface: { set: 'fabric' }, params: cloth(0.35, 0.55), fallback: FALL.fabric },
   boucle: { surface: { set: 'boucle' }, params: cloth(0.45, 0.6), fallback: FALL.fabric },
-  velvet: { surface: { set: 'velvet' }, params: cloth(1, 0.32), fallback: FALL.fabric },
+  velvet: { surface: { set: 'velvet' }, params: cloth(0.7, 0.45), fallback: FALL.fabric },
   felt: { surface: { set: 'felt' }, params: cloth(0.4, 0.7), fallback: FALL.fabric },
   leather: { surface: { set: 'leather' }, fallback: FALL.paint },
   // wood
@@ -265,7 +268,8 @@ function make(slot: DecorSlot): THREE.Material {
       return m;
     }
     case 'screen':
-      return new THREE.MeshBasicMaterial({ vertexColors: true, map: screenTexture() });
+      // white on a screen is as bright as paper in the same room, not a lamp: the text stays readable in the sun
+      return new THREE.MeshBasicMaterial({ color: SCREEN, vertexColors: true, map: screenTexture() });
     case 'print':
       return std({ map: printTexture(), roughness: 0.72, metalness: 0 });
     case 'blob': {
@@ -309,7 +313,7 @@ export function labelMaterial(style: 'screen' | 'exit' | 'caption', text: string
     const map = labelTexture(style, text, variant);
     m = style === 'caption'
       ? new THREE.MeshStandardMaterial({ map, vertexColors: true, roughness: 0.75 })
-      : new THREE.MeshBasicMaterial({ map, vertexColors: true });
+      : new THREE.MeshBasicMaterial({ color: style === 'screen' ? SCREEN : 0xffffff, map, vertexColors: true });
     m.name = `decor:label:${style}`;
     m.userData.shared = true;
     labelMats.set(key, m);

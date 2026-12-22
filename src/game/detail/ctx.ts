@@ -5,6 +5,7 @@
  */
 import * as THREE from 'three';
 import type { Quality } from '../../types';
+import type { Claims } from '../arch/ctx';
 import { type AABB, type Analysis, type Solid, overlaps } from './analyze';
 import { Batcher, type Frame } from './batch';
 import { type DetailMat, detailMaterial } from './materials';
@@ -45,6 +46,10 @@ export interface Ctx {
   q: QualityCfg;
   rng: Rng;
   B: Batcher;
+  /** What the architecture kit already covers (src/game/arch), if the level uses it. */
+  arch: Claims | null;
+  /** Solids it does not draw any more (skirtings). */
+  hidden: ReadonlySet<number> | null;
   /** Bucket key for a detail material (created on first use). `shadow` = casts sun shadows. */
   k(m: DetailMat, shadow?: boolean): string;
   /** Detail placed so far (world AABBs), with a tag. */
@@ -62,12 +67,15 @@ export interface Ctx {
   count(tag: string, n?: number): void;
 }
 
-export function makeCtx(a: Analysis, q: QualityCfg, rng: Rng): Ctx {
+/** Does something of the architecture kit occupy this box? */
+export const taken = (list: readonly AABB[], b: AABB): boolean => list.some((o) => overlaps(o, b, 0));
+
+export function makeCtx(a: Analysis, q: QualityCfg, rng: Rng, arch: Claims | null = null, hidden: ReadonlySet<number> | null = null): Ctx {
   const B = new Batcher();
   const placed: Array<AABB & { tag: string }> = [];
   const stats: Record<string, number> = {};
   const ctx: Ctx = {
-    a, q, rng, B, placed, stats,
+    a, q, rng, B, arch, hidden, placed, stats,
     k(m, shadow = false) {
       const key = shadow ? `${m}+s` : m;
       if (!B.hasBucket(key)) B.bucket(key, () => detailMaterial(m), shadow);
@@ -83,6 +91,7 @@ export function makeCtx(a: Analysis, q: QualityCfg, rng: Rng): Ctx {
     free(b, allow) {
       if (a.boxHit(b, (s) => s.visible && !(allow && allow(s)))) return false;
       for (const o of a.extraObstacles) if (overlaps(o, b, 0)) return false;
+      if (arch && (taken(arch.walls, b) || taken(arch.ceilings, b) || taken(arch.columns, b))) return false;
       if (a.inZone(b)) return false;
       return !ctx.hitsPlaced(b);
     },

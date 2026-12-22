@@ -1,10 +1,11 @@
 import type { LevelResult } from '../../types';
 import type { ScreenCtx, ScreenView } from '../context';
 import { h, isolateKeys, kbd, prefersReducedMotion, svg } from '../dom';
-import { formatMs } from '../format';
+import { formatMs, formatPar } from '../format';
 import { ICON } from '../icons';
 import { renderLeaderboard } from '../leaderboard';
 import { DONE_COMMENTS, overParBy, pick, sentLabel, t, txt } from '../strings';
+import { footHints } from './title';
 
 export interface NameState {
   value: string;
@@ -14,140 +15,72 @@ export interface NameState {
 
 const NAME_MAX = 16;
 
+/** Results, laid over a slow shot of the room as the player left it. */
 export function completeScreen(ctx: ScreenCtx, result: LevelResult, name: NameState): ScreenView {
   const ev = ctx.events;
   const { level, timeMs, bestMs, isNewBest, hasNext } = result;
-
-  // ── results column ──
-  const timeEl = h('div', { class: 'sc-complete__time sc-mono' }, formatMs(timeMs));
   const par = level.parSeconds ? level.parSeconds * 1000 : null;
 
+  const timeEl = h('div', { class: 'sc-done__time sc-num', 'aria-label': `${t('time')} ${formatMs(timeMs)}` }, formatMs(timeMs));
   const facts: HTMLElement[] = [];
-  if (bestMs == null) {
-    facts.push(h('div', { class: 'sc-fact' }, h('dt', null, t('prevBest')), h('dd', null, t('firstClear'))));
-  } else {
+  if (bestMs == null) facts.push(h('div', null, h('dt', null, t('best')), h('dd', null, t('firstClear'))));
+  else {
     const delta = timeMs - bestMs;
     facts.push(
       h(
         'div',
-        { class: 'sc-fact' },
+        null,
         h('dt', null, t('prevBest')),
-        h(
-          'dd',
-          null,
-          h('span', { class: 'sc-mono' }, formatMs(bestMs)),
-          h('span', { class: `sc-delta ${delta <= 0 ? 'is-good' : 'is-bad'}` }, `${delta <= 0 ? '−' : '+'}${formatMs(Math.abs(delta))}`),
-        ),
+        h('dd', null, h('span', { class: 'sc-num' }, formatMs(bestMs)), h('span', { class: `sc-done__delta sc-num ${delta <= 0 ? 'is-good' : 'is-bad'}` }, `${delta <= 0 ? '−' : '+'}${formatMs(Math.abs(delta))}`)),
       ),
     );
   }
   if (par != null) {
-    const under = timeMs <= par;
     facts.push(
       h(
         'div',
-        { class: 'sc-fact' },
+        null,
         h('dt', null, t('par')),
-        h(
-          'dd',
-          null,
-          h('span', { class: 'sc-mono' }, formatMs(par).replace(/\.00$/, '')),
-          under
-            ? h('span', { class: 'sc-chip sc-chip--done sc-chip--sm' }, svg(ICON.check), t('underPar'))
-            : h('span', { class: 'sc-chip sc-chip--sm' }, overParBy(formatMs(timeMs - par))),
-        ),
+        h('dd', null, h('span', { class: 'sc-num' }, formatPar(par / 1000)), h('span', { class: `sc-done__delta ${timeMs <= par ? 'is-good' : 'is-bad'}` }, timeMs <= par ? t('underPar') : overParBy(formatMs(timeMs - par)))),
       ),
     );
   }
 
-  const primary = h(
-    'button',
-    { class: 'sc-btn sc-btn--primary sc-btn--lg', type: 'button', 'data-fk': 'complete-next', onClick: () => ev.onNextLevel() },
-    h('span', null, hasNext ? t('next') : t('finish')),
-    svg(ICON.arrowRight),
-    h('span', { class: 'sc-btn__kbd' }, kbd('↵')),
-  );
+  const primary = h('button', { class: 'sc-btn sc-btn--primary sc-btn--lg', type: 'button', 'data-fk': 'complete-next', onClick: () => ev.onNextLevel() }, h('span', null, hasNext ? t('next') : t('finish')), svg(ICON.arrowRight));
 
-  const results = h(
+  const left = h(
     'div',
-    { class: 'sc-complete__results' },
+    { class: 'sc-done__main' },
+    h('p', { class: 'sc-done__over' }, svg(ICON.check), t('resolved')),
+    h('h2', { class: 'sc-done__name' }, h('span', { class: 'sc-num' }, level.ticket), txt(level.title)),
+    h('div', { class: 'sc-done__clock' }, timeEl, isNewBest ? h('span', { class: 'sc-chip sc-chip--best' }, t('newBest')) : null),
+    h('dl', { class: 'sc-done__facts' }, facts),
+    h('figure', { class: 'sc-done__note' }, h('blockquote', null, pick(DONE_COMMENTS, level.order - 1)), h('figcaption', null, t('management'))),
     h(
       'div',
-      { class: 'sc-complete__head' },
-      h('span', { class: 'sc-key' }, level.ticket),
-      h('span', { class: 'sc-complete__level' }, txt(level.title)),
-    ),
-    h('h2', { class: 'sc-complete__title' }, svg(ICON.check, 'sc-icon sc-complete__check'), t('resolved')),
-    h('div', { class: 'sc-stamp', 'aria-hidden': 'true' }, t('stampDone')),
-    h(
-      'div',
-      { class: 'sc-complete__timebox' },
-      h('div', { class: 'sc-eyebrow' }, svg(ICON.clock), t('time')),
-      h('div', { class: 'sc-complete__timeline' }, timeEl, isNewBest ? h('span', { class: 'sc-newbest' }, svg(ICON.sparkle), t('newBest')) : null),
-    ),
-    h('dl', { class: 'sc-facts' }, facts),
-    h(
-      'div',
-      { class: 'sc-activity' },
-      h('div', { class: 'sc-eyebrow' }, t('activity')),
-      h(
-        'ol',
-        { class: 'sc-activity__list' },
-        h(
-          'li',
-          { class: 'sc-activity__item' },
-          h('span', { class: 'sc-avatar' }, svg(ICON.user)),
-          h(
-            'div',
-            { class: 'sc-activity__body' },
-            h('b', null, t('you')),
-            ' ',
-            t('changedStatus'),
-            h('span', { class: 'sc-activity__flow' }, h('span', { class: 'sc-chip sc-chip--progress sc-chip--sm' }, t('inProgress')), svg(ICON.arrowRight), h('span', { class: 'sc-chip sc-chip--done sc-chip--sm' }, t('statusDone'))),
-            h('time', null, t('justNow')),
-          ),
-        ),
-        h(
-          'li',
-          { class: 'sc-activity__item' },
-          h('span', { class: 'sc-avatar sc-avatar--mgmt', 'aria-hidden': 'true' }, 'M'),
-          h('div', { class: 'sc-activity__body' }, h('b', null, t('management')), h('p', { class: 'sc-activity__comment' }, `“${pick(DONE_COMMENTS, level.order - 1)}”`)),
-        ),
-      ),
-    ),
-    h(
-      'div',
-      { class: 'sc-complete__actions' },
+      { class: 'sc-done__actions' },
       primary,
       h('button', { class: 'sc-btn', type: 'button', 'data-fk': 'complete-retry', onClick: () => ev.onRestart() }, svg(ICON.restart), t('retry')),
-      h('button', { class: 'sc-btn sc-btn--quiet', type: 'button', 'data-fk': 'complete-menu', onClick: () => ev.onQuitToTitle() }, svg(ICON.grid), t('menu')),
+      h('button', { class: 'sc-btn sc-btn--quiet', type: 'button', 'data-fk': 'complete-menu', onClick: () => ev.onQuitToTitle() }, t('menu')),
     ),
   );
 
-  // ── leaderboard column ──
+  // ── leaderboard ──
   const list = h('ol', { class: 'sc-lb__list' });
   renderLeaderboard(list, ctx.leaderboard(level.id));
 
   const input = h('input', {
-    id: 'sc-name',
-    class: 'sc-input',
-    type: 'text',
-    maxlength: String(NAME_MAX),
-    autocomplete: 'nickname',
-    spellcheck: 'false',
-    placeholder: t('namePlaceholder'),
-    value: name.value,
-    'data-fk': 'complete-name',
+    id: 'sc-name', class: 'sc-input', type: 'text', maxlength: String(NAME_MAX), autocomplete: 'nickname', spellcheck: 'false', 'aria-describedby': 'sc-name-status',
+    placeholder: t('namePlaceholder'), value: name.value, 'data-fk': 'complete-name',
   });
   isolateKeys(input);
   const submitLabel = h('span', null, t('submit'));
-  const submitBtn = h('button', { class: 'sc-btn sc-btn--dark', type: 'submit', 'data-fk': 'complete-submit' }, h('span', { class: 'sc-spinner', 'aria-hidden': 'true' }), svg(ICON.send), submitLabel);
-  const status = h('p', { class: 'sc-nameform__status', 'aria-live': 'polite' });
-  const count = h('span', { class: 'sc-nameform__count sc-mono' });
+  const submitBtn = h('button', { class: 'sc-btn', type: 'submit', 'data-fk': 'complete-submit' }, submitLabel);
+  const status = h('p', { class: 'sc-nameform__status', id: 'sc-name-status', 'aria-live': 'polite' });
   const form = h(
     'form',
     { class: 'sc-nameform', novalidate: true },
-    h('label', { class: 'sc-nameform__label', for: 'sc-name' }, t('nameLabel'), count),
+    h('label', { for: 'sc-name' }, t('nameLabel')),
     h('div', { class: 'sc-nameform__row' }, input, submitBtn),
     status,
   );
@@ -155,19 +88,14 @@ export function completeScreen(ctx: ScreenCtx, result: LevelResult, name: NameSt
   const paintSubmit = () => {
     const { state, rank } = ctx.submitState();
     const cur = input.value.trim();
-    form.dataset.state = state;
     submitBtn.disabled = state === 'sending' || cur.length === 0 || (state === 'sent' && cur === name.sent);
     submitLabel.textContent = state === 'sending' ? t('sending') : t('submit');
-    count.textContent = `${input.value.length}/${NAME_MAX}`;
     status.className = `sc-nameform__status is-${state}`;
     status.replaceChildren(
-      state === 'sent'
-        ? h('span', null, svg(ICON.check), sentLabel(rank))
-        : state === 'offline'
-          ? h('span', null, svg(ICON.cloudOff), t('submitOffline'))
-          : state === 'rejected'
-            ? h('span', null, svg(ICON.alert), t('submitRejected'))
-            : h('span', null, t('submitIdle')),
+      ...(state === 'sent' ? [svg(ICON.check), sentLabel(rank)]
+        : state === 'offline' ? [svg(ICON.cloudOff), t('submitOffline')]
+          : state === 'rejected' ? [svg(ICON.alert), t('submitRejected')]
+            : [t('submitIdle')]),
     );
   };
 
@@ -179,9 +107,6 @@ export function completeScreen(ctx: ScreenCtx, result: LevelResult, name: NameSt
     e.preventDefault();
     const v = input.value.trim().slice(0, NAME_MAX);
     if (!v) {
-      input.classList.remove('is-shake');
-      void input.offsetWidth;
-      input.classList.add('is-shake');
       input.focus();
       return;
     }
@@ -194,17 +119,20 @@ export function completeScreen(ctx: ScreenCtx, result: LevelResult, name: NameSt
   paintSubmit();
 
   const board = h(
-    'div',
-    { class: 'sc-complete__board' },
-    h('div', { class: 'sc-eyebrow' }, svg(ICON.trophy), t('leaderboard'), h('span', { class: 'sc-eyebrow__muted' }, ' · ', t('top10'))),
+    'aside',
+    { class: 'sc-done__board', 'aria-label': t('leaderboard') },
+    h('header', { class: 'sc-panelhead' }, h('div', null, h('small', null, t('top10')), h('span', null, t('leaderboard')))),
     h('div', { class: 'sc-lb' }, list),
     form,
   );
 
   const el = h(
     'section',
-    { class: 'sc-screen sc-complete' },
-    h('div', { class: `sc-complete__card sc-card${isNewBest ? ' is-newbest' : ''}`, role: 'dialog', 'aria-modal': 'true', 'aria-label': t('resolved') }, results, board),
+    { class: 'sc-screen sc-done', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('resolved') },
+    h('div', { class: 'sc-done__shade', 'aria-hidden': 'true' }),
+    left,
+    board,
+    h('footer', { class: 'sc-foot' }, footHints([[[kbd('↵')], hasNext ? t('next') : t('finish')]])),
   );
 
   let raf = 0;
@@ -214,11 +142,10 @@ export function completeScreen(ctx: ScreenCtx, result: LevelResult, name: NameSt
     mounted: () => {
       if (prefersReducedMotion() || el.classList.contains('no-anim')) return;
       const start = performance.now();
-      const dur = Math.min(900, 380 + timeMs / 400);
+      const dur = Math.min(1100, 480 + timeMs / 400);
       const tick = (now: number) => {
-        const k = Math.min(1, (now - start) / dur);
-        const e = 1 - Math.pow(1 - k, 3);
-        timeEl.textContent = formatMs(timeMs * e);
+        const k = Math.max(0, Math.min(1, (now - start) / dur));
+        timeEl.textContent = formatMs(timeMs * (1 - Math.pow(1 - k, 4)));
         if (k < 1) raf = requestAnimationFrame(tick);
       };
       raf = requestAnimationFrame(tick);

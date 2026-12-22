@@ -9,7 +9,13 @@
  *  - filmic: toe + linear section + long rational shoulder per channel after a little channel mixing (gives
  *    film's natural walk towards white), then the SCENE's hue is put back at the saturation the film
  *    response produced. Accents keep their colour at any exposure, sunlit creams go to a warm white,
- *    grey in = grey out, and lamps still differ from paper: 1.5 → 231, 3 → 243, 8 → 252 of 255.
+ *    grey in = grey out, and lamps still differ from paper.
+ *
+ * In front of the curve sits the LOOK (scLook): contrast as a slope in stops around mid grey, applied to
+ * luminance only, so colours keep their purity (an S-curve on display values, as before, either did nothing
+ * or bent hues). The extra contrast levels off a stop or two away from mid grey: shadows get depth without being
+ * crushed and lamps do not clip any earlier. Bringing white walls to 0.8 instead of 0.7 of the display range is
+ * what separates "clean and bright" from "beige and evenly lit".
  *
  * The others stay available for comparison (`debugGrade({ curve: 'aces' })`). The same GLSL is installed as
  * three's CustomToneMapping, so the direct 'low' tier matches.
@@ -25,7 +31,7 @@ export const FILMIC = {
   /** Slope of the linear section, where it starts and how long it is. */
   slope: 1.2,
   start: 0.2,
-  length: 0.18,
+  length: 0.4,
   /** Toe exponent (> 1 = deeper blacks). */
   toe: 1.42,
   /** Scene value that reaches paper white. */
@@ -46,7 +52,22 @@ const F = (() => {
 })();
 const f = (v: number): string => v.toFixed(6);
 
+/**
+ * Default look: contrast slope, pivot (scene value that stays put), saturation. The extra contrast levels off
+ * `reach` stops below and `reachUp` stops above the pivot: sunlit floors keep their texture.
+ */
+export const LOOK = { contrast: 1.3, pivot: 0.26, saturation: 1.2, reach: 2, reachUp: 1.2 };
+
 export const FILMIC_GLSL = /* glsl */ `
+/** look = contrast slope, pivot, saturation; local = extra stops from local contrast. */
+vec3 scLook(vec3 c, vec3 look, float local) {
+  float y = max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 1e-5);
+  float x = log2(y / look.y);
+  float reach = x < 0.0 ? ${f(LOOK.reach)} : ${f(LOOK.reachUp)};
+  float gain = exp2((look.x - 1.0) * reach * tanh(clamp(x / reach, -8.0, 8.0)) + local);
+  float y2 = y * gain;
+  return max(y2 + (c * gain - y2) * look.z, vec3(0.0));
+}
 vec3 scFilmicCurve(vec3 x) {
   vec3 z = ${f(F.c)} * max(x - ${f(F.x0)}, vec3(0.0));
   vec3 S = ${f(F.y0)} + ${f(1 - F.y0)} * z * (1.0 + z * ${f(F.w2)}) / (1.0 + z);
@@ -162,6 +183,6 @@ export function filmic(rgb: readonly [number, number, number]): [number, number,
   const src = chunks.tonemapping_pars_fragment;
   const stub = 'vec3 CustomToneMapping( vec3 color ) { return color; }';
   if (src.includes(stub)) {
-    chunks.tonemapping_pars_fragment = src.replace(stub, `${FILMIC_GLSL}\nvec3 CustomToneMapping( vec3 color ) { return scFilmic( color * toneMappingExposure ); }`);
+    chunks.tonemapping_pars_fragment = src.replace(stub, `${FILMIC_GLSL}\nvec3 CustomToneMapping( vec3 color ) { return scFilmic( scLook( color * toneMappingExposure, vec3( ${f(LOOK.contrast)}, ${f(LOOK.pivot)}, ${f(LOOK.saturation)} ), 0.0 ) ); }`);
   }
 })();

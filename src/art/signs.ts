@@ -1,40 +1,68 @@
 /**
- * In-world signs: a plane facing +Z (size w×h metres) with a crisp canvas-rendered face.
+ * In-world signs: real objects with printed faces. A sign lies in the XY plane facing +Z, inside a box of w × h
+ * metres; its size, text and place belong to the level, everything else is look:
+ *
+ *   memo    letter  printed sheet with a letterhead          legal  page of a yellow pad, handwritten
+ *           sticky  sticky note, felt pen                    form   printed form on a clipboard
+ *           tiled   poster-size printout taped together from A3 sheets
+ *   poster  screen print in a frame: black, oak, walnut, brass, or bare on two clips
+ *   label   engraved steel / brass / laminated plastic, vitreous enamel, or painted straight on the wall
+ *   arrow   the same plates with a direction arrow (default enamel)
+ *   ticket  printed index card
+ *   neon    bent glass tubes on a smoked board or straight on the wall ('open'); they light the room in the bake
+ *
+ * `finish`, `mount` and `tint` (SignDef) choose; without them the choice follows from size and text. Letters are
+ * never smaller than on the flat signs these replaced: paper is cut to fit the text, not the other way round.
  *
  * Optional inline directives at the start of `text`:
- *   `[teal]`, `[coral]`, `[green]`, … (see ACCENTS in util.ts) — accent colour (neon tube colour,
- *       memo paper tint, arrow panel colour, ticket stripe/status, poster accent).
+ *   `[teal]`, `[coral]`, `[green]`, … (see ACCENTS in util.ts) — accent colour (tube, paper, enamel…).
  *   arrow style only: a leading `←` `→` `↑` `↓` `↖` `↗` `↘` `↙` (or `<-` `->`) sets the arrow direction.
  *   ticket style: a first line like `SC-101` is used as the ticket key.
+ *
+ * A model is a few painted `Sheet`s (they go into one atlas per level) plus geometry; the level merges the signs of
+ * a whole floor into a handful of draws (src/game/elements/sign.ts), `makeSign()` builds a single one.
  */
 import * as THREE from 'three';
-import { tx } from '../i18n';
-import { merge, paperNormal, qualityLevel } from './geom';
-import type { SignStyle, Vec2 } from '../types';
-import {
-  ACCENTS,
-  type Canvas2D,
-  drawLines,
-  type FitResult,
-  fbm,
-  fitText,
-  FONT_HAND,
-  FONT_MONO,
-  FONT_ROUND,
-  FONT_SANS,
-  FONT_SERIF,
-  hashString,
-  makeCanvas,
-  mixHex,
-  PALETTE,
-  rng,
-  roundRect,
-  setLetterSpacing,
-  textWidth,
-  toTexture,
-} from './util';
+import { Mesher, polyPath, rectPath, type V3 } from '../game/elements/kit';
+import type { SignFinish, SignMount, SignStyle, Vec2 } from '../types';
+import { slotMaterial } from './decor/materials';
+import { canvas2d, prng, softRectTexture } from './geom';
+import { barcode, brandMark, canPen, coffeeRing, type Ctx, grain, hole, paper, pen, penWidth, type Rng, scribble, stamp } from './sign/paint';
+import { drawScene, posterScene } from './sign/posters';
+import { bend, canStroke, strokeLine } from './sign/strokes';
+import { ACCENTS, fitText, FONT_MONO, FONT_SANS, hashString, hexToRgb, mixHex, roundRect, setLetterSpacing, textWidth, toTexture, wrapText } from './util';
 
 const TAU = Math.PI * 2;
+
+export interface SignInput {
+  text: string;
+  style: SignStyle;
+  size: Vec2;
+  finish?: SignFinish;
+  mount?: SignMount;
+  tint?: string;
+  /** The same text in every language (English first): the sheet is cut to fit all of them. */
+  all?: readonly string[];
+}
+
+/** One painted surface. `paint` draws in metres, origin top left, y down. */
+export interface Sheet {
+  w: number;
+  h: number;
+  /** Longest side of the painting in pixels, at most. */
+  px?: number;
+  paint(c: Ctx): void;
+}
+
+/** Texture rectangle of a sheet: u0, v0 (bottom left), u1, v1. */
+export type SheetUV = readonly [number, number, number, number];
+
+export interface SignModel {
+  sheets: Sheet[];
+  build(k: Mesher, uv: readonly SheetUV[]): void;
+}
+
+// ───────────────────────────── text directives ─────────────────────────────
 
 interface Parsed {
   text: string;
@@ -43,19 +71,11 @@ interface Parsed {
 }
 
 const ARROWS: Array<[string, number]> = [
-  ['<-', Math.PI],
-  ['->', 0],
-  ['←', Math.PI],
-  ['→', 0],
-  ['↑', Math.PI / 2],
-  ['↓', -Math.PI / 2],
-  ['↖', (3 * Math.PI) / 4],
-  ['↗', Math.PI / 4],
-  ['↘', -Math.PI / 4],
-  ['↙', (-3 * Math.PI) / 4],
+  ['<-', Math.PI], ['->', 0], ['←', Math.PI], ['→', 0], ['↑', Math.PI / 2], ['↓', -Math.PI / 2],
+  ['↖', (3 * Math.PI) / 4], ['↗', Math.PI / 4], ['↘', -Math.PI / 4], ['↙', (-3 * Math.PI) / 4],
 ];
 
-function parse(raw: string, style: SignStyle): Parsed {
+export function parseSign(raw: string, style: SignStyle): Parsed {
   let text = raw.replace(/\r/g, '');
   let accent: string | null = null;
   const m = /^\s*\[([a-z]+)\]\s*/i.exec(text);
@@ -65,17 +85,16 @@ function parse(raw: string, style: SignStyle): Parsed {
   }
   let arrow: number | null = null;
   if (style === 'arrow') {
-    const t = text.trimStart();
+    const t = text.trim();
     for (const [tok, ang] of ARROWS) {
       if (t.startsWith(tok)) {
         arrow = ang;
         text = t.slice(tok.length).trimStart();
         break;
       }
-      const tt = t.trimEnd();
-      if (tt.endsWith(tok)) {
+      if (t.endsWith(tok)) {
         arrow = ang;
-        text = tt.slice(0, tt.length - tok.length).trimEnd();
+        text = t.slice(0, t.length - tok.length).trimEnd();
         break;
       }
     }
@@ -84,216 +103,1065 @@ function parse(raw: string, style: SignStyle): Parsed {
   return { text, accent, arrow };
 }
 
-/** Canvas pixel size for a sign of w×h metres: ≤ 1024 px on the long side, ≥ 512 where possible. */
-function canvasSize(w: number, h: number): [number, number] {
-  const longest = Math.max(w, h, 0.01);
-  const ppm = Math.min(1024 / longest, Math.max(512 / longest, 720));
-  return [Math.max(16, Math.round(w * ppm)), Math.max(16, Math.round(h * ppm))];
+// ───────────────────────────── measuring ─────────────────────────────
+
+let scratch: Ctx | null | undefined;
+function measureCtx(): Ctx | null {
+  if (scratch === undefined) scratch = canvas2d(8, 8)?.ctx ?? null;
+  return scratch;
 }
 
-/**
- * Build a sign. Returns a Group whose front face is the XY plane at z = 0 facing +Z.
- * Resources are unique to this sign (dispose with disposeArtObject when the level unloads).
- */
-export function makeSign(opts: { text: string; style: SignStyle; size: Vec2 }): THREE.Object3D {
-  const [w, h] = opts.size;
-  const style: SignStyle = opts.style ?? 'memo';
-  const p = parse(opts.text ?? '', style);
-  const [cw, ch] = canvasSize(w, h);
-  const c = makeCanvas(cw, ch);
-  const seed = hashString(`${style}|${opts.text}`);
-  const q = qualityLevel();
-  if (q === 0) return makeFlatSign(c, p, style, seed, w, h);
-  const group = new THREE.Group();
-  group.name = `sign:${style}`;
-  group.userData = { sign: true, style };
-  const cs = Math.min(cw, ch); // canvas px of the short side
-  /** Canvas px rect → shape in metres (plane centred, y up). */
-  const rectM = (x: number, y: number, rw: number, rh: number, r: number): [number, number, number, number, number] => [
-    (x / cw - 0.5) * w, (0.5 - (y + rh) / ch) * h, (rw / cw) * w, (rh / ch) * h, (r / cw) * w,
-  ];
-  switch (style) {
-    case 'memo': {
-      drawMemo(c, p, seed);
-      const mat = faceMaterial(toTexture(c, { repeat: false }), { emissive: 0.22, roughness: 0.86, transparent: true, normal: paperRepeat(w, h) });
-      const face = new THREE.Mesh(curledPlane(w, h), mat);
-      face.name = 'sign-face';
-      face.receiveShadow = true;
-      group.add(face);
-      const m = Math.min(w, h) * 0.07;
-      group.add(pushPin(p.accent ?? '#e8453c', Math.min(w, h), [0, h / 2 - m - Math.min(w, h) * 0.07]));
-      break;
+/** Pixels per metre at which text sizes are worked out (font hinting makes tiny sizes unreliable). */
+const PPM = 720;
+
+interface Block {
+  lines: string[];
+  /** Font size and line height (m). */
+  size: number;
+  lead: number;
+}
+
+interface Fit { box: [number, number]; font: (px: number) => string; max: number; lead: number; maxLines?: number; tracking?: number }
+
+/** Largest size at which the text fits a box (all in metres). */
+function fit(text: string, o: Fit): Block {
+  const c = measureCtx();
+  if (!c) return { lines: text.split('\n'), size: o.max / 2, lead: (o.max / 2) * o.lead };
+  const f = fitText(c, text, o.box[0] * PPM, o.box[1] * PPM, o.font, { maxPx: o.max * PPM, minPx: 4, lineHeight: o.lead, maxLines: o.maxLines, tracking: o.tracking });
+  setLetterSpacing(c, 0);
+  return { lines: f.lines, size: f.px / PPM, lead: f.lineHeight / PPM };
+}
+
+/** Canvas text at a size in metres: fonts below a pixel do not exist, so draw at 100 px and scale. */
+function print(c: Ctx, text: string, x: number, y: number, size: number, font: (px: number) => string, align: CanvasTextAlign = 'left', tracking = 0): number {
+  c.save();
+  c.translate(x, y);
+  c.scale(size / 100, size / 100);
+  c.font = font(100);
+  setLetterSpacing(c, tracking * 100);
+  c.textAlign = align;
+  c.textBaseline = 'middle';
+  const w = c.measureText(text).width;
+  c.fillText(text, align === 'center' ? tracking * 50 : 0, 0);
+  setLetterSpacing(c, 0);
+  c.restore();
+  return (w * size) / 100;
+}
+
+function widthOf(text: string, size: number, font: (px: number) => string): number {
+  const c = measureCtx();
+  if (!c) return text.length * size * 0.6;
+  c.font = font(100);
+  return (textWidth(c, text) * size) / 100;
+}
+
+const sans = (weight: number) => (px: number): string => `${weight} ${px}px ${FONT_SANS}`;
+const mono = (weight: number) => (px: number): string => `${weight} ${px}px ${FONT_MONO}`;
+
+// ───────────────────────────── geometry helpers ─────────────────────────────
+
+/** Roughness, metalness and strength of the crumple relief of a printed face. */
+type Skin = V3;
+const PAPER: Skin = [0.86, 0, 1];
+
+/** Sheet of w × h centred at (cx, cy), turned by `turn`, bulging by z(u, v) (u right, v down, 0‥1). */
+function sheet(k: Mesher, slot: string, w: number, h: number, uv: SheetUV, skin: Skin, o: { cx?: number; cy?: number; z?: number; turn?: number; bulge?: (u: number, v: number) => number } = {}): void {
+  const nx = o.bulge ? 12 : 1, ny = o.bulge ? 10 : 1;
+  const g = new THREE.PlaneGeometry(w, h, nx, ny);
+  const P = g.getAttribute('position') as THREE.BufferAttribute, U = g.getAttribute('uv') as THREE.BufferAttribute;
+  for (let i = 0; i < P.count; i++) {
+    const u = U.getX(i), v = 1 - U.getY(i);
+    if (o.bulge) P.setZ(i, o.bulge(u, v));
+    U.setXY(i, uv[0] + (uv[2] - uv[0]) * u, uv[3] + (uv[1] - uv[3]) * v);
+  }
+  if (o.bulge) g.computeVertexNormals();
+  k.at([o.cx ?? 0, o.cy ?? 0, o.z ?? 0], [0, 0, o.turn ?? 0], () => k.add(slot, g, { color: skin }));
+  g.dispose();
+}
+
+/** Soft shadow behind something that stands off the wall. */
+function shadow(k: Mesher, w: number, h: number, soft: number, o: { cx?: number; cy?: number; turn?: number; z?: number } = {}): void {
+  k.at([(o.cx ?? 0) + soft * 0.1, (o.cy ?? 0) - soft * 0.35, o.z ?? 0.0006], [0, 0, o.turn ?? 0], () => {
+    // the picture is a soft rectangle whose core is 55 % of it: nine-slice so that the penumbra has one width
+    const xs = [-w / 2 - soft, -w / 2 + soft, w / 2 - soft, w / 2 + soft], ys = [-h / 2 - soft, -h / 2 + soft, h / 2 - soft, h / 2 + soft];
+    const t = [0, 0.45, 0.55, 1];
+    for (let j = 0; j < 3; j++) for (let i = 0; i < 3; i++) {
+      const x0 = xs[i], x1 = xs[i + 1], y0 = ys[j], y1 = ys[j + 1];
+      if (x1 <= x0 || y1 <= y0) continue;
+      k.quad('sign:shadow', x1 - x0, y1 - y0, [(x0 + x1) / 2, (y0 + y1) / 2, 0], { uv: [t[i], t[j], t[i + 1], t[j + 1]] });
     }
-    case 'poster': {
-      drawPoster(c, p, seed);
-      const tex = toTexture(c, { repeat: false });
-      const face = new THREE.Mesh(new THREE.PlaneGeometry(w, h), faceMaterial(tex, { emissive: 0.2, roughness: 0.45, clearcoat: 0.28 }));
-      face.name = 'sign-face';
-      face.receiveShadow = true;
-      group.add(face);
-      // black aluminium frame (proud of the print) + backing board — all within 2 cm of the wall
-      const fw = Math.max(0.018, Math.min(0.045, Math.min(w, h) * 0.028));
-      const frameMat = new THREE.MeshStandardMaterial({ color: 0x1a1c20, roughness: 0.32, metalness: 0.7 });
-      const fz = 0.008, fd = 0.02;
-      const bars = [
-        new THREE.BoxGeometry(w, fw, fd).translate(0, h / 2 - fw / 2, fz - fd / 2),
-        new THREE.BoxGeometry(w, fw, fd).translate(0, -h / 2 + fw / 2, fz - fd / 2),
-        new THREE.BoxGeometry(fw, h - 2 * fw, fd).translate(w / 2 - fw / 2, 0, fz - fd / 2),
-        new THREE.BoxGeometry(fw, h - 2 * fw, fd).translate(-w / 2 + fw / 2, 0, fz - fd / 2),
-      ];
-      bars.push(new THREE.BoxGeometry(w - 0.004, h - 0.004, 0.01).translate(0, 0, -0.0056)); // backing board
-      const frame = new THREE.Mesh(merge(bars), frameMat);
-      frame.name = 'sign-frame';
-      frame.castShadow = true;
-      frame.receiveShadow = true;
-      group.add(frame);
-      break;
+  });
+}
+
+function pushPin(k: Mesher, x: number, y: number, z: number, color: string): void {
+  k.at([x, y, z], [0.22, 0.12, 0], () => {
+    // these sheets are three times the size of real ones, their pins twice
+    const S = 1.8, big = (p: Array<[number, number]>): Array<[number, number]> => p.map(([r, h]) => [r * S, h * S]);
+    k.lathe('chrome', [[0.0011, -0.006], [0.0011, 0.006]], { seg: 6, color: '#e8ecef' });
+    k.lathe('gloss', big([[0.0085, 0.004], [0.0088, 0.0062], [0.0054, 0.0085], [0.0045, 0.0145], [0.0062, 0.0182], [0.0072, 0.0195], [0.0066, 0.0222], [0.003, 0.0236], [0, 0.0238]]), { seg: 14, color, smooth: true });
+  });
+}
+
+function magnet(k: Mesher, x: number, y: number, z: number, color: string): void {
+  k.at([x, y, z], null, () => k.lathe('gloss', [[0.0165, 0], [0.0165, 0.006], [0.0135, 0.0085], [0.004, 0.0078], [0, 0.0076]], { seg: 20, color, bevel: 0.0045 }));
+}
+
+/** Strip of masking tape with torn ends. */
+function tape(k: Mesher, x: number, y: number, z: number, len: number, wide: number, turn: number, r: Rng, color = '#e6d7a8'): void {
+  const pts: Array<[number, number]> = [];
+  const n = 5;
+  for (let i = 0; i <= n; i++) pts.push([len / 2 + (r() - 0.5) * wide * 0.22, -wide / 2 + (wide * i) / n]);
+  for (let i = n; i >= 0; i--) pts.push([-len / 2 + (r() - 0.5) * wide * 0.22, -wide / 2 + (wide * i) / n]);
+  k.at([x, y, z], [0, 0, turn], () => k.prism('paper', polyPath(pts), 0, 0.0007, { edge: 0.0003, color: mixHex(color, '#ffffff', r() * 0.12), back: false }));
+}
+
+/** Spring clip hanging from a nail, jaws at (x, y). */
+function bulldog(k: Mesher, x: number, y: number, z: number, w = 0.05): void {
+  k.at([x, y, z], null, () => {
+    k.side('metal', [[0, -0.011], [0.0025, -0.012], [0.008, 0.004], [0.0125, 0.012], [0.0115, 0.014], [0.0015, 0.012], [0, 0.008]], -w / 2, w / 2, { edge: 0.0006, color: '#2a2e33' });
+    k.tube('chrome', [[-w * 0.2, 0.011, 0.006], [-w * 0.24, 0.026, 0.004], [0, 0.036, 0.0025], [w * 0.24, 0.026, 0.004], [w * 0.2, 0.011, 0.006]], 0.0013, { seg: 6, color: '#dfe3e7' });
+    k.lathe('metal', [[0.0035, -0.002], [0.0035, 0.007], [0.0055, 0.008], [0.0055, 0.0095], [0, 0.0098]], { seg: 10, color: '#b9bfc5' });
+  });
+}
+
+const wrapTurn = (r: Rng, w: number, h: number, W: number, H: number, max = 0.022): number => {
+  // as far as the corners stay inside the sign's box
+  const free = Math.min((W - w) / Math.max(h, 0.01), (H - h) / Math.max(w, 0.01));
+  return (r() - 0.5) * 2 * Math.min(max, Math.max(0.004, free));
+};
+
+// ───────────────────────────── memo ─────────────────────────────
+
+const PAPERS: Record<string, string> = {
+  [ACCENTS.pink]: '#ffc2d6', [ACCENTS.coral]: '#ffb9a0', [ACCENTS.teal]: '#a9e4da', [ACCENTS.cyan]: '#b4e6f7', [ACCENTS.green]: '#c9eda8',
+  [ACCENTS.lime]: '#dcf29c', [ACCENTS.blue]: '#bccffa', [ACCENTS.purple]: '#d5c4f7', [ACCENTS.amber]: '#ffd083', [ACCENTS.red]: '#ffb0ac',
+};
+
+const DEPARTMENTS: Array<[RegExp, string]> = [
+  [/complian|audit/i, 'COMPLIANCE · 컴플라이언스팀'], [/secur|laser/i, 'SECURITY · 보안팀'], [/^IT |mainframe|firewall/i, 'IT · 정보시스템팀'],
+  [/financ|budget/i, 'FINANCE · 재무팀'], [/legal/i, 'LEGAL · 법무팀'], [/onboard|welcome|laptop/i, 'PEOPLE & CULTURE · 인사팀'], [/shipping|freight|MVP/i, 'LOGISTICS · 물류팀'],
+];
+
+function memoFinish(p: Parsed, english: string, w: number, h: number, seed: number): SignFinish {
+  if (w >= 2.05 || w * h > 2.9) return 'tiled';
+  if (w < 0.85 || h < 0.45) return 'sticky';
+  if (/^(FROM|RE|MEMO|.*(POLICY|NOTICE|UPDATE|GUIDE|KPI|ACCESS))/.test(english)) return 'letter';
+  if (/(^|\n)\s*(\d\.|·|•)|: ?(BLOCKED|CLEAR)|SHEET/.test(english)) return 'form';
+  return p.accent ? (['letter', 'sticky'] as const)[seed % 2] : (['legal', 'sticky', 'letter', 'legal'] as const)[seed % 4];
+}
+
+interface MemoText {
+  lines: string[];
+  /** So many lines from the top are the heading. */
+  heading: number;
+  /** Index of the line that is a signature, or −1. */
+  sign: number;
+  size: number;
+  lead: number;
+  width: number;
+}
+
+/** Old flat memo: what size its letters had. */
+function memoReference(text: string, w: number, h: number): Block {
+  const m = Math.min(w, h) * 0.07;
+  const pw = w - m * 2, ph = h - m * 2, pad = Math.min(pw, ph) * 0.11;
+  return fit(text, { box: [pw - pad * 2, ph - pad * 2.1], font: sans(600), max: ph * 0.3, lead: 1.22 });
+}
+
+function memoModel(o: SignInput, p: Parsed, seed: number): SignModel {
+  const [w, h] = o.size;
+  const r = prng(seed);
+  const texts = (o.all ?? [o.text]).map((t) => parseSign(t, 'memo').text);
+  const english = texts[0];
+  const finish = (['letter', 'legal', 'sticky', 'form', 'tiled'] as SignFinish[]).includes(o.finish!) ? o.finish! : memoFinish(p, english, w, h, seed);
+  const byHand = finish === 'legal' || finish === 'sticky';
+  const first = english.split('\n')[0];
+  const heading = english.split('\n').length > 1 && first.length <= 28 && (first === first.toUpperCase() || /[:!?]$/.test(first));
+
+  const compose = (text: string): MemoText => {
+    const ref = memoReference(text, w, h);
+    const hand = byHand && canPen(text);
+    const paras = text.split('\n');
+    // width of a line at size 1 (pen letters are measured in cap heights)
+    const unit = (l: string, head: boolean): number => (hand ? penWidth(l.trim()) * 0.735 : widthOf(l.trim(), 1, sans(head ? 800 : 600)));
+    // keep the author's line breaks whenever that costs no size: the sheet may use what the old margins wasted
+    const widest = Math.max(...paras.map((l, i) => unit(l, heading && i === 0)));
+    const whole = Math.min((w * 0.985) / (widest + 0.8), (h * 0.985) / (paras.length * 1.22 + 0.7));
+    let size = ref.size;
+    let lines = paras;
+    let head = heading ? 1 : 0;
+    if (whole >= ref.size * 0.985) size = Math.min(whole, ref.size * 1.12);
+    else {
+      const c = measureCtx();
+      if (c) {
+        c.font = sans(600)(ref.size * PPM);
+        // lines have to be broken anyway: let sentences run on instead of leaving orphans at the old breaks
+        const flow = paras.reduce<string[]>((out, l, i) => {
+          const prev = out[out.length - 1];
+          const joins = i > 1 && !/^\s*[A-Z]/.test(l) && prev.trim() !== '' && l.trim() !== '' && !/[.!?:;)”"]\s*$/.test(prev) && !/^\s*([·•(—“"]|\d+[.)])/.test(l);
+          if (joins) out[out.length - 1] = `${prev.trimEnd()} ${l.trim()}`;
+          else out.push(l);
+          return out;
+        }, []);
+        const parts = flow.map((l) => wrapText(c, l, (w - Math.min(w, h) * 0.14 - Math.min(w, h) * 0.19) * PPM + 0.5));
+        lines = parts.flat();
+        if (heading) head = parts[0].length;
+      }
     }
-    case 'ticket': {
-      drawTicket(c, p, seed, false);
-      const [x, y, rw, rh, r] = rectM(cs * 0.035, cs * 0.03, cw - cs * 0.07, ch - cs * 0.07, cs * 0.045);
-      const face = faceMaterial(toTexture(c, { repeat: false }), { emissive: 0.2, roughness: 0.55 });
-      addCard(group, w, h, x, y, rw, rh, r, 0.004, face, new THREE.MeshStandardMaterial({ color: 0xe8ecf1, roughness: 0.6 }));
-      group.add(pushPin(p.accent ?? '#2f80ed', Math.min(w, h), [0, y + rh - Math.min(w, h) * 0.06]));
-      break;
-    }
-    case 'arrow': {
-      drawArrowSign(c, p, false);
-      const [x, y, rw, rh, r] = rectM(cs * 0.03, cs * 0.03, cw - cs * 0.06, ch - cs * 0.07, cs * 0.12);
-      const bg = p.accent ? mixHex(p.accent, '#101820', 0.35) : '#1f3b4d';
-      const face = faceMaterial(toTexture(c, { repeat: false }), { emissive: 0.7, roughness: 0.35, clearcoat: 0.5 });
-      addCard(group, w, h, x, y, rw, rh, r, 0.016, face, new THREE.MeshStandardMaterial({ color: new THREE.Color(mixHex(bg, '#000000', 0.35)), roughness: 0.4, metalness: 0.3 }));
-      break;
-    }
-    case 'label': {
-      drawLabel(c, p, seed);
-      const face = faceMaterial(toTexture(c, { repeat: false }), { emissive: 0.22, roughness: 0.36, metalness: 0.45 });
-      addCard(group, w, h, -w / 2, -h / 2, w, h, Math.min(w, h) * 0.06, 0.008, face, new THREE.MeshStandardMaterial({ color: 0x9aa2aa, roughness: 0.3, metalness: 0.85 }));
-      break;
-    }
-    case 'neon':
-    default: {
-      if (style !== 'neon') {
-        drawMemo(c, p, seed);
-        group.add(new THREE.Mesh(new THREE.PlaneGeometry(w, h), faceMaterial(toTexture(c, { repeat: false }), { emissive: 0.22, roughness: 0.85, transparent: true })));
+    const width = Math.max(...lines.map((l, i) => unit(l, i < head) * size));
+    return { lines, heading: head, sign: lines.findIndex((l) => /^\s*—/.test(l)), size, lead: size * 1.22, width: Math.min(width, w * 0.96) };
+  };
+  const all = texts.map(compose);
+  const mine = all[Math.max(0, (o.all ?? [o.text]).indexOf(o.text))] ?? all[0];
+  const size = Math.max(...all.map((t) => t.size));
+  const blockW = Math.max(...all.map((t) => t.width));
+  const blockH = Math.max(...all.map((t) => t.lines.length * t.lead));
+
+  // cut the paper to the text
+  const M = { letter: [1.15, 0.75, 0.8, 1.9], legal: [0.9, 0.9, 0.6, 1.0], sticky: [0.95, 0.95, 0.85, 0.75], form: [1.2, 0.8, 0.7, 1.7], tiled: [1.0, 1.0, 0.8, 0.8], black: [0, 0, 0, 0] }[finish as 'letter'] ?? [1, 1, 0.8, 0.8];
+  const squeeze = (want: number, room: number): number => Math.max(0, Math.min(want, room));
+  const [ml0, mr0, mb0, mt0] = M.map((x) => x * size);
+  const freeW = w * 0.985 - blockW, freeH = h * 0.985 - blockH - (finish === 'form' ? size * 0.5 : 0);
+  const ml = squeeze(ml0, (freeW * ml0) / (ml0 + mr0)), mr = squeeze(mr0, (freeW * mr0) / (ml0 + mr0));
+  const mt = squeeze(mt0, (freeH * mt0) / (mt0 + mb0)), mb = squeeze(mb0, (freeH * mb0) / (mt0 + mb0));
+  let W = blockW + ml + mr, H = blockH + mt + mb;
+  if (finish === 'sticky') { // notes are squarish
+    const s = Math.min(Math.max(W, H) * 0.82, w * 0.985, h * 0.985);
+    W = Math.max(W, s);
+    H = Math.max(H, s);
+  }
+  const x0 = ml + (W - blockW - ml - mr) / 2;
+  const top = mt + (H - blockH - mt - mb) / 2;
+  const tint = o.tint ?? (p.accent ? PAPERS[p.accent] ?? mixHex(p.accent, '#ffffff', 0.6) : { letter: '#fbe58c', legal: '#fbee9e', sticky: '#ffdc45', form: '#f8f3e4', tiled: '#f6e08a' }[finish as 'letter'] ?? '#fbe58c');
+
+  const write = (c: Ctx, color: string): void => {
+    const rr = prng(seed ^ 0x77);
+    const t = mine;
+    const hand = byHand && canPen(t.lines.join(' '));
+    const cap = t.size * 0.735;
+    let y = top + (blockH - t.lines.length * t.lead) / 2 + t.lead / 2;
+    t.lines.forEach((raw, i) => {
+      const line = raw.trim();
+      const head = i < t.heading;
+      const signature = i === t.sign;
+      // indents typed with spaces stay
+      const indent = /^\s+/.test(raw) ? t.size * 0.8 : 0;
+      if (hand || (signature && canPen(line))) {
+        const k = signature && !hand ? cap * 1.06 : cap;
+        const lw = penWidth(line) * k;
+        const x = signature ? x0 + blockW - lw - t.size * 0.2 : x0 + indent;
+        pen(c, line, x, y + k * 0.5, k, { color: signature && !hand ? '#20338f' : head && finish === 'legal' ? '#b3261e' : color, weight: finish === 'sticky' ? 0.15 : head ? 0.145 : 0.12, slant: signature ? 0.2 : 0.07, rnd: rr });
+        if (head && i === t.heading - 1) {
+          const u = y + k * 0.86;
+          scribble(c, [[x - t.size * 0.1, u + (rr() - 0.5) * 0.004], [x + lw + t.size * 0.15, u - t.size * 0.05]], t.size * 0.06, finish === 'legal' ? '#b3261e' : color, rr, t.size * 0.03);
+        }
+        if (signature) scribble(c, [[x + lw * 0.2, y + k * 0.95], [x + lw * 1.02, y + k * 0.72], [x + lw * 0.7, y + k * 1.05]], t.size * 0.035, '#20338f', rr, t.size * 0.03);
+      } else {
+        c.fillStyle = color;
+        print(c, line, x0 + indent, y, t.size, sans(head ? 800 : 600));
+      }
+      y += t.lead;
+    });
+  };
+
+  const dept = DEPARTMENTS.find(([re]) => re.test(english))?.[1] ?? 'FACILITIES · 시설관리팀';
+  const paint = (c: Ctx): void => {
+    const rr = prng(seed ^ 0x1234);
+    if (finish === 'letter' || finish === 'tiled') {
+      paper(c, W, H, tint, rr, { folds: finish === 'letter' ? 2 : 0, age: 0.6 });
+      const hh = Math.min(top * 0.62, size * 0.95);
+      if (finish === 'letter' && hh > size * 0.38) {
+        // letterhead
+        c.fillStyle = '#1f2a33';
+        brandMark(c, x0 + hh * 0.36, top * 0.42, hh * 0.72, '#1f2a33');
+        print(c, dept, x0 + hh * 0.95, top * 0.43, Math.min(hh * 0.46, (blockW * 0.72) / (dept.length * 0.62)), sans(800), 'left', 0.05);
+        print(c, `No. ${100 + (seed % 899)}`, x0 + blockW, top * 0.43, hh * 0.34, mono(600), 'right');
+        c.fillStyle = '#c8452f';
+        c.fillRect(x0, top * 0.8, blockW, Math.max(0.0016, size * 0.035));
+      }
+      write(c, '#22262b');
+      if (seed % 3 === 0 && finish === 'letter') coffeeRing(c, W * (0.78 + 0.1 * rr()), H * (0.8 + 0.08 * rr()), 0.042, rr);
+      if (finish === 'tiled') { // registration marks and page numbers of the plotter that made it
+        c.strokeStyle = 'rgba(30,34,40,0.55)';
+        c.lineWidth = 0.0012;
+        for (const [a, b] of [[0.018, 0.018], [W - 0.018, 0.018], [0.018, H - 0.018], [W - 0.018, H - 0.018]]) { c.beginPath(); c.moveTo(a - 0.009, b); c.lineTo(a + 0.009, b); c.moveTo(a, b - 0.009); c.lineTo(a, b + 0.009); c.stroke(); }
+      }
+    } else if (finish === 'legal') {
+      paper(c, W, H, tint, rr, { age: 0.8 });
+      const step = mine.lead;
+      c.fillStyle = 'rgba(70,120,190,0.42)';
+      const y1 = top + (blockH - mine.lines.length * step) / 2 + step * 0.92;
+      for (let y = y1 - Math.floor((y1 - size * 0.8) / step) * step; y < H - 0.006; y += step) c.fillRect(0, y, W, 0.0016);
+      c.fillStyle = 'rgba(205,70,70,0.55)';
+      for (const d of [0, 0.006]) c.fillRect(Math.max(0.012, x0 - size * 0.42) - d, 0, 0.0016, H);
+      // remains of the binding along the torn edge
+      c.fillStyle = '#8a2f2a';
+      c.fillRect(0, 0, W, Math.min(0.02, top * 0.3));
+      c.fillStyle = 'rgba(255,255,255,0.35)';
+      for (let x = 0.006; x < W; x += 0.013) c.fillRect(x, Math.min(0.02, top * 0.3) - 0.0012, 0.007, 0.0012);
+      write(c, '#1d2b6b');
+    } else if (finish === 'sticky') {
+      paper(c, W, H, tint, rr, { age: 0.15 });
+      c.fillStyle = 'rgba(120,90,0,0.10)';
+      c.fillRect(0, 0, W, H * 0.13);
+      write(c, '#23252b');
+    } else {
+      // form
+      paper(c, W, H, tint, rr, { age: 0.4 });
+      const hh = Math.min(top * 0.58, size);
+      c.strokeStyle = c.fillStyle = '#2f3a42';
+      c.lineWidth = 0.0016;
+      c.strokeRect(0.014, 0.014, W - 0.028, H - 0.028);
+      if (hh > size * 0.4) {
+        c.fillStyle = '#ffd84d';
+        c.fillRect(0.0155, 0.0155, W - 0.031, hh);
+        c.fillStyle = '#22262b';
+        c.fillRect(0.0148, 0.0148 + hh, W - 0.0296, 0.0016);
+        print(c, dept, 0.028, 0.0155 + hh / 2, Math.min(hh * 0.5, ((W - 0.06) * 0.68) / (dept.length * 0.66)), sans(800), 'left', 0.04);
+        print(c, `FORM ${20 + (seed % 70)}-B`, W - 0.028, 0.0155 + hh / 2, hh * 0.42, mono(700), 'right');
+      }
+      write(c, '#22262b');
+      // stamped where the text leaves room for it, or not at all
+      const sh = size * 0.8, sy = H - size * 0.85;
+      const end = Math.max(...mine.lines.map((l, i) => {
+        const y = top + (blockH - mine.lines.length * mine.lead) / 2 + (i + 0.5) * mine.lead;
+        return y + size * 0.5 > sy - sh * 0.85 ? x0 + widthOf(l.trimEnd(), size, sans(i < mine.heading ? 800 : 600)) : 0;
+      }));
+      for (const word of seed % 2 ? ['FILED', 'PP'] : ['PP']) {
+        const half = widthOf(word, sh * 0.62, sans(900)) / 2 + sh * 0.35, sx = W - Math.max(size * 1.5, half + 0.024);
+        if (sx - half < end + size * 0.15) continue;
+        stamp(c, word, sx, sy, sh, -0.16, 'rgba(178,44,40,0.5)', FONT_SANS);
         break;
       }
-      drawNeonBoard(c, p, seed);
-      const [x, y, rw, rh, r] = rectM(cs * 0.02, cs * 0.02, cw - cs * 0.04, ch - cs * 0.04, cs * 0.1);
-      const board = faceMaterial(toTexture(c, { repeat: false }), { emissive: 0.45, roughness: 0.3, clearcoat: 0.5, color: '#8a8f99' });
-      addCard(group, w, h, x, y, rw, rh, r, 0.012, board, new THREE.MeshStandardMaterial({ color: 0x0d0f15, roughness: 0.2, metalness: 0.1 }));
-      // tubes on standoffs, 1.6 cm in front of the board: HDR so bloom picks them up
-      const tc = makeCanvas(cw, ch);
-      drawNeonTubes(tc, p, seed, 0.3);
-      // medium+ render through the HDR post pipeline (bloom threshold ≈ 1.6, max channel): push the
-      // tube cores past it so they bloom; the pipeline's tone mapping keeps them saturated.
-      const k = q >= 1 ? 1.75 : 1;
-      const tubes = new THREE.Mesh(new THREE.PlaneGeometry(w, h).translate(0, 0, 0.016), new THREE.MeshBasicMaterial({
-        map: toTexture(tc, { repeat: false }),
-        color: new THREE.Color(k, k, k),
-        transparent: true,
-        depthWrite: false,
-        toneMapped: false,
-        // the board's face is pulled forward by its slope: more than 1.6 cm when seen from the side at a
-        // distance, which put the tubes behind it. Pull them by more.
-        polygonOffset: true,
-        polygonOffsetFactor: -2,
-        polygonOffsetUnits: -4,
-      }));
-      tubes.name = 'sign-tubes';
-      tubes.renderOrder = 5;
-      group.add(tubes);
-      const so: THREE.BufferGeometry[] = [];
-      const sx = w / 2 - (cs * 0.09 / cw) * w, sy = h / 2 - (cs * 0.09 / ch) * h;
-      const sr = Math.max(0.004, (cs * 0.016 / cw) * w);
-      for (const [px, py] of [[-sx, sy], [sx, sy], [-sx, -sy], [sx, -sy]]) {
-        so.push(new THREE.CylinderGeometry(sr, sr, 0.016, 12).rotateX(Math.PI / 2).translate(px, py, 0.008));
-      }
-      const standoffs = new THREE.Mesh(merge(so), new THREE.MeshStandardMaterial({ color: 0xd6dbe0, roughness: 0.2, metalness: 1 }));
-      standoffs.castShadow = true;
-      group.add(standoffs);
-      break;
     }
-  }
-  return group;
+  };
+
+  const turn = finish === 'form' || finish === 'tiled' ? 0 : wrapTurn(r, W, H, w, h);
+  const cy = finish === 'form' ? -Math.min(size * 0.2, (h - H) / 2) : 0;
+  const lift = Math.min(0.026, Math.min(W, H) * 0.05);
+  const slack = (r() - 0.5) * 0.5;
+  const mount = o.mount ?? ({ letter: seed % 3 === 1 ? 'tape' : 'pin', legal: 'pin', sticky: 'none', form: 'clip', tiled: 'tape' } as Record<string, SignMount>)[finish];
+  return {
+    sheets: [{ w: W, h: H, paint }],
+    build(k, [uv]) {
+      const rr = prng(seed ^ 0x99);
+      const pinColor = ['#d8382f', '#2f6fd8', '#2a9d6a', '#f2b22e'][seed % 4];
+      if (finish === 'form') {
+        // a pressed board (dark and neutral: light trapped behind a brown one comes out red), a big spring clip, a nail
+        const bw = W + 0.036, bh = H + 0.075;
+        shadow(k, bw, bh, 0.03, { cy: cy + 0.0175 });
+        k.at([0, cy + 0.0175, 0], null, () => {
+          k.prism('paint', rectPath(bw, bh, 0.016), 0.003, 0.0075, { edge: 0.0012, color: '#3f3b36', turn: true });
+          k.prism('metal', rectPath(0.15, 0.03, 0.006, 0, bh / 2 - 0.016), 0.0075, 0.013, { edge: 0.002, color: '#cfd5da', back: false });
+          k.at([0, bh / 2 - 0.007, 0.016], [0, Math.PI / 2, 0], () => k.lathe('metal', [[0.0065, -0.055], [0.0065, 0.055]], { seg: 12, color: '#dfe4e8' }));
+          k.box('metal', [0.1, 0.0035, 0.026], [0, bh / 2 + 0.008, 0.02], { r: 0.0012, color: '#cfd5da', rot: [0.5, 0, 0] });
+        });
+        sheet(k, 'sign:face', W, H, uv, [0.86, 0, 0.55], { cy, z: 0.0086, bulge: (u, v) => 0.0006 + lift * 0.5 * Math.max(0, v - 0.72) ** 1.6 * (0.6 + 0.8 * u) * 4 });
+        return;
+      }
+      if (finish === 'tiled') {
+        const nx = Math.max(2, Math.round(W / 0.46)), ny = Math.max(2, Math.round(H / 0.46));
+        shadow(k, W, H, 0.022);
+        for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+          const a = [i / nx, j / ny, (i + 1) / nx, (j + 1) / ny];
+          const s: SheetUV = [uv[0] + (uv[2] - uv[0]) * a[0], uv[3] + (uv[1] - uv[3]) * a[3], uv[0] + (uv[2] - uv[0]) * a[2], uv[3] + (uv[1] - uv[3]) * a[1]];
+          const dz = 0.0012 + ((i + j) % 2) * 0.0012;
+          const [c0, c1, c2] = [rr() * 0.004, rr() * 0.004, rr() * 0.003];
+          sheet(k, 'sign:face', W / nx + 0.004, H / ny + 0.004, s, [0.84, 0, 0.7], {
+            cx: -W / 2 + (W * (i + 0.5)) / nx + (rr() - 0.5) * 0.003, cy: H / 2 - (H * (j + 0.5)) / ny + (rr() - 0.5) * 0.003, z: dz, turn: (rr() - 0.5) * 0.006,
+            bulge: (u, v) => c0 * Math.sin(Math.PI * u) * Math.sin(Math.PI * v) + c1 * u * v * v + c2 * (1 - u) * v * v,
+          });
+        }
+        for (let j = 0; j <= ny; j++) for (let i = 0; i <= nx; i++) {
+          const x = -W / 2 + (W * i) / nx, y = H / 2 - (H * j) / ny;
+          const edge = i === 0 || i === nx || j === 0 || j === ny;
+          if (!edge && rr() < 0.25) continue;
+          tape(k, x, y, 0.0068, 0.075 + rr() * 0.03, 0.024, edge ? (i === 0 || i === nx ? (j === 0 || j === ny ? (i === 0) === (j === 0) ? 0.785 : -0.785 : 0) : Math.PI / 2) + (rr() - 0.5) * 0.2 : (rr() < 0.5 ? 0 : Math.PI / 2) + (rr() - 0.5) * 0.14, rr);
+        }
+        return;
+      }
+      if (finish === 'sticky') {
+        shadow(k, W * 0.97, H * 0.97, 0.022 + lift * 0.4, { turn, cy: -lift * 0.35 });
+        sheet(k, 'sign:face', W, H, uv, [0.8, 0, 0.35], { turn, z: 0.0018, bulge: (u, v) => lift * 1.25 * v ** 2.4 * (0.75 + 0.5 * (slack > 0 ? u : 1 - u)) });
+        return;
+      }
+      const taped = mount === 'tape';
+      shadow(k, W * 0.98, H * 0.98, taped ? 0.014 : 0.024, { turn, cy: taped ? 0 : -lift * 0.3 });
+      sheet(k, 'sign:face', W, H, uv, PAPER, {
+        turn, z: 0.0022,
+        bulge: taped
+          ? (u, v) => 0.006 * Math.sin(Math.PI * u) * Math.sin(Math.PI * v) + 0.0012 * Math.sin(u * 9 + slack * 5)
+          : (u, v) => lift * Math.max(0, Math.abs(2 * u - 1) - 0.15) ** 1.8 * (0.12 + v ** 1.6) + 0.004 * Math.sin(Math.PI * v) + 0.006 * v * (0.5 + slack),
+      });
+      const at = (x: number, y: number): [number, number] => [x * Math.cos(turn) - y * Math.sin(turn), x * Math.sin(turn) + y * Math.cos(turn)];
+      if (taped) {
+        for (const [sx, sy] of [[-1, 1], [1, 1], [-1, -1], [1, -1]]) {
+          const [x, y] = at(sx * (W / 2 - 0.006), sy * (H / 2 - 0.006));
+          tape(k, x, y, 0.0048, 0.085, 0.026, turn + sx * sy * -0.785 + (rr() - 0.5) * 0.25, rr);
+        }
+      } else if (mount === 'magnet' || mount === 'pin') {
+        const spots: Array<[number, number]> = W > 0.95 ? [[-W * 0.42, H / 2 - 0.022], [W * 0.42, H / 2 - 0.022]] : [[(rr() - 0.5) * 0.06, H / 2 - 0.022]];
+        for (const s of spots) {
+          const [x, y] = at(...s);
+          if (mount === 'pin') pushPin(k, x, y, 0.0048, pinColor);
+          else magnet(k, x, y, 0.0045, pinColor);
+        }
+      } else if (mount === 'clip') {
+        for (const s of W > 0.95 ? [-0.3, 0.3] : [0]) { const [x, y] = at(W * s, H / 2 - 0.004); bulldog(k, x, y, 0.0035); }
+      }
+    },
+  };
 }
 
-/** Low tier: the original single-plane sign (cheapest). */
-function makeFlatSign(c: Canvas2D, p: Parsed, style: SignStyle, seed: number, w: number, h: number): THREE.Object3D {
-  switch (style) {
-    case 'memo': drawMemo(c, p, seed); break;
-    case 'poster': drawPoster(c, p, seed); break;
-    case 'ticket': drawTicket(c, p, seed); break;
-    case 'arrow': drawArrowSign(c, p); break;
-    case 'label': drawLabel(c, p, seed); break;
-    case 'neon': drawNeon(c, p, seed); break;
-    default: drawMemo(c, p, seed);
+// ───────────────────────────── poster ─────────────────────────────
+
+function posterModel(o: SignInput, p: Parsed, seed: number): SignModel {
+  const [w, h] = o.size;
+  const english = parseSign(o.all?.[0] ?? o.text, 'poster').text;
+  const scene = posterScene(english, seed);
+  const s = Math.min(w, h);
+  const finish = (['black', 'oak', 'walnut', 'brass', 'bare'] as SignFinish[]).includes(o.finish!) ? o.finish! : (['oak', 'black', 'walnut', 'brass'] as const)[seed % 4];
+  const bare = finish === 'bare';
+  const fw = bare ? 0 : Math.max(0.02, Math.min(0.055, s * 0.032));
+  const lap = fw * 0.72; // how much of the sheet the frame covers
+  // caption: at least as big as it always was
+  const m = s * 0.07;
+  const [title, ...rest] = p.text.split('\n');
+  const body = rest.join('\n').trim();
+  const caps = /^[\x20-\x7e\u2019]*$/.test(title) ? title.toUpperCase() : title;
+  const artH = m + h * 0.55 + m * 0.35;
+  const avail = h - m * 0.9 - (m + h * 0.55 + m * 0.75);
+  const titleH = body ? avail * 0.52 : avail * 0.85;
+  const T = fit(caps, { box: [(w - 2 * m) * 0.98, titleH], font: sans(900), max: h * 0.12, lead: 1.06, maxLines: 3, tracking: 0.02 });
+  const B = body ? fit(body, { box: [(w - 2 * m) * 0.96, avail - titleH - m * 0.1], font: sans(500), max: Math.min(h * 0.05, w * 0.08), lead: 1.26 }) : null;
+  const field = o.tint ?? scene.palette.field;
+  const ink = o.tint ? (lum(o.tint) > 0.45 ? '#1f2430' : '#f7ecd2') : scene.palette.ink;
+  const accent = p.accent ?? scene.palette.accent;
+
+  const paint = (c: Ctx): void => {
+    const r = prng(seed ^ 0x5151);
+    c.fillStyle = field;
+    c.fillRect(0, 0, w, h);
+    drawScene(c, scene, w, artH, r);
+    c.fillStyle = accent;
+    c.fillRect(0, artH, w, s * 0.012);
+    c.fillStyle = ink;
+    const ty0 = m + h * 0.55 + m * 0.75;
+    let y = ty0 + titleH / 2 - ((T.lines.length - 1) * T.lead) / 2 + s * 0.006;
+    for (const line of T.lines) { print(c, line, w / 2, y, T.size, sans(900), 'center', 0.02); y += T.lead; }
+    if (B) {
+      y = ty0 + titleH + m * 0.1 + (avail - titleH - m * 0.1) / 2 - ((B.lines.length - 1) * B.lead) / 2;
+      for (const line of B.lines) { print(c, line, w / 2, y, B.size, sans(500), 'center'); y += B.lead; }
+    }
+    const f = Math.min(s * 0.024, m * 0.42);
+    brandMark(c, w / 2 - f * 7.6, h - lap - m * 0.36, f * 1.05, accent);
+    c.fillStyle = accent;
+    print(c, 'PARALLAX & PARTNERS', w / 2 + f * 0.6, h - lap - m * 0.36, f * 0.82, sans(800), 'center', 0.22);
+    grain(c, 0, 0, w, h, 0.03);
+    if (bare) paperWear(c, w, h);
+  };
+  return {
+    sheets: [{ w, h, px: 1280, paint }],
+    build(k, [uv]) {
+      if (bare) {
+        shadow(k, w * 0.99, h * 0.99, 0.026, { cy: -0.006 });
+        sheet(k, 'sign:face', w, h, uv, [0.62, 0, 0.35], { z: 0.003, bulge: (u, v) => 0.022 * v ** 1.8 * (0.35 + Math.abs(2 * u - 1) ** 1.6) });
+        for (const x of w > 0.9 ? [-0.38, 0.38] : [0]) bulldog(k, x * w, h / 2 - 0.004, 0.004, 0.06);
+        return;
+      }
+      const slot = finish === 'black' ? 'paint' : finish === 'brass' ? 'brass' : finish;
+      const color = { black: '#15171a', oak: '#f0dcc0', walnut: '#b98f6c', brass: '#dcb163' }[finish as 'black'];
+      shadow(k, w, h, 0.05, { cy: -0.012 });
+      const D = Math.min(0.03, fw * 0.75);
+      k.frame(slot, w, h, finish === 'brass'
+        ? [[0, 0], [0, D - 0.002], [0.002, D], [fw * 0.5, D], [fw * 0.5 + 0.002, D - 0.002], [fw * 0.5 + 0.002, 0.007]]
+        : [[0, 0], [0, D - 0.004], [0.004, D], [fw * 0.62, D], [fw * 0.7, D - 0.004], [fw * 0.94, D - 0.008], [fw, D - 0.011], [fw, 0.007]], { color, bevel: 0.0062 });
+      sheet(k, 'sign:face', w, h, uv, [0.55, 0, 0.12], { z: 0.0075 });
+      // glazing: a clear pane whose reflections are the only thing to see of it
+      k.quad('clear', w - fw * 1.6, h - fw * 1.6, [0, 0, 0.0115], { color: '#0c1214' });
+    },
+  };
+}
+
+function paperWear(c: Ctx, w: number, h: number): void {
+  c.strokeStyle = 'rgba(255,255,255,0.35)';
+  c.lineWidth = 0.0016;
+  c.strokeRect(0.001, 0.001, w - 0.002, h - 0.002);
+  for (const f of [0.5]) {
+    c.fillStyle = 'rgba(255,255,255,0.16)';
+    c.fillRect(0, h * f, w, 0.0015);
+    c.fillRect(w * f, 0, 0.0015, h);
   }
-  const tex = toTexture(c, { repeat: false });
-  const group = new THREE.Group();
-  group.name = `sign:${style}`;
-  const plane = new THREE.PlaneGeometry(w, h);
-  let mat: THREE.Material;
-  if (style === 'neon') {
-    // unlit + not tone-mapped so the tubes stay saturated; the canvas carries its own dark board
-    mat = new THREE.MeshBasicMaterial({
-      map: tex,
-      transparent: true,
-      alphaTest: 0.02,
-      toneMapped: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -2,
+}
+
+function lum(css: string): number {
+  const [r, g, b] = hexToRgb(css);
+  return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+}
+
+// ───────────────────────────── plates: labels and arrows ─────────────────────────────
+
+type Draw = (c: Ctx, ink: string, second: string) => void;
+
+function plateModel(o: SignInput, p: Parsed, seed: number, fallback: SignFinish, draw: Draw, screws: Array<[number, number]>, sr: number): SignModel {
+  const [w, h] = o.size;
+  const s = Math.min(w, h);
+  const finish = (['steel', 'brass', 'enamel', 'plastic', 'painted'] as SignFinish[]).includes(o.finish!) ? o.finish! : fallback;
+  const tint = o.tint ?? (p.accent ? mixHex(p.accent, '#0c1418', finish === 'painted' ? 0.1 : 0.42) : null);
+  const R = Math.min(s * (finish === 'enamel' ? 0.14 : 0.05), 0.03);
+  const put = (c: Ctx, sheetInk: string, second: string): void => draw(c, sheetInk, second);
+  if (finish === 'painted') {
+    const ink = o.tint ?? p.accent ?? '#1f2b33';
+    return {
+      sheets: [{
+        w, h,
+        paint: (c) => {
+          put(c, ink, ink);
+          // brush and stencil leave gaps, the wall shows through
+          c.globalCompositeOperation = 'destination-out';
+          grain(c, 0, 0, w, h, 0.34);
+          const r = prng(seed);
+          for (let i = 0; i < 40 * w; i++) { c.globalAlpha = 0.35 * r(); c.beginPath(); c.arc(r() * w, r() * h, 0.002 + 0.006 * r() * r(), 0, TAU); c.fill(); }
+        },
+      }],
+      build(k, [uv]) { sheet(k, 'sign:ink', w, h, uv, [0.72, 0, 0], { z: 0.0016 }); },
+    };
+  }
+  if (finish === 'enamel') {
+    const base = tint ?? '#17465a';
+    const light = lum(base) > 0.55;
+    const ink = light ? '#17232b' : '#fbf7ea', second = light ? '#c23b2c' : '#ffd54a';
+    return {
+      sheets: [{
+        w, h,
+        paint: (c) => {
+          c.fillStyle = base;
+          c.fillRect(0, 0, w, h);
+          c.fillStyle = c.createLinearGradient(0, 0, 0, h);
+          (c.fillStyle as CanvasGradient).addColorStop(0, 'rgba(255,255,255,0.10)');
+          (c.fillStyle as CanvasGradient).addColorStop(1, 'rgba(0,0,0,0.16)');
+          c.fillRect(0, 0, w, h);
+          c.strokeStyle = ink;
+          c.lineWidth = Math.max(0.002, s * 0.022);
+          roundRect(c, s * 0.055, s * 0.055, w - s * 0.11, h - s * 0.11, R * 0.8);
+          c.stroke();
+          put(c, ink, second);
+          // chips down to the iron, rust round the screws
+          const r = prng(seed ^ 0xe);
+          for (let i = 0; i < 5; i++) {
+            const side = Math.floor(r() * 4), t = r();
+            const x = side < 2 ? t * w : side === 2 ? 0 : w, y = side < 2 ? (side ? h : 0) : t * h;
+            c.fillStyle = '#2b2320';
+            c.beginPath();
+            c.ellipse(x, y, 0.004 + r() * 0.009, 0.003 + r() * 0.006, r() * 3, 0, TAU);
+            c.fill();
+          }
+          for (const [x, y] of screws) {
+            const g = c.createRadialGradient(x, y, sr * 0.6, x, y, sr * 2.1);
+            g.addColorStop(0, 'rgba(30,16,8,0.55)');
+            g.addColorStop(1, 'rgba(90,48,20,0)');
+            c.fillStyle = g;
+            c.fillRect(x - sr * 2.2, y - sr * 2.2, sr * 4.4, sr * 4.4);
+          }
+        },
+      }],
+      build(k, [uv]) {
+        shadow(k, w, h, 0.02);
+        k.prism('gloss', rectPath(w, h, R), 0.002, 0.0075, { edge: 0.0035, edgeBack: 0, color: base, back: false, front: false, bevel: 0.006 });
+        plateFace(k, w, h, R, 0.0035, uv, 0.0076, [0.14, 0, 0.05]);
+        bolts(k, w, h, screws, sr, 0.0072, '#c9ced3');
+      },
+    };
+  }
+  const look = {
+    steel: { slot: 'metal', color: tint ? mixHex('#c6cdd3', tint, 0.35) : '#c6cdd3', ink: '#0e1114', deep: 0.004 },
+    brass: { slot: 'brass', color: tint ?? '#cdb88f', ink: '#2a1a0c', deep: 0.004 }, // paler than one expects: warm light does the rest
+    plastic: { slot: 'plastic', color: tint ?? ['#1d2226', '#7a1f1f', '#173a4a'][seed % 3], ink: '#f4f1e8', deep: 0.003 },
+  }[finish as 'steel'];
+  return {
+    sheets: [{
+      w, h,
+      paint: (c) => {
+        // engraving: the lower lip of every cut catches the light
+        // (thin and faint: seen from afar it averages with the ink and would wash the letters out)
+        const off = Math.max(0.0006, s * 0.004);
+        c.save();
+        c.translate(off, off);
+        const lip = finish === 'plastic' ? 'rgba(0,0,0,0.45)' : 'rgba(255,255,255,0.22)';
+        put(c, lip, lip);
+        c.restore();
+        put(c, look.ink, look.ink);
+        c.strokeStyle = look.ink;
+        c.globalAlpha = 0.75;
+        c.lineWidth = Math.max(0.0012, s * 0.011);
+        if (s > 0.16) {
+          roundRect(c, s * 0.05, s * 0.05, w - s * 0.1, h - s * 0.1, R * 0.7);
+          c.stroke();
+        }
+        c.globalAlpha = 1;
+      },
+    }],
+    build(k, [uv]) {
+      shadow(k, w, h, 0.013);
+      k.prism(look.slot, rectPath(w, h, R), 0.0005, 0.0005 + look.deep, { edge: 0.0014, edgeBack: 0, color: look.color, back: false });
+      sheet(k, 'sign:ink', w, h, uv, [finish === 'plastic' ? 0.5 : 0.62, 0, 0], { z: look.deep + 0.0009 });
+      bolts(k, w, h, screws, sr, look.deep, finish === 'brass' ? '#f0cc86' : '#eef1f4', finish === 'brass' ? 'brass' : 'metal');
+    },
+  };
+}
+
+/** Printed front of a plate with round corners (uv = position). */
+function plateFace(k: Mesher, w: number, h: number, r: number, inset: number, uv: SheetUV, z: number, skin: Skin): void {
+  const path = rectPath(w, h, r);
+  const pts = path.map((q) => new THREE.Vector2(q.x + q.mx * inset, q.y + q.my * inset));
+  const g = new THREE.ShapeGeometry(new THREE.Shape(pts));
+  const P = g.getAttribute('position'), U = g.getAttribute('uv') as THREE.BufferAttribute;
+  for (let i = 0; i < P.count; i++) U.setXY(i, uv[0] + (uv[2] - uv[0]) * (P.getX(i) / w + 0.5), uv[1] + (uv[3] - uv[1]) * (P.getY(i) / h + 0.5));
+  k.at([0, 0, z], null, () => k.add('sign:face', g, { color: skin }));
+  g.dispose();
+}
+
+function bolts(k: Mesher, w: number, h: number, screws: Array<[number, number]>, sr: number, z: number, color: string, slot = 'metal'): void {
+  for (const [x, y] of screws) {
+    k.at([x - w / 2, h / 2 - y, z], [0, 0, x * 7.3], () => {
+      k.lathe(slot, [[sr, 0], [sr * 0.94, sr * 0.2], [sr * 0.6, sr * 0.36], [0, sr * 0.42]], { seg: 14, color, smooth: true });
+      k.box('paint', [sr * 1.5, sr * 0.2, sr * 0.1], [0, 0, sr * 0.38], { r: 0, color: '#1a1d20' });
     });
-  } else {
-    const opaque = style === 'poster' || style === 'label';
-    mat = printed(new THREE.MeshStandardMaterial({
-      map: tex,
-      emissiveMap: tex,
-      emissive: new THREE.Color('#ffffff'),
-      emissiveIntensity: style === 'arrow' ? 0.45 : 0.24,
-      roughness: style === 'label' ? 0.38 : style === 'poster' ? 0.5 : 0.85,
-      metalness: style === 'label' ? 0.45 : 0,
-      transparent: !opaque,
-      alphaTest: opaque ? 0 : 0.02,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -2,
-    }));
   }
-  const face = new THREE.Mesh(plane, mat);
-  face.name = 'sign-face';
-  face.receiveShadow = style !== 'neon';
-  face.castShadow = false;
-  group.add(face);
-  // thin backing for rigid signs so they read as objects (and look right from behind)
-  if (style === 'poster' || style === 'label') {
-    const depth = style === 'poster' ? 0.014 : 0.008;
-    const back = new THREE.Mesh(
-      new THREE.BoxGeometry(w, h, depth).translate(0, 0, -depth / 2 - 0.0006),
-      new THREE.MeshStandardMaterial({
-        color: style === 'poster' ? '#15171b' : '#8f979f',
-        roughness: style === 'poster' ? 0.6 : 0.35,
-        metalness: style === 'label' ? 0.6 : 0,
-      }),
-    );
-    back.name = 'sign-back';
-    back.castShadow = true;
-    back.receiveShadow = true;
-    group.add(back);
-  }
-  group.userData = { sign: true, style };
-  return group;
 }
 
-// ───────────────────────────── 3D sign helpers ─────────────────────────────
+function labelModel(o: SignInput, p: Parsed, seed: number): SignModel {
+  const [w, h] = o.size;
+  const s = Math.min(w, h);
+  const sr0 = s * 0.07, inset = s * 0.16;
+  const four = w <= h * 2.2;
+  const screws: Array<[number, number]> = four ? [[inset, inset], [w - inset, inset], [inset, h - inset], [w - inset, h - inset]] : [[inset, h / 2], [w - inset, h / 2]];
+  const bv = s * 0.05, gap = s * 0.05, clear = inset + sr0 + gap;
+  const font = sans(700);
+  const base = { font, max: h * 0.5, lead: 1.12, tracking: 0.06 };
+  const english = parseSign(o.all?.[0] ?? o.text, 'label').text;
+  const measure = (t: string): Block => {
+    let b = fit(t, { ...base, box: [w - clear * 2, Math.min(h * 0.66, h - (bv + gap) * 2)] });
+    if (four) {
+      const band = fit(t, { ...base, box: [w - (bv + gap) * 2, h - clear * 2] });
+      if (band.size > b.size) b = band;
+    }
+    return b;
+  };
+  const T = measure(p.text);
+  const draw: Draw = (c, ink) => {
+    c.fillStyle = ink;
+    let y = h / 2 - ((T.lines.length - 1) * T.lead) / 2;
+    for (const line of T.lines) { print(c, line, w / 2, y, T.size, font, 'center', 0.06); y += T.lead; }
+  };
+  const fallback: SignFinish = /CEO|EXECUTIVE|BOARD|FINANCE|LEGAL/.test(english) ? 'brass' : h < 0.2 ? 'plastic' : w >= 1.95 || h >= 0.45 ? 'enamel' : 'steel';
+  return plateModel(o, p, seed, fallback, draw, screws, Math.min(sr0, 0.011));
+}
+
+function arrowModel(o: SignInput, p: Parsed, seed: number): SignModel {
+  const [w, h] = o.size;
+  const s = Math.min(w, h);
+  const ang = p.arrow ?? 0;
+  const hasText = p.text.trim().length > 0;
+  const pointsLeft = Math.cos(ang) < -0.3;
+  interface Lay { ax: number; ay: number; size: number; tx: number; ty: number; tw: number; th: number; side: boolean }
+  const beside = (): Lay => {
+    const size = Math.min(h * 0.62, w * 0.3), margin = s * 0.16;
+    const tw = Math.max(0.01, w - margin * 2 - size - s * 0.12);
+    return { size, ax: pointsLeft ? margin + size / 2 : w - margin - size / 2, ay: h / 2, tx: pointsLeft ? margin + size + s * 0.12 : margin, tw, ty: s * 0.14, th: Math.max(0.01, h - s * 0.28), side: true };
+  };
+  const above = (): Lay => {
+    const size = Math.min(w * 0.6, h * 0.4), ay = s * 0.14 + size / 2, ty = ay + size / 2 + s * 0.08;
+    return { size, ax: w / 2, ay, tx: s * 0.14, tw: Math.max(0.01, w - s * 0.28), ty, th: Math.max(0.01, h - ty - s * 0.15), side: false };
+  };
+  const font = sans(800);
+  const fitIn = (l: Lay): Block => fit(p.text, { box: [l.tw, l.th], font, max: l.th * 0.75, lead: 1.12 });
+  let lay: Lay = { ax: w / 2, ay: h / 2, size: s * 0.7, tx: 0, ty: 0, tw: 0, th: 0, side: false };
+  let T: Block | null = null;
+  if (hasText) {
+    if (w >= h * 2) lay = beside();
+    else if (w < h) lay = above();
+    else {
+      const a = beside(), b = above();
+      lay = fitIn(b).size > fitIn(a).size * 1.1 ? b : a;
+    }
+    T = fitIn(lay);
+  }
+  const draw: Draw = (c, ink, second) => {
+    c.save();
+    c.translate(lay.ax, lay.ay);
+    c.rotate(-ang);
+    c.fillStyle = second;
+    const a = lay.size / 2;
+    c.beginPath();
+    for (const [i, [x, y]] of ([[1, 0], [0.05, -0.82], [0.05, -0.34], [-0.95, -0.34], [-0.95, 0.34], [0.05, 0.34], [0.05, 0.82]] as Array<[number, number]>).entries()) i ? c.lineTo(x * a, y * a) : c.moveTo(x * a, y * a);
+    c.closePath();
+    c.fill();
+    c.restore();
+    if (!T) return;
+    c.fillStyle = ink;
+    const align: CanvasTextAlign = lay.side ? (pointsLeft ? 'left' : 'right') : 'center';
+    const x = align === 'left' ? lay.tx : align === 'right' ? lay.tx + lay.tw : lay.tx + lay.tw / 2;
+    let y = lay.ty + lay.th / 2 - ((T.lines.length - 1) * T.lead) / 2;
+    for (const line of T.lines) { print(c, line, x, y, T.size, font, align); y += T.lead; }
+  };
+  const i = s * 0.1;
+  return plateModel(o, p, seed, 'enamel', draw, [[i, i], [w - i, i], [i, h - i], [w - i, h - i]], Math.min(s * 0.03, 0.009));
+}
+
+// ───────────────────────────── ticket (printed card) ─────────────────────────────
+
+function ticketModel(o: SignInput, p: Parsed, seed: number): SignModel {
+  const [w, h] = o.size;
+  const s = Math.min(w, h);
+  const lines = p.text.split('\n');
+  let key = `SC-${(seed % 900) + 100}`;
+  if (/^[A-Z][A-Z0-9]*-\d+$/.test(lines[0]?.trim() ?? '')) key = lines.shift()!.trim();
+  const title = lines.join('\n').trim() || '…';
+  const done = p.accent === ACCENTS.green || p.accent === ACCENTS.lime;
+  const accent = o.tint ?? p.accent ?? '#2f6fd8';
+  const r0 = prng(seed);
+  const W = w * 0.975, H = h * 0.965;
+  const pad = s * 0.085;
+  const band = Math.min(H * 0.2, s * 0.2);
+  const foot = Math.min(H * 0.19, s * 0.17);
+  const T = fit(title, { box: [W - pad * 2, H - band - foot - pad * 0.7], font: sans(800), max: s * 0.18, lead: 1.18 });
+  const paint = (c: Ctx): void => {
+    const r = prng(seed ^ 0x3);
+    paper(c, W, H, '#fbf8ef', r, { age: 0.35 });
+    // header band with key and a punched hole, rule, red margin of an index card
+    c.fillStyle = accent;
+    c.fillRect(0, 0, W, band);
+    grain(c, 0, 0, W, band, 0.09);
+    c.fillStyle = '#ffffff';
+    print(c, key, pad, band * 0.54, band * 0.6, mono(800));
+    brandMark(c, W - pad - band * 0.25, band * 0.5, band * 0.52, '#ffffff');
+    c.fillStyle = 'rgba(80,120,170,0.28)';
+    for (let y = band + T.lead * 0.98 + pad * 0.3; y < H - foot; y += T.lead) c.fillRect(pad * 0.6, y, W - pad * 1.2, 0.0014);
+    c.fillStyle = '#1b2430';
+    let y = band + pad * 0.42 + T.lead / 2 + Math.max(0, H - band - foot - pad * 0.7 - T.lines.length * T.lead) * 0.35;
+    for (const line of T.lines) { print(c, line, pad, y, T.size, sans(800)); y += T.lead; }
+    // footer: story points, priority, barcode, status stamp
+    const fy = H - foot * 0.6;
+    c.strokeStyle = c.fillStyle = '#3b4756';
+    c.lineWidth = s * 0.008;
+    c.beginPath();
+    c.arc(pad + foot * 0.36, fy, foot * 0.4, 0, TAU);
+    c.stroke();
+    print(c, ['1', '2', '3', '5', '8', '13'][seed % 6], pad + foot * 0.36, fy + foot * 0.02, foot * 0.44, sans(800), 'center');
+    c.strokeStyle = '#d8482f';
+    c.lineWidth = foot * 0.1;
+    c.lineCap = c.lineJoin = 'round';
+    for (let i = 0; i < 2; i++) { c.beginPath(); c.moveTo(pad + foot * 1.05, fy + foot * (0.12 - i * 0.24)); c.lineTo(pad + foot * 1.27, fy + foot * (-0.08 - i * 0.24)); c.lineTo(pad + foot * 1.49, fy + foot * (0.12 - i * 0.24)); c.stroke(); }
+    c.lineCap = 'butt';
+    barcode(c, W - pad - s * 0.3, fy - foot * 0.36, s * 0.3, foot * 0.62, r);
+    const latin = !/[\uac00-\ud7a3]/.test(p.text);
+    const status = done ? (latin ? 'DONE' : '완료') : latin ? 'IN PROGRESS' : '진행 중';
+    // between the chevrons and the bar code, as large as fits there
+    const x0 = pad + foot * 1.75, x1 = W - pad - s * 0.33;
+    const sh = Math.min(foot * 0.78, ((x1 - x0) * 100) / (widthOf(status, 62, sans(900)) + 52));
+    stamp(c, status, (x0 + x1) / 2, fy - foot * 0.02, sh, -0.05, done ? '#1f8a55' : '#2451a8', FONT_SANS);
+    hole(c, W / 2, band * 0.5, Math.min(0.012, band * 0.2));
+  };
+  const turn = wrapTurn(r0, W, H, w, h, 0.03);
+  const lift = Math.min(0.016, s * 0.03);
+  return {
+    sheets: [{ w: W, h: H, paint }],
+    build(k, [uv]) {
+      shadow(k, W * 0.98, H * 0.98, 0.018, { turn, cy: -lift * 0.3 });
+      sheet(k, 'sign:face', W, H, uv, [0.7, 0, 0.18], { turn, z: 0.0025, bulge: (u, v) => lift * v ** 2 * (0.55 + 0.45 * Math.abs(2 * u - 1)) });
+      const mount = o.mount ?? 'pin';
+      const y = H / 2 - band * 0.5, x = -y * Math.sin(turn);
+      if (mount === 'magnet') magnet(k, x, y, 0.004, accent);
+      else if (mount === 'tape') tape(k, x, H / 2 - 0.004, 0.0045, 0.09, 0.026, turn, prng(seed));
+      else if (mount === 'clip') bulldog(k, x, H / 2 - 0.004, 0.004);
+      else if (mount !== 'none') pushPin(k, x, y, 0.0035, ['#d8382f', '#f2b22e', '#2a9d6a'][seed % 3]);
+    },
+  };
+}
+
+// ───────────────────────────── neon ─────────────────────────────
+
+const NEON_DEFAULTS = [ACCENTS.pink, ACCENTS.cyan, ACCENTS.amber, ACCENTS.lime, ACCENTS.coral];
+/** Radiance of the tubes (what the bake gets, and what blooms). */
+const NEON_HDR = 3.3;
+
+function neonModel(o: SignInput, p: Parsed, seed: number): SignModel {
+  const [w, h] = o.size;
+  const color = o.tint ?? p.accent ?? NEON_DEFAULTS[seed % NEON_DEFAULTS.length];
+  const open = o.finish === 'open';
+  const s = Math.min(w, h);
+  const text = canStroke(p.text) ? p.text : p.text.replace(/[^\x20-\x7e\uac00-\ud7a3]/g, ' ');
+  const rows = text.split('\n').map((t) => strokeLine(t.trim(), 0.26));
+  const hangul = /[\uac00-\ud7a3]/.test(text);
+  const weight = hangul ? 0.044 : 0.062; // tube radius in cap heights
+  const mx = s * 0.13, my = s * 0.16;
+  const wide = Math.max(...rows.map((l) => l.width), 0.1);
+  const lead = 1.5;
+  const cap = Math.min((w - 2 * mx) / (wide + 2 * weight), (h - 2 * my) / (1 + (rows.length - 1) * lead + (hangul ? 0.16 : 0.04)), h * 0.56);
+  const rad = Math.min(0.022, Math.max(0.0042, cap * weight));
+  const z = open ? 0.052 : 0.046;
+  // strokes in metres, centred
+  const tubes: Array<Array<[number, number]>> = [];
+  rows.forEach((l, i) => {
+    const x = (-l.width * cap) / 2, y = ((rows.length - 1) * lead * cap) / 2 - i * lead * cap - cap / 2;
+    for (const st of l.strokes) tubes.push(bend(st, 0.085).map(([a, b]) => [x + a * cap, y + b * cap]));
+  });
+  const [cr, cg, cb] = new THREE.Color(color).toArray();
+
+  // light on the board / wall behind the tubes
+  const halo: Sheet = {
+    w, h, px: 512,
+    paint: (c) => {
+      c.save();
+      c.translate(w / 2, h / 2);
+      c.scale(1, -1);
+      c.lineCap = c.lineJoin = 'round';
+      c.globalCompositeOperation = 'lighter';
+      c.strokeStyle = '#ffffff';
+      // falloff of a line light at distance z from a plane, as a stack of strokes
+      const n = 14, reach = Math.min(z * 4.2, s * 0.3);
+      for (let i = 0; i < n; i++) {
+        const d = reach * ((n - i) / n) ** 1.7;
+        c.lineWidth = 2 * d + 2 * rad;
+        c.globalAlpha = 0.045 + 0.02 * i;
+        c.globalAlpha *= 0.55;
+        for (const t of tubes) {
+          c.beginPath();
+          t.forEach(([a, b], j) => (j ? c.lineTo(a, b) : c.moveTo(a, b)));
+          c.stroke();
+        }
+      }
+      c.restore();
+    },
+  };
+  return {
+    sheets: [halo],
+    build(k, [uv]) {
+      const back = open ? 0.001 : 0.0245;
+      const R = Math.min(0.05, s * 0.09);
+      if (!open) {
+        shadow(k, w * 0.98, h * 0.98, 0.05, { cy: -0.01 });
+        // smoked acrylic on four spacers, polished edge
+        k.at([0, 0, 0.0145], null, () => k.prism('paint', rectPath(w, h, R), 0, 0.0095, { edge: 0.0016, color: '#0b0d12', back: false }));
+        k.sweep('metal', rectPath(w, h, R), [[0.0004, 0.0152], [-0.0012, 0.0168], [-0.0012, 0.0216], [0.0004, 0.0232]], { color: '#6b7680', bevel: 0.003 });
+        for (const sx of [-1, 1]) for (const sy of [-1, 1]) k.at([sx * (w / 2 - s * 0.085), sy * (h / 2 - s * 0.085), 0], null, () => {
+          k.lathe('metal', [[0.007, 0], [0.007, 0.0145]], { seg: 12, color: '#c9ced3' });
+          k.lathe('metal', [[0.0115, 0.024], [0.0115, 0.0295], [0.0095, 0.0315], [0, 0.0315]], { seg: 18, color: '#e4e8eb', bevel: 0.003 });
+        });
+      }
+      // glow on what is behind
+      k.quad('sign:halo', w, h, [0, 0, back + 0.0006], { color: [cr, cg, cb], uv });
+      const hot: V3 = [cr * NEON_HDR, cg * NEON_HDR, cb * NEON_HDR];
+      const dead: V3 = [0.004, 0.004, 0.005];
+      for (const t of tubes) {
+        const closed = Math.hypot(t[0][0] - t[t.length - 1][0], t[0][1] - t[t.length - 1][1]) < 1e-5;
+        const line: THREE.Vector3[] = t.map(([a, b]) => new THREE.Vector3(a, b, z));
+        const n = line.length;
+        if (n >= 2 && !closed) {
+          // both ends are bent back through the board and blacked out
+          const e = rad * 1.7;
+          for (const [i, j] of [[0, 1], [n - 1, n - 2]]) {
+            const d = line[i].clone().sub(line[j]).normalize();
+            const tail = [line[i].clone().addScaledVector(d, e * 0.55).setZ(z - e * 0.45), line[i].clone().addScaledVector(d, e * 0.8).setZ(z - e * 1.3), line[i].clone().addScaledVector(d, e * 0.8).setZ(back)];
+            if (i === 0) line.unshift(...tail.reverse());
+            else line.push(...tail);
+          }
+        } else if (closed && n > 3) line.push(line[1].clone());
+        const last = line.length - 1;
+        k.pipe('sign:neon', line, rad, { seg: 8, colors: (i) => (!closed && (i <= 1 || i >= last - 1) ? dead : hot) });
+        // glass posts that hold the tube
+        const len = t.reduce((sum, q, i) => (i ? sum + Math.hypot(q[0] - t[i - 1][0], q[1] - t[i - 1][1]) : 0), 0);
+        if (len > cap * 0.7) {
+          const q = t[Math.floor(t.length * 0.45)];
+          k.pipe('sign:neon', [new THREE.Vector3(q[0], q[1], back), new THREE.Vector3(q[0], q[1], z - rad * 0.8)], rad * 0.34, { seg: 6, colors: () => [cr * 0.12, cg * 0.12, cb * 0.12] });
+        }
+      }
+      // transformer on the lower edge, high-voltage lead to the first tube, mains cable out of sight
+      const tx = w / 2 - Math.min(0.2, w * 0.12), ty = -h / 2 + (open ? 0 : -0.004);
+      const bw = Math.min(0.17, w * 0.1), bh = Math.min(0.044, h * 0.085);
+      k.at([tx, ty, 0], null, () => {
+        k.box('paint', [bw, bh, 0.036], [0, 0, 0.019], { r: 0.005, color: '#dadde0' });
+        for (let i = -2; i <= 2; i++) k.box('rubber', [bw * 0.045, bh * 0.5, 0.003], [i * bw * 0.1, 0, 0.0365], { r: 0.0008, color: '#1a1c1f' });
+        k.box('gloss', [bw * 0.08, bw * 0.08, 0.004], [-bw * 0.4, bh * 0.2, 0.0372], { r: 0.001, color: '#d8382f' });
+        k.tube('rubber', [[-bw / 2 + 0.004, 0, 0.016], [-bw / 2 - 0.02, 0.002, 0.018], [-bw / 2 - 0.05, bh * 0.9, back + 0.006], [-bw / 2 - 0.045, Math.min(h * 0.16, bh + my * 0.6), back + 0.004]], 0.0032, { seg: 6, color: '#101214' });
+      });
+    },
+  };
+}
+
+// ───────────────────────────── public API ─────────────────────────────
+
+/** Sheets and geometry of a sign (null without a canvas: tests in Node). */
+export function signModel(o: SignInput): SignModel | null {
+  if (!measureCtx()) return null;
+  const p = parseSign(o.text ?? '', o.style);
+  const seed = hashString(`${o.style}|${o.all?.[0] ?? o.text}|${o.size.join()}`);
+  switch (o.style) {
+    case 'poster': return posterModel(o, p, seed);
+    case 'ticket': return ticketModel(o, p, seed);
+    case 'arrow': return arrowModel(o, p, seed);
+    case 'label': return labelModel(o, p, seed);
+    case 'neon': return neonModel(o, p, seed);
+    default: return memoModel(o, p, seed);
+  }
+}
+
+/** Size of a level's painting: uncompressed, 5.3 bytes per texel with its mip levels (33 MB). */
+const MAX_TEXELS = 6.3e6;
+
+/** Paints sheets side by side into one canvas texture. */
+export class SignAtlas {
+  readonly texture: THREE.CanvasTexture | null;
+  readonly uv: SheetUV[] = [];
+  readonly size: [number, number] = [0, 0];
+
+  constructor(sheets: readonly Sheet[], max = 4096) {
+    const PAD = 10;
+    const place = (k: number): { at: Array<[number, number, number, number]>; w: number; h: number } => {
+      const items = sheets.map((s, i) => {
+        const ppm = Math.min(PPM + 60, (s.px ?? 1024) / Math.max(s.w, s.h)) * k;
+        return { i, w: Math.max(4, Math.round(s.w * ppm)), h: Math.max(4, Math.round(s.h * ppm)) };
+      }).sort((a, b) => b.h - a.h);
+      const area = items.reduce((n, q) => n + (q.w + 2 * PAD) * (q.h + 2 * PAD), 0);
+      const widest = Math.max(1, ...items.map((q) => q.w + 2 * PAD));
+      const W = Math.min(max, Math.max(widest, area > 3.6e6 ? 4096 : area > 0.9e6 ? 2048 : Math.ceil(Math.sqrt(area) * 1.15)));
+      // shelves, each item on the first one with room
+      const shelves: Array<{ y: number; h: number; x: number }> = [];
+      const at: Array<[number, number, number, number]> = [];
+      let H = 0;
+      for (const q of items) {
+        const w = q.w + 2 * PAD, h = q.h + 2 * PAD;
+        let sh = shelves.find((t) => t.x + w <= W && h <= t.h);
+        if (!sh) {
+          sh = { y: H, h, x: 0 };
+          shelves.push(sh);
+          H += h;
+        }
+        at[q.i] = [sh.x + PAD, sh.y + PAD, q.w, q.h];
+        sh.x += w;
+      }
+      return { at, w: W, h: H };
+    };
+    // beyond MAX_TEXELS all sheets get a little smaller instead (packing wastes some: checked again below)
+    const texels = sheets.reduce((n, s) => { const d = Math.min(PPM + 60, (s.px ?? 1024) / Math.max(s.w, s.h)); return n + (s.w * d + 2 * PAD) * (s.h * d + 2 * PAD); }, 0);
+    let k = Math.min(1, Math.sqrt(MAX_TEXELS / Math.max(1, texels)));
+    let p = place(k);
+    while ((p.h > max || p.w * p.h > MAX_TEXELS * 1.02) && k > 0.2) p = place((k *= 0.94));
+    const c = sheets.length ? canvas2d(p.w, p.h) : null;
+    this.size = [p.w, p.h];
+    if (!c) {
+      this.texture = null;
+      return;
+    }
+    sheets.forEach((s, i) => {
+      const [x, y, w, h] = p.at[i];
+      const g = c.ctx;
+      g.save();
+      g.beginPath();
+      g.rect(x, y, w, h);
+      g.clip();
+      g.translate(x, y);
+      g.scale(w / s.w, h / s.h);
+      try {
+        s.paint(g);
+      } catch (err) {
+        console.warn('[signs] a sheet could not be painted', err);
+      }
+      g.restore();
+      // repeat the border pixels in the gutter, so that no mip level mixes neighbours
+      g.drawImage(c.canvas, x, y, 1, h, x - PAD, y, PAD, h);
+      g.drawImage(c.canvas, x + w - 1, y, 1, h, x + w, y, PAD, h);
+      g.drawImage(c.canvas, x - PAD, y, w + 2 * PAD, 1, x - PAD, y - PAD, w + 2 * PAD, PAD);
+      g.drawImage(c.canvas, x - PAD, y + h - 1, w + 2 * PAD, 1, x - PAD, y + h, w + 2 * PAD, PAD);
+      this.uv[i] = [x / p.w, 1 - (y + h) / p.h, (x + w) / p.w, 1 - y / p.h];
+    });
+    this.texture = toTexture(c.canvas, { repeat: false });
+    this.texture.name = 'signs';
+  }
+
+  dispose(): void {
+    this.texture?.dispose();
+  }
+}
+
+/** Slots with materials of their own, and how the mesher is told about them. */
+export interface SignMaterials {
+  use(k: Mesher): void;
+  dispose(): void;
+}
+
+let neonMat: THREE.MeshBasicMaterial | null = null;
+let shadowMat: THREE.MeshBasicMaterial | null = null;
+
+/** Glass tubes full of light: saturated at the rim, paler where the eye looks through more gas. Shared. */
+export function neonMaterial(): THREE.MeshBasicMaterial {
+  if (neonMat) return neonMat;
+  const m = new THREE.MeshBasicMaterial({ vertexColors: true });
+  m.name = 'sign:neon';
+  m.userData.shared = true;
+  m.onBeforeCompile = (s) => {
+    s.vertexShader = s.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vNeonN;\nvarying vec3 vNeonV;')
+      .replace('#include <project_vertex>', '#include <project_vertex>\nvNeonN = normalMatrix * normal;\nvNeonV = - mvPosition.xyz;');
+    s.fragmentShader = s.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vNeonN;\nvarying vec3 vNeonV;')
+      .replace('#include <color_fragment>', /* glsl */ `#include <color_fragment>
+      {
+        float f = clamp( dot( normalize( vNeonN ), normalize( vNeonV ) ), 0.0, 1.0 );
+        float l = dot( diffuseColor.rgb, vec3( 0.2126, 0.7152, 0.0722 ) );
+        float core = f * f * f;
+        diffuseColor.rgb *= 0.42 + 0.95 * f;
+        diffuseColor.rgb = mix( diffuseColor.rgb, vec3( max( l * 1.6, max( diffuseColor.r, max( diffuseColor.g, diffuseColor.b ) ) * 0.72 ) ), 0.42 * core );
+        // a lamp above draws a fine line on the glass
+        vec3 h = normalize( normalize( vNeonV ) + vec3( 0.2, 0.9, 0.4 ) );
+        diffuseColor.rgb += 0.22 * pow( max( dot( normalize( vNeonN ), h ), 0.0 ), 90.0 );
+      }`);
+  };
+  m.customProgramCacheKey = () => 'sign-neon';
+  return (neonMat = m);
+}
+
+function shadowMaterial(): THREE.MeshBasicMaterial {
+  if (shadowMat) return shadowMat;
+  shadowMat = new THREE.MeshBasicMaterial({ map: softRectTexture(), color: 0x000000, transparent: true, opacity: 0.42, depthWrite: false,
+    // no slope factor: seen at an angle it would come out in front of the sheet that casts it
+    polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -1 });
+  shadowMat.name = 'sign:shadow';
+  shadowMat.userData.shared = true;
+  return shadowMat;
+}
+
 /**
- * Print must stay readable in a sun patch, where paper and ink both clip: direct light on a sign is
- * compressed towards the light the sign gets from the room (it ends up about one stop above it).
+ * Lit print. The vertex colour does not tint: it carries roughness, metalness and how crumpled the sheet is, so
+ * paper, enamel and card share a draw. Direct sun is compressed towards the light of the room, or print would
+ * clip to white in a sun patch.
  */
-function printed<T extends THREE.MeshStandardMaterial>(m: T): T {
-  m.onBeforeCompile = (shader) => {
-    shader.fragmentShader = shader.fragmentShader.replace('#include <lights_fragment_end>', /* glsl */ `#include <lights_fragment_end>
+function printMaterial(map: THREE.Texture, relief: THREE.Texture | null, ink: boolean): THREE.MeshStandardMaterial {
+  const m = new THREE.MeshStandardMaterial({ map, normalMap: ink ? null : relief, roughness: 1, metalness: 0 });
+  if (ink) {
+    m.transparent = true;
+    m.depthWrite = false;
+    m.polygonOffset = true;
+    m.polygonOffsetFactor = -1;
+    m.polygonOffsetUnits = -2;
+  }
+  m.name = ink ? 'sign:ink-decal' : 'sign:face';
+  m.onBeforeCompile = (s) => {
+    s.vertexShader = s.vertexShader
+      .replace('#include <common>', '#include <common>\n#ifndef USE_COLOR\nattribute vec3 color;\n#endif\nvarying vec3 vSkin;')
+      .replace('#include <uv_vertex>', /* glsl */ `#include <uv_vertex>
+      vSkin = color;
+      #ifdef USE_NORMALMAP
+        // the relief is laid out in metres along the wall, whatever the atlas does
+        vNormalMapUv = vec2( dot( position, normalize( vec3( normal.z, 0.0, - normal.x ) + 1e-5 ) ), - position.y ) / 0.6;
+      #endif`);
+    s.fragmentShader = s.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vSkin;')
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = vSkin.x;')
+      .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = vSkin.y;')
+      .replace('#include <normal_fragment_maps>', THREE.ShaderChunk.normal_fragment_maps.replace(/normalScale/g, '( normalScale * vSkin.z )'))
+      .replace('#include <lights_fragment_end>', /* glsl */ `#include <lights_fragment_end>
       {
         const vec3 signLum = vec3( 0.2126, 0.7152, 0.0722 );
         float signRoom = 1.1 * dot( reflectedLight.indirectDiffuse, signLum ) + 1e-4;
@@ -302,761 +1170,54 @@ function printed<T extends THREE.MeshStandardMaterial>(m: T): T {
         reflectedLight.directSpecular *= signSun;
       }`);
   };
-  m.customProgramCacheKey = () => 'sign-print';
+  m.customProgramCacheKey = () => `sign-print${ink ? 'i' : 'f'}`;
   return m;
 }
 
-/** Canvas-faced material: lit (so it sits in the scene) with a self-lit floor so text stays readable. */
-function faceMaterial(
-  tex: THREE.Texture,
-  o: { emissive: number; roughness: number; metalness?: number; transparent?: boolean; clearcoat?: number; normal?: THREE.Texture | null; color?: string },
-): THREE.MeshStandardMaterial {
-  const params: THREE.MeshPhysicalMaterialParameters = {
-    map: tex,
-    emissiveMap: tex,
-    emissive: new THREE.Color('#ffffff'),
-    emissiveIntensity: o.emissive,
-    roughness: o.roughness,
-    metalness: o.metalness ?? 0,
-    transparent: !!o.transparent,
-    alphaTest: o.transparent ? 0.02 : 0,
-    polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -2,
+export function signMaterials(map: THREE.Texture, relief: THREE.Texture | null): SignMaterials {
+  const face = printMaterial(map, relief, false);
+  const ink = printMaterial(map, null, true);
+  const halo = new THREE.MeshBasicMaterial({ map, vertexColors: true, color: new THREE.Color(0.42, 0.42, 0.42), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -3 });
+  halo.name = 'sign:halo';
+  return {
+    use(k) {
+      k.material('sign:face', face, true).material('sign:ink', ink).material('sign:halo', halo).material('sign:neon', neonMaterial()).material('sign:shadow', shadowMaterial());
+    },
+    dispose() {
+      face.dispose();
+      ink.dispose();
+      halo.dispose();
+    },
   };
-  if (o.color) params.color = new THREE.Color(o.color);
-  if (o.normal) {
-    params.normalMap = o.normal;
-    params.normalScale = new THREE.Vector2(0.6, 0.6);
-  }
-  if (o.clearcoat && qualityLevel() >= 2) {
-    return printed(new THREE.MeshPhysicalMaterial({ ...params, clearcoat: o.clearcoat, clearcoatRoughness: 0.12 }));
-  }
-  if (o.clearcoat) params.roughness = Math.max(0.15, o.roughness * 0.8);
-  return printed(new THREE.MeshStandardMaterial(params));
 }
 
-/** Paper-fibre normal map tiled ≈ every 25 cm (a clone of the shared texture: one GPU upload). */
-function paperRepeat(w: number, h: number): THREE.Texture | null {
-  const base = paperNormal();
-  if (!base) return null;
-  const t = base.clone();
-  t.repeat.set(Math.max(1, w / 0.25), Math.max(1, h / 0.25));
-  t.needsUpdate = true;
-  return t;
-}
-
-/** Plane with a gently lifted bottom-right corner (matches the painted curl on memos). */
-function curledPlane(w: number, h: number): THREE.BufferGeometry {
-  const g = new THREE.PlaneGeometry(w, h, 10, 10);
-  const pos = g.getAttribute('position') as THREE.BufferAttribute;
-  const lift = Math.min(w, h) * 0.035;
-  for (let i = 0; i < pos.count; i++) {
-    const u = pos.getX(i) / w + 0.5;
-    const v = 0.5 - pos.getY(i) / h; // 0 top … 1 bottom
-    const t = Math.max(0, u + v - 1.55) / 0.45;
-    pos.setZ(i, lift * t * t);
-  }
-  g.computeVertexNormals();
-  return g;
-}
-
-/** Rounded rect shape (metres): lower-left (x, y), size (w, h), corner radius r, shrunk by `inset`. */
-function roundedShape(x: number, y: number, w: number, h: number, r: number, inset = 0): THREE.Shape {
-  const x0 = x + inset, y0 = y + inset, x1 = x + w - inset, y1 = y + h - inset;
-  const rr = Math.max(0.0005, Math.min(r - inset, (x1 - x0) / 2, (y1 - y0) / 2));
-  const s = new THREE.Shape();
-  s.moveTo(x0 + rr, y0);
-  s.lineTo(x1 - rr, y0);
-  s.quadraticCurveTo(x1, y0, x1, y0 + rr);
-  s.lineTo(x1, y1 - rr);
-  s.quadraticCurveTo(x1, y1, x1 - rr, y1);
-  s.lineTo(x0 + rr, y1);
-  s.quadraticCurveTo(x0, y1, x0, y1 - rr);
-  s.lineTo(x0, y0 + rr);
-  s.quadraticCurveTo(x0, y0, x0 + rr, y0);
-  return s;
-}
+/** Material names of kit slots a sign may draw with (texture sets to preload). */
+export const SIGN_SLOTS = ['paint', 'plastic', 'rubber', 'metal', 'brass', 'gloss', 'paper', 'oak', 'walnut'];
 
 /**
- * A card / panel with real depth: bevelled slab (sides + back in `sideMat`) from z = −depth to 0
- * and a canvas-mapped front face (the sign's w × h canvas, UV = position) at z ≈ 0.
+ * A single sign as an object of its own: a Group whose back is the XY plane at z = 0, facing +Z. Dispose with
+ * disposeArtObject when the level unloads. Levels use src/game/elements/sign.ts, which merges all of theirs.
  */
-function addCard(
-  group: THREE.Group, w: number, h: number, x: number, y: number, rw: number, rh: number, r: number,
-  depth: number, faceMat: THREE.Material, sideMat: THREE.Material,
-): void {
-  const bev = Math.min(depth * 0.35, 0.003);
-  const slabGeo = new THREE.ExtrudeGeometry(roundedShape(x, y, rw, rh, r, bev), {
-    depth: Math.max(0.0005, depth - 2 * bev), bevelEnabled: true, bevelThickness: bev, bevelSize: bev, bevelSegments: 2, curveSegments: 6,
-  });
-  slabGeo.translate(0, 0, -(depth - bev));
-  const slab = new THREE.Mesh(slabGeo, sideMat);
-  slab.name = 'sign-slab';
-  slab.castShadow = true;
-  slab.receiveShadow = true;
-  group.add(slab);
-  const faceGeo = new THREE.ShapeGeometry(roundedShape(x, y, rw, rh, r), 6);
-  const pos = faceGeo.getAttribute('position') as THREE.BufferAttribute;
-  const uv = faceGeo.getAttribute('uv') as THREE.BufferAttribute;
-  for (let i = 0; i < pos.count; i++) uv.setXY(i, pos.getX(i) / w + 0.5, pos.getY(i) / h + 0.5);
-  uv.needsUpdate = true;
-  faceGeo.translate(0, 0, 0.0004);
-  const face = new THREE.Mesh(faceGeo, faceMat);
-  face.name = 'sign-face';
-  face.receiveShadow = true;
-  group.add(face);
+export function makeSign(opts: SignInput): THREE.Object3D {
+  const group = new THREE.Group();
+  group.name = `sign:${opts.style}`;
+  group.userData = { sign: true, style: opts.style };
+  const model = signModel(opts);
+  if (!model) return group;
+  const atlas = new SignAtlas(model.sheets);
+  if (!atlas.texture) return group;
+  const mats = signMaterials(atlas.texture, null);
+  const k = new Mesher();
+  mats.use(k);
+  model.build(k, atlas.uv);
+  for (const p of k.parts()) {
+    const mesh = new THREE.Mesh(p.geometry, p.material ?? slotMaterial(p.slot));
+    mesh.castShadow = p.cast;
+    mesh.receiveShadow = p.receive;
+    if (mesh.material instanceof THREE.Material && mesh.material.transparent) mesh.renderOrder = p.slot as string === 'sign:shadow' ? 0 : 1;
+    mesh.name = p.slot as string === 'sign:face' ? 'sign-face' : `sign:${p.slot}`;
+    group.add(mesh);
+  }
+  return group;
 }
 
-/** Glossy push-pin (head + collar) at (x, y) on the sign face; size scales with the sign. */
-function pushPin(color: string, minSide: number, at: [number, number]): THREE.Mesh {
-  const r = Math.max(0.01, Math.min(0.034, minSide * 0.036));
-  const head = new THREE.CylinderGeometry(r, r * 0.92, r * 0.9, 20).rotateX(Math.PI / 2).translate(at[0], at[1], r * 1.25);
-  const cap = new THREE.SphereGeometry(r, 20, 10, 0, Math.PI * 2, 0, Math.PI / 2).rotateX(Math.PI / 2).translate(at[0], at[1], r * 1.7);
-  const neck = new THREE.CylinderGeometry(r * 0.45, r * 0.6, r * 0.8, 14).rotateX(Math.PI / 2).translate(at[0], at[1], r * 0.4);
-  const col = new THREE.Color(color);
-  const mat = qualityLevel() >= 2
-    ? new THREE.MeshPhysicalMaterial({ color: col, roughness: 0.3, clearcoat: 1, clearcoatRoughness: 0.08 })
-    : new THREE.MeshStandardMaterial({ color: col, roughness: 0.25 });
-  const m = new THREE.Mesh(merge([head, cap, neck]), mat);
-  m.name = 'sign-pin';
-  m.castShadow = false; // too small to matter in the shadow map; saves a draw per sign
-  m.receiveShadow = true;
-  return m;
-}
-
-// ───────────────────────────── memo (sticky note) ─────────────────────────────
-const MEMO_PAPER: Record<string, string> = {
-  [ACCENTS.pink]: '#ffc2d6',
-  [ACCENTS.coral]: '#ffc0a8',
-  [ACCENTS.teal]: '#b4ece4',
-  [ACCENTS.cyan]: '#b8ecff',
-  [ACCENTS.green]: '#cdf5a8',
-  [ACCENTS.lime]: '#dcf7a0',
-  [ACCENTS.blue]: '#c3d6ff',
-  [ACCENTS.purple]: '#dccbff',
-  [ACCENTS.amber]: '#ffd998',
-};
-
-function drawMemo(c: Canvas2D, p: Parsed, seed: number): void {
-  const { ctx, w, h } = c;
-  const r = rng(seed);
-  const paper = (p.accent && MEMO_PAPER[p.accent]) || '#ffe873';
-  const m = Math.min(w, h) * 0.07; // margin for rotation + shadow
-  // slight tilt, limited so the far corners of long/tall notes stay inside the margin
-  const maxTilt = Math.atan2(m * 0.8, Math.max(w, h) / 2);
-  const angle = Math.max(-maxTilt, Math.min(maxTilt, (r() - 0.5) * 0.07));
-  ctx.save();
-  ctx.translate(w / 2, h / 2);
-  ctx.rotate(angle);
-  const pw = w - m * 2;
-  const ph = h - m * 2;
-  // soft contact shadow
-  ctx.shadowColor = 'rgba(40,30,10,0.35)';
-  ctx.shadowBlur = m * 0.7;
-  ctx.shadowOffsetY = m * 0.25;
-  ctx.fillStyle = paper;
-  // paper with a lifted (curled) bottom-right corner
-  const curl = Math.min(pw, ph) * 0.12;
-  ctx.beginPath();
-  ctx.moveTo(-pw / 2, -ph / 2);
-  ctx.lineTo(pw / 2, -ph / 2);
-  ctx.lineTo(pw / 2, ph / 2 - curl);
-  ctx.quadraticCurveTo(pw / 2 - curl * 0.2, ph / 2 - curl * 0.2, pw / 2 - curl, ph / 2);
-  ctx.lineTo(-pw / 2, ph / 2);
-  ctx.closePath();
-  ctx.fill();
-  ctx.shadowColor = 'transparent';
-  // subtle gradient: adhesive strip at top, slight shading toward the curl
-  const g = ctx.createLinearGradient(0, -ph / 2, 0, ph / 2);
-  g.addColorStop(0, 'rgba(120,90,0,0.10)');
-  g.addColorStop(0.12, 'rgba(120,90,0,0.0)');
-  g.addColorStop(0.85, 'rgba(255,255,255,0.0)');
-  g.addColorStop(1, 'rgba(90,70,0,0.08)');
-  ctx.fillStyle = g;
-  ctx.fill();
-  // curl highlight
-  ctx.beginPath();
-  ctx.moveTo(pw / 2, ph / 2 - curl);
-  ctx.quadraticCurveTo(pw / 2 - curl * 0.55, ph / 2 - curl * 0.55, pw / 2 - curl, ph / 2);
-  ctx.lineTo(pw / 2 - curl * 0.15, ph / 2 - curl * 0.15);
-  ctx.closePath();
-  ctx.fillStyle = mixHex(paper, '#ffffff', 0.45);
-  ctx.fill();
-  // paper fibre noise
-  ctx.globalAlpha = 0.06;
-  for (let i = 0; i < 160; i++) {
-    ctx.fillStyle = i % 2 ? '#000000' : '#ffffff';
-    ctx.fillRect(-pw / 2 + r() * pw, -ph / 2 + r() * ph, 1 + r() * 2, 1 + r() * 2);
-  }
-  ctx.globalAlpha = 1;
-  // handwriting
-  const pad = Math.min(pw, ph) * 0.11;
-  ctx.fillStyle = '#25324a';
-  const fit = fitText(ctx, p.text, pw - pad * 2, ph - pad * 2.1, (px) => `600 ${px}px ${FONT_HAND}`, {
-    maxPx: ph * 0.3,
-    lineHeight: 1.22,
-  });
-  ctx.translate(0, pad * 0.1);
-  let y = -((fit.lines.length - 1) * fit.lineHeight) / 2;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  for (const line of fit.lines) {
-    ctx.save();
-    ctx.translate((r() - 0.5) * pad * 0.25, y);
-    ctx.rotate((r() - 0.5) * 0.025);
-    ctx.fillText(line, 0, 0);
-    ctx.restore();
-    y += fit.lineHeight;
-  }
-  ctx.restore();
-}
-
-// ───────────────────────────── poster ─────────────────────────────
-function drawPoster(c: Canvas2D, p: Parsed, seed: number): void {
-  const { ctx, w, h } = c;
-  const r = rng(seed);
-  const accent = p.accent ?? [PALETTE.coral, ACCENTS.amber, ACCENTS.teal][seed % 3];
-  ctx.fillStyle = '#0f1114';
-  ctx.fillRect(0, 0, w, h);
-  const [title, ...rest] = p.text.split('\n');
-  const body = rest.join('\n').trim();
-  const portrait = h >= w * 0.9;
-  const m = Math.min(w, h) * 0.07;
-  // picture area
-  const imgX = m;
-  const imgY = m;
-  const imgW = w - m * 2;
-  const imgH = portrait ? h * 0.55 : h * 0.56;
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(imgX, imgY, imgW, imgH);
-  ctx.clip();
-  drawPosterArt(ctx, imgX, imgY, imgW, imgH, seed % 3, accent, r);
-  ctx.restore();
-  ctx.strokeStyle = 'rgba(255,255,255,0.85)';
-  ctx.lineWidth = Math.max(2, Math.min(w, h) * 0.005);
-  ctx.strokeRect(imgX - ctx.lineWidth * 2, imgY - ctx.lineWidth * 2, imgW + ctx.lineWidth * 4, imgH + ctx.lineWidth * 4);
-  // title (spaced serif caps) + body (sans)
-  const textTop = imgY + imgH + m * 0.75;
-  const textBottom = h - m * 0.9;
-  const avail = textBottom - textTop;
-  const titleH = body ? avail * 0.52 : avail * 0.85;
-  ctx.fillStyle = '#ffffff';
-  const caps = /^[\x20-\x7e]*$/.test(title) ? title.toUpperCase() : title;
-  const tfit = fitText(ctx, caps, imgW * 0.96, titleH, (px) => `600 ${px}px ${FONT_SERIF}`, {
-    maxPx: h * 0.11,
-    lineHeight: 1.08,
-    maxLines: 3,
-    tracking: 0.1,
-  });
-  drawLines(ctx, tfit, w / 2, textTop + titleH / 2);
-  setLetterSpacing(ctx, 0);
-  if (body) {
-    ctx.fillStyle = 'rgba(232,232,236,0.85)';
-    const bfit = fitText(ctx, body, imgW * 0.9, avail - titleH - m * 0.2, (px) => `400 ${px}px ${FONT_SANS}`, {
-      maxPx: Math.min(h * 0.045, w * 0.07),
-      lineHeight: 1.3,
-    });
-    drawLines(ctx, bfit, w / 2, textTop + titleH + m * 0.2 + (avail - titleH - m * 0.2) / 2);
-  }
-  // tiny corporate footer in the bottom margin (dropped when the margin is too small to hold it)
-  ctx.fillStyle = accent;
-  ctx.globalAlpha = 0.8;
-  const s = Math.min(w, h);
-  const ffit = fitText(ctx, 'PARALLAX & PARTNERS', imgW, m * 0.8, (px) => `700 ${px}px ${FONT_SANS}`, {
-    maxPx: Math.min(Math.max(8, s * 0.022), m * 0.7),
-    minPx: 4,
-    lineHeight: 1,
-    maxLines: 1,
-    tracking: 0.36,
-  });
-  if (ffit.ok) drawLines(ctx, ffit, w / 2, h - m * 0.45);
-  setLetterSpacing(ctx, 0);
-  ctx.globalAlpha = 1;
-}
-
-function drawPosterArt(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  variant: number,
-  accent: string,
-  r: () => number,
-): void {
-  if (variant === 0) {
-    // lone summit at sunrise
-    const sky = ctx.createLinearGradient(0, y, 0, y + h);
-    sky.addColorStop(0, '#26315e');
-    sky.addColorStop(0.55, '#d9707a');
-    sky.addColorStop(1, '#ffc178');
-    ctx.fillStyle = sky;
-    ctx.fillRect(x, y, w, h);
-    ctx.fillStyle = 'rgba(255,240,200,0.9)';
-    ctx.beginPath();
-    ctx.arc(x + w * 0.68, y + h * 0.62, Math.min(w, h) * 0.09, 0, TAU);
-    ctx.fill();
-    const ridge = (base: number, amp: number, col: string, peak: number): void => {
-      ctx.fillStyle = col;
-      ctx.beginPath();
-      ctx.moveTo(x, y + h);
-      const n = 14;
-      for (let i = 0; i <= n; i++) {
-        const t = i / n;
-        const d = Math.abs(t - peak);
-        const yy = y + h * (base - amp * Math.max(0, 1 - d * 2.4) - r() * 0.03);
-        ctx.lineTo(x + w * t, yy);
-      }
-      ctx.lineTo(x + w, y + h);
-      ctx.closePath();
-      ctx.fill();
-    };
-    ridge(0.86, 0.2, '#5b4a73', 0.3);
-    ridge(0.95, 0.55, '#2b2744', 0.45);
-    // flag on the summit
-    ctx.fillStyle = accent;
-    ctx.fillRect(x + w * 0.45, y + h * 0.36, Math.max(2, w * 0.006), h * 0.08);
-    ctx.beginPath();
-    ctx.moveTo(x + w * 0.45 + Math.max(2, w * 0.006), y + h * 0.36);
-    ctx.lineTo(x + w * 0.5, y + h * 0.38);
-    ctx.lineTo(x + w * 0.45 + Math.max(2, w * 0.006), y + h * 0.4);
-    ctx.fill();
-  } else if (variant === 1) {
-    // bar chart that keeps on growing
-    const bg = ctx.createLinearGradient(0, y, 0, y + h);
-    bg.addColorStop(0, '#16324a');
-    bg.addColorStop(1, '#0d1a26');
-    ctx.fillStyle = bg;
-    ctx.fillRect(x, y, w, h);
-    ctx.strokeStyle = 'rgba(255,255,255,0.07)';
-    ctx.lineWidth = 1;
-    for (let i = 1; i < 8; i++) {
-      ctx.beginPath();
-      ctx.moveTo(x, y + (h * i) / 8);
-      ctx.lineTo(x + w, y + (h * i) / 8);
-      ctx.stroke();
-    }
-    const n = 7;
-    const bw = (w * 0.8) / n;
-    for (let i = 0; i < n; i++) {
-      const v = Math.pow(1.45, i) / Math.pow(1.45, n - 1);
-      const bh = h * 0.78 * v + h * 0.04;
-      ctx.fillStyle = i === n - 1 ? accent : 'rgba(120,200,210,0.75)';
-      ctx.fillRect(x + w * 0.1 + i * bw + bw * 0.15, y + h * 0.92 - bh, bw * 0.7, bh);
-    }
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = Math.max(2, w * 0.01);
-    ctx.beginPath();
-    ctx.moveTo(x + w * 0.12, y + h * 0.8);
-    ctx.quadraticCurveTo(x + w * 0.6, y + h * 0.75, x + w * 0.86, y + h * 0.12);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(x + w * 0.86, y + h * 0.08);
-    ctx.lineTo(x + w * 0.9, y + h * 0.2);
-    ctx.lineTo(x + w * 0.8, y + h * 0.16);
-    ctx.closePath();
-    ctx.fillStyle = '#ffffff';
-    ctx.fill();
-  } else {
-    // calm horizon: sea, sun, tiny rowing boat
-    const sky = ctx.createLinearGradient(0, y, 0, y + h * 0.62);
-    sky.addColorStop(0, '#8fc7e0');
-    sky.addColorStop(1, '#f5e6c8');
-    ctx.fillStyle = sky;
-    ctx.fillRect(x, y, w, h * 0.62);
-    const sea = ctx.createLinearGradient(0, y + h * 0.62, 0, y + h);
-    sea.addColorStop(0, '#3d8ca3');
-    sea.addColorStop(1, '#1f4f66');
-    ctx.fillStyle = sea;
-    ctx.fillRect(x, y + h * 0.62, w, h * 0.38);
-    ctx.fillStyle = 'rgba(255,250,230,0.95)';
-    ctx.beginPath();
-    ctx.arc(x + w * 0.3, y + h * 0.5, Math.min(w, h) * 0.08, 0, TAU);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,0.35)';
-    for (let i = 0; i < 12; i++) {
-      const yy = y + h * (0.66 + r() * 0.3);
-      const xx = x + r() * w;
-      ctx.lineWidth = 1 + r() * 2;
-      ctx.beginPath();
-      ctx.moveTo(xx, yy);
-      ctx.lineTo(xx + w * (0.05 + r() * 0.1), yy);
-      ctx.stroke();
-    }
-    ctx.fillStyle = '#1b2530';
-    const bx = x + w * 0.62;
-    const by = y + h * 0.7;
-    ctx.beginPath();
-    ctx.moveTo(bx - w * 0.06, by);
-    ctx.lineTo(bx + w * 0.06, by);
-    ctx.lineTo(bx + w * 0.045, by + h * 0.025);
-    ctx.lineTo(bx - w * 0.045, by + h * 0.025);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = accent;
-    ctx.fillRect(bx - w * 0.005, by - h * 0.05, w * 0.01, h * 0.05);
-  }
-}
-
-// ───────────────────────────── ticket (JIRA-like card) ─────────────────────────────
-function drawTicket(c: Canvas2D, p: Parsed, seed: number, flat = true): void {
-  const { ctx, w, h } = c;
-  const s = Math.min(w, h);
-  const lines = p.text.split('\n');
-  let key = `SC-${(seed % 900) + 100}`;
-  if (/^[A-Z][A-Z0-9]*-\d+$/.test(lines[0]?.trim() ?? '')) key = lines.shift()!.trim();
-  const title = lines.join('\n').trim() || '…';
-  const accent = p.accent ?? '#2f80ed';
-  const done = p.accent === ACCENTS.green || p.accent === ACCENTS.lime;
-  const pad = s * 0.08;
-  // card with shadow
-  ctx.save();
-  if (flat) ctx.shadowColor = 'rgba(9,30,66,0.28)';
-  ctx.shadowBlur = s * 0.05;
-  ctx.shadowOffsetY = s * 0.015;
-  ctx.fillStyle = '#ffffff';
-  roundRect(ctx, s * 0.035, s * 0.03, w - s * 0.07, h - s * 0.07, s * 0.045);
-  ctx.fill();
-  ctx.restore();
-  // left accent stripe
-  ctx.save();
-  roundRect(ctx, s * 0.035, s * 0.03, w - s * 0.07, h - s * 0.07, s * 0.045);
-  ctx.clip();
-  ctx.fillStyle = accent;
-  ctx.fillRect(s * 0.035, s * 0.03, s * 0.03, h);
-  ctx.restore();
-  const left = s * 0.035 + pad;
-  const right = w - s * 0.035 - pad;
-  const top = s * 0.03 + pad * 0.9;
-  const bottom = h - s * 0.04 - pad * 0.9;
-  const rowH = Math.min(h * 0.12, s * 0.12);
-  // header: type icon + key, avatar on the right
-  ctx.fillStyle = '#36b37e';
-  roundRect(ctx, left, top, rowH * 0.8, rowH * 0.8, rowH * 0.15);
-  ctx.fill();
-  ctx.fillStyle = '#ffffff';
-  ctx.beginPath();
-  ctx.moveTo(left + rowH * 0.22, top + rowH * 0.2);
-  ctx.lineTo(left + rowH * 0.58, top + rowH * 0.2);
-  ctx.lineTo(left + rowH * 0.58, top + rowH * 0.62);
-  ctx.lineTo(left + rowH * 0.4, top + rowH * 0.5);
-  ctx.lineTo(left + rowH * 0.22, top + rowH * 0.62);
-  ctx.closePath();
-  ctx.fill();
-  ctx.fillStyle = '#5e6c84';
-  const keyX = left + rowH * 1.05;
-  const kfit = fitText(ctx, key, right - rowH * 1.0 - keyX, rowH * 0.8, (px) => `700 ${px}px ${FONT_MONO}`, {
-    maxPx: rowH * 0.62,
-    minPx: 3,
-    lineHeight: 1,
-    maxLines: 1,
-  });
-  drawLines(ctx, kfit, keyX, top + rowH * 0.42, 'left');
-  ctx.beginPath();
-  ctx.arc(right - rowH * 0.45, top + rowH * 0.4, rowH * 0.45, 0, TAU);
-  ctx.fillStyle = PALETTE.coral;
-  ctx.fill();
-  ctx.fillStyle = '#ffffff';
-  ctx.font = `800 ${rowH * 0.36}px ${FONT_SANS}`;
-  ctx.textAlign = 'center';
-  ctx.fillText('PP', right - rowH * 0.45, top + rowH * 0.42);
-  // title
-  const titleTop = top + rowH * 1.3;
-  const titleBottom = bottom - rowH * 1.35;
-  ctx.fillStyle = '#172b4d';
-  const fit = fitText(ctx, title, right - left, titleBottom - titleTop, (px) => `700 ${px}px ${FONT_SANS}`, {
-    maxPx: s * 0.16,
-    lineHeight: 1.22,
-  });
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
-  let y = titleTop + fit.lineHeight / 2;
-  for (const line of fit.lines) {
-    ctx.fillText(line, left, y);
-    y += fit.lineHeight;
-  }
-  // footer: status pill, priority, story points
-  const fy = bottom - rowH * 0.5;
-  const status = done ? tx({ en: 'DONE', ko: '완료' }) : tx({ en: 'IN PROGRESS', ko: '진행 중' });
-  // pill + chevrons (≈1.05 rowH) + points bubble (0.95 rowH) must share the footer row
-  fitText(ctx, status, Math.max(1, right - left - rowH * 2.75), rowH * 0.6, (px) => `800 ${px}px ${FONT_SANS}`, {
-    maxPx: rowH * 0.42,
-    minPx: 3,
-    lineHeight: 1,
-    maxLines: 1,
-  });
-  const sw = textWidth(ctx, status) + rowH * 0.6;
-  ctx.fillStyle = done ? '#e3fcef' : '#deebff';
-  roundRect(ctx, left, fy - rowH * 0.38, sw, rowH * 0.76, rowH * 0.15);
-  ctx.fill();
-  ctx.fillStyle = done ? '#006644' : '#0747a6';
-  ctx.textAlign = 'center';
-  ctx.fillText(status, left + sw / 2, fy + 1);
-  // priority chevrons
-  const px0 = left + sw + rowH * 0.55;
-  ctx.strokeStyle = '#ff7452';
-  ctx.lineWidth = rowH * 0.11;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  for (let k = 0; k < 2; k++) {
-    const yy = fy + rowH * (0.12 - k * 0.24);
-    ctx.beginPath();
-    ctx.moveTo(px0, yy + rowH * 0.1);
-    ctx.lineTo(px0 + rowH * 0.22, yy - rowH * 0.1);
-    ctx.lineTo(px0 + rowH * 0.44, yy + rowH * 0.1);
-    ctx.stroke();
-  }
-  // story points bubble
-  const sp = ['1', '2', '3', '5', '8', '13'][seed % 6];
-  ctx.fillStyle = '#dfe1e6';
-  roundRect(ctx, right - rowH * 0.95, fy - rowH * 0.38, rowH * 0.95, rowH * 0.76, rowH * 0.38);
-  ctx.fill();
-  ctx.fillStyle = '#42526e';
-  ctx.font = `800 ${rowH * 0.44}px ${FONT_SANS}`;
-  ctx.fillText(sp, right - rowH * 0.475, fy + 1);
-}
-
-// ───────────────────────────── arrow (wayfinding) ─────────────────────────────
-function drawArrowSign(c: Canvas2D, p: Parsed, flat = true): void {
-  const { ctx, w, h } = c;
-  const s = Math.min(w, h);
-  const bg = p.accent ? mixHex(p.accent, '#101820', 0.35) : '#1f3b4d';
-  const r = s * 0.12;
-  ctx.save();
-  if (flat) ctx.shadowColor = 'rgba(0,0,0,0.3)';
-  ctx.shadowBlur = s * 0.04;
-  ctx.shadowOffsetY = s * 0.015;
-  ctx.fillStyle = bg;
-  roundRect(ctx, s * 0.03, s * 0.03, w - s * 0.06, h - s * 0.07, r);
-  ctx.fill();
-  ctx.restore();
-  ctx.strokeStyle = 'rgba(255,255,255,0.25)';
-  ctx.lineWidth = s * 0.02;
-  roundRect(ctx, s * 0.07, s * 0.07, w - s * 0.14, h - s * 0.15, r * 0.75);
-  ctx.stroke();
-  const ang = p.arrow ?? 0;
-  const hasText = p.text.trim().length > 0;
-  // arrow box: left/right of the text on wide signs, above it on tall ones
-  const pointsLeft = Math.cos(ang) < -0.3;
-  interface ArrowLayout { ax: number; ay: number; asz: number; tx0: number; ty0: number; tw: number; th: number; side: boolean }
-  const sideBySide = (): ArrowLayout => {
-    const asz = Math.min(h * 0.62, w * 0.3);
-    const margin = s * 0.16;
-    const tw = Math.max(1, w - margin * 2 - asz - s * 0.12);
-    return {
-      asz,
-      ax: pointsLeft ? margin + asz / 2 : w - margin - asz / 2,
-      ay: h / 2 - s * 0.005,
-      tx0: pointsLeft ? margin + asz + s * 0.12 : margin,
-      tw,
-      ty0: s * 0.14,
-      th: Math.max(1, h - s * 0.3),
-      side: true,
-    };
-  };
-  const stacked = (): ArrowLayout => {
-    const asz = Math.min(w * 0.6, h * 0.4);
-    const ay = s * 0.14 + asz / 2;
-    const ty0 = ay + asz / 2 + s * 0.08;
-    return { asz, ax: w / 2, ay, tx0: s * 0.14, tw: Math.max(1, w - s * 0.28), ty0, th: Math.max(1, h - ty0 - s * 0.16), side: false };
-  };
-  const textFont = (px: number): string => `800 ${px}px ${FONT_SANS}`;
-  const fitIn = (l: ArrowLayout): FitResult => fitText(ctx, p.text, l.tw, l.th, textFont, { maxPx: l.th * 0.75, lineHeight: 1.12 });
-  let lay: ArrowLayout;
-  let fit: FitResult | null = null;
-  if (!hasText) {
-    lay = { ax: w / 2, ay: h / 2, asz: s * 0.7, tx0: 0, ty0: 0, tw: 0, th: 0, side: false };
-  } else if (w >= h * 2) {
-    lay = sideBySide();
-  } else if (w < h) {
-    lay = stacked();
-  } else {
-    // in between: whichever layout lets the text be bigger
-    const a = sideBySide();
-    const b = stacked();
-    const fa = fitIn(a);
-    const fb = fitIn(b);
-    [lay, fit] = fb.px > fa.px * 1.1 ? [b, fb] : [a, fa];
-  }
-  const { ax, ay, asz, tx0, ty0, tw, th } = lay;
-  // arrow glyph (drawn pointing right, rotated)
-  ctx.save();
-  ctx.translate(ax, ay);
-  ctx.rotate(-ang);
-  ctx.fillStyle = p.accent ?? '#ffd84d';
-  const a = asz / 2;
-  ctx.beginPath();
-  ctx.moveTo(a, 0);
-  ctx.lineTo(a * 0.05, -a * 0.82);
-  ctx.lineTo(a * 0.05, -a * 0.34);
-  ctx.lineTo(-a * 0.95, -a * 0.34);
-  ctx.lineTo(-a * 0.95, a * 0.34);
-  ctx.lineTo(a * 0.05, a * 0.34);
-  ctx.lineTo(a * 0.05, a * 0.82);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-  if (hasText) {
-    ctx.fillStyle = '#ffffff';
-    fit ??= fitIn(lay);
-    ctx.font = textFont(fit.px);
-    const wide = lay.side;
-    const alignLeft = wide && pointsLeft;
-    drawLines(ctx, fit, wide ? (alignLeft ? tx0 : tx0 + tw) : tx0 + tw / 2, ty0 + th / 2, wide ? (alignLeft ? 'left' : 'right') : 'center');
-  }
-}
-
-// ───────────────────────────── label (engraved plate) ─────────────────────────────
-function drawLabel(c: Canvas2D, p: Parsed, seed: number): void {
-  const { ctx, w, h } = c;
-  const s = Math.min(w, h);
-  // brushed metal: base gradient + per-row streaks
-  const base = ctx.createLinearGradient(0, 0, 0, h);
-  base.addColorStop(0, '#d9dee3');
-  base.addColorStop(0.5, '#b9c0c7');
-  base.addColorStop(1, '#a3abb3');
-  ctx.fillStyle = base;
-  ctx.fillRect(0, 0, w, h);
-  const streak = fbm(256, h, 1, Math.max(2, Math.round(h / 3)), 2, seed, 0.6);
-  for (let y = 0; y < h; y++) {
-    const v = streak[y * 256] - 0.5;
-    ctx.fillStyle = v > 0 ? `rgba(255,255,255,${v * 0.3})` : `rgba(0,0,0,${-v * 0.2})`;
-    ctx.fillRect(0, y, w, 1);
-  }
-  if (p.accent) {
-    ctx.fillStyle = p.accent;
-    ctx.globalAlpha = 0.25;
-    ctx.fillRect(0, 0, w, h);
-    ctx.globalAlpha = 1;
-  }
-  // bevel
-  const bv = Math.max(2, s * 0.05);
-  ctx.fillStyle = 'rgba(255,255,255,0.55)';
-  ctx.fillRect(0, 0, w, bv);
-  ctx.fillRect(0, 0, bv, h);
-  ctx.fillStyle = 'rgba(0,0,0,0.28)';
-  ctx.fillRect(0, h - bv, w, bv);
-  ctx.fillRect(w - bv, 0, bv, h);
-  // screws
-  const sr = s * 0.07;
-  const inset = s * 0.16;
-  const screws = w > h * 2.2 ? [[inset, h / 2], [w - inset, h / 2]] : [[inset, inset], [w - inset, inset], [inset, h - inset], [w - inset, h - inset]];
-  for (const [sx, sy] of screws) {
-    const g = ctx.createRadialGradient(sx - sr * 0.3, sy - sr * 0.3, sr * 0.1, sx, sy, sr);
-    g.addColorStop(0, '#f2f4f6');
-    g.addColorStop(1, '#7d858d');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(sx, sy, sr, 0, TAU);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(40,45,50,0.7)';
-    ctx.lineWidth = Math.max(1, sr * 0.25);
-    ctx.beginPath();
-    ctx.moveTo(sx - sr * 0.6, sy - sr * 0.2);
-    ctx.lineTo(sx + sr * 0.6, sy + sr * 0.2);
-    ctx.stroke();
-  }
-  // engraved text (letter-spaced 0.06 em — included in the fit), clear of the bevel and screw heads
-  const font = (px: number): string => `700 ${px}px ${FONT_SANS}`;
-  const fitOpts = { maxPx: h * 0.5, lineHeight: 1.12, tracking: 0.06 };
-  const gap = s * 0.05;
-  const clearX = inset + sr + gap; // inner edge of the screw columns
-  let fit = fitText(ctx, p.text, w - clearX * 2, Math.min(h * 0.66, h - (bv + gap) * 2), font, fitOpts);
-  if (screws.length === 4) {
-    // corner screws also leave a full-width band between the screw rows: use it if text gets bigger
-    const band = fitText(ctx, p.text, w - (bv + gap) * 2, h - clearX * 2, font, fitOpts);
-    if (band.px > fit.px) fit = band;
-    ctx.font = font(fit.px);
-    setLetterSpacing(ctx, fit.spacing);
-  }
-  ctx.save();
-  ctx.translate(Math.max(1, fit.px * 0.035), Math.max(1, fit.px * 0.035));
-  ctx.fillStyle = 'rgba(255,255,255,0.65)';
-  drawLines(ctx, fit, w / 2, h / 2);
-  ctx.restore();
-  ctx.fillStyle = '#2a2f35';
-  drawLines(ctx, fit, w / 2, h / 2);
-  setLetterSpacing(ctx, 0);
-}
-
-// ───────────────────────────── neon ─────────────────────────────
-const NEON_DEFAULTS = [ACCENTS.pink, ACCENTS.cyan, ACCENTS.amber, ACCENTS.lime, ACCENTS.coral];
-
-/** Smoked-acrylic backboard with coloured spill, edge highlight and standoff screws. */
-function drawNeonBoard(c: Canvas2D, p: Parsed, seed: number): void {
-  const { ctx, w, h } = c;
-  const col = p.accent ?? NEON_DEFAULTS[seed % NEON_DEFAULTS.length];
-  const s = Math.min(w, h);
-  ctx.clearRect(0, 0, w, h);
-  // smoked-acrylic backboard so the tubes read on bright walls too
-  const r = s * 0.1;
-  ctx.fillStyle = 'rgba(14,16,24,0.92)';
-  roundRect(ctx, s * 0.02, s * 0.02, w - s * 0.04, h - s * 0.04, r);
-  ctx.fill();
-  ctx.save();
-  roundRect(ctx, s * 0.02, s * 0.02, w - s * 0.04, h - s * 0.04, r);
-  ctx.clip();
-  // faint coloured spill on the board
-  const spill = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.max(w, h) * 0.6);
-  spill.addColorStop(0, mixHex(col, '#0e1018', 0.72));
-  spill.addColorStop(1, 'rgba(14,16,24,0)');
-  ctx.fillStyle = spill;
-  ctx.fillRect(0, 0, w, h);
-  ctx.restore();
-  ctx.strokeStyle = 'rgba(255,255,255,0.12)';
-  ctx.lineWidth = Math.max(1.5, s * 0.012);
-  roundRect(ctx, s * 0.035, s * 0.035, w - s * 0.07, h - s * 0.07, r * 0.85);
-  ctx.stroke();
-  // standoff screws
-  ctx.fillStyle = 'rgba(200,205,215,0.55)';
-  for (const [x, y] of [[s * 0.09, s * 0.09], [w - s * 0.09, s * 0.09], [s * 0.09, h - s * 0.09], [w - s * 0.09, h - s * 0.09]]) {
-    ctx.beginPath();
-    ctx.arc(x, y, s * 0.022, 0, TAU);
-    ctx.fill();
-  }
-}
-
-/** The glowing tubes (bloom stroke, tube, hot core) on a transparent canvas. */
-function drawNeonTubes(c: Canvas2D, p: Parsed, seed: number, halo = 0.5): void {
-  const { ctx, w, h } = c;
-  const col = p.accent ?? NEON_DEFAULTS[seed % NEON_DEFAULTS.length];
-  const s = Math.min(w, h);
-  const pad = s * 0.17;
-  const neonFont = (px: number): string => `700 ${px}px ${FONT_ROUND}`;
-  const neonOpts = { maxPx: h * 0.62, lineHeight: 1.15 };
-  // the bloom stroke reaches ≈0.0825 em past the glyph outline: refit with that room (it can only shrink)
-  let fit = fitText(ctx, p.text, w - pad * 2, h - pad * 2, neonFont, neonOpts);
-  const glow = Math.max(2.2, fit.px * 0.0825) * 2;
-  fit = fitText(ctx, p.text, Math.max(1, w - pad * 2 - glow), Math.max(1, h - pad * 2 - glow), neonFont, neonOpts);
-  const lw = Math.max(2, fit.px * 0.075);
-  ctx.lineJoin = 'round';
-  ctx.lineCap = 'round';
-  // wide bloom
-  ctx.save();
-  ctx.shadowColor = col;
-  ctx.shadowBlur = fit.px * 0.55;
-  ctx.strokeStyle = col;
-  ctx.globalAlpha = halo;
-  ctx.lineWidth = lw * 2.2;
-  drawLines(ctx, fit, w / 2, h / 2, 'center', true);
-  ctx.restore();
-  // tube
-  ctx.save();
-  ctx.shadowColor = col;
-  ctx.shadowBlur = fit.px * 0.18;
-  ctx.strokeStyle = mixHex(col, '#ffffff', 0.25);
-  ctx.lineWidth = lw * 1.15;
-  drawLines(ctx, fit, w / 2, h / 2, 'center', true);
-  ctx.restore();
-  // hot core
-  ctx.strokeStyle = mixHex(col, '#ffffff', 0.7);
-  ctx.lineWidth = lw * 0.42;
-  drawLines(ctx, fit, w / 2, h / 2, 'center', true);
-}
-
-function drawNeon(c: Canvas2D, p: Parsed, seed: number): void {
-  drawNeonBoard(c, p, seed);
-  drawNeonTubes(c, p, seed);
-}

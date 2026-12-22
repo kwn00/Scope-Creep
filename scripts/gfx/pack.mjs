@@ -29,7 +29,7 @@ export async function packLevel(levelId, { raw = path.join(ROOT, '.bake'), out =
   const nv = scene.vertexCount ?? Math.max(0, ...scene.meshes.filter((m) => m.role === 'vertex').map((m) => m.vertexOffset + m.position.count / 3));
   const cells = scene.volume.dims.reduce((a, b) => a * b, 1);
   const R = scene.receivers ?? {};
-  const meta = { table: R.table ?? [], sun: scene.sun, sky: scene.sky };
+  const meta = { table: R.table ?? [], sun: scene.sun, sky: scene.sky, ...(R.inputs ? { inputs: R.inputs } : {}) };
   const report = path.join(dir, 'report.json');
   if (fs.existsSync(report)) meta.report = slim(JSON.parse(fs.readFileSync(report, 'utf8')));
   const src = {

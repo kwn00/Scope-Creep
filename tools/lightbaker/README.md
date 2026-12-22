@@ -39,7 +39,15 @@ As in docs/GRAPHICS.md §4, with these details:
 * A material named `skyWindow` is a portal: a ray that hits it sees the sky function whatever is behind, and
   the sun shines through it.
 * `lights`: `color` linear RGB. `intensity` is candela for `point` and `spot` (`angle` = half angle in degrees),
-  radiance for `rect`. They are invisible to rays.
+  radiance for `rect`. They are invisible to rays. `profile` shapes the beam of a spot like a photometric file
+  (`Profile` in `lights.rs`: `spot`, `scallop`, `par`, `bulkhead`, `ring`, `gobo`, `blinds`; without it `penumbra`
+  softens the edge); `right` turns the picture in the beam. The intensity is that of the brightest part.
+* `translucency` 0 … 0.6: share of the light a thin sheet passes on diffusely (leaves, paper, lamp shades,
+  curtains). A surface then shows `albedo × ((1 − t) · light in front + t · light behind)`, for the eye and for all
+  bounces. It counts only where the thing is thinner than 3 cm (`World::measure_sheets`): a cushion made of the same
+  cloth as a curtain stays opaque.
+* `receivers.inputs`: what the colours came from (preset, finishes, texture means, decor models); `npm test` compares it
+  with the sources (`src/lighting/inputs.ts`). Raise `BAKE_REVISION` there when the baker's results change.
 * Optional: `vertexCount` (slots of the vertex stream), `sky.map { width, height, rgb: Ref }` (equirectangular,
   row 0 = zenith, middle column = −Z) which replaces the three-colour gradient, `receivers` (ignored here,
   copied into the .scb by pack.mjs).
@@ -94,7 +102,7 @@ of our path-traced reference / Cycles 0.998 and 1.003; mean of the baked view / 
    averaged, on flat sheets up to 70 cm away. `volume.rs`: probes, free air is searched inside the cell.
 
 `cargo test --release` checks furnace, analytic rect light, point and spot, sun bounce, cache against plain path
-tracing, energy, glass and portals, buried texels, seams, leaks, contacts.
+tracing, energy, glass and portals, buried texels, seams, leaks, contacts, beam profiles, light through paper and curtains.
 `scripts/compare.py` renders the same view with Blender Cycles from the same scene file.
 
 ## Light sources the exporter changes
@@ -104,6 +112,8 @@ tracing, energy, glass and portals, buried texels, seams, leaks, contacts.
   there burns a hot spot into the ceiling that no visible lamp explains.
 * Desk, floor, table, pendant and wall lamps: the glow of the model is raised to a plausible flux (`LAMP_FLUX`
   in `src/lighting/export.ts`), otherwise a 3 cm bulb lights nothing; big shades are capped at twice that.
+* Leaves, paper, fabrics, blinds and whatever sets `material.userData.translucency` pass light
+  (`src/lighting/translucency.ts`).
 * Self-illumination that only faked bounce light (white ceilings, paper signs) is ignored.
 
 Colours are read from the textures under each triangle, including the packed sets of `src/art/pbr/surface.ts`

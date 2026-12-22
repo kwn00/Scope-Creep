@@ -8,8 +8,11 @@
  * the average of the texture under the triangle × vertex colour, quantised into a small palette.
  */
 import * as THREE from 'three';
+import { assetUrl } from '../assets';
 import type { BakedLightDef, LevelDef, Vec3 } from '../types';
 import { getBakeReceivers } from './index';
+import { bakeInputs } from './inputs';
+import { translucencyOf } from './translucency';
 import type { BakeOccluder, BakeReceivers, GiUserData } from './types';
 
 /** `offset` and `count` in elements of the array's own type (f32 / u32: ×4 bytes, u16: ×2 bytes). */
@@ -24,6 +27,8 @@ interface PaletteEntry {
   emissive: Vec3;
   transmission: Vec3;
   twoSided: boolean;
+  /** Share of light that comes out on the other side of a thin sheet (translucency.ts). */
+  translucency?: number;
 }
 
 export interface BakeInfo {
@@ -124,8 +129,13 @@ class TextureReader {
     this.scene.add(this.quad);
   }
 
+  /** Offline-built texture sets whose colour was read. */
+  readonly sets = new Set<string>();
+
   get(t: THREE.Texture | null | undefined): TextureMean | null {
     if (!t) return null;
+    const set = /^tex[:/](.+)\.albedo/.exec(t.name)?.[1];
+    if (set) this.sets.add(set);
     let m = this.cache.get(t);
     if (m === undefined) this.cache.set(t, (m = this.read(t)));
     return m;
@@ -173,11 +183,11 @@ export class Palette {
   private readonly index = new Map<string, number>();
 
   /** Colours that look the same share an entry (~3 % steps, finer in the dark). */
-  add(name: string, albedo: ArrayLike<number>, emissive: ArrayLike<number>, transmission: ArrayLike<number>, twoSided: boolean): number {
+  add(name: string, albedo: ArrayLike<number>, emissive: ArrayLike<number>, transmission: ArrayLike<number>, twoSided: boolean, translucency = 0): number {
     const q = (v: number): number => Math.round(Math.sqrt(Math.min(1, Math.max(0, v || 0))) * 48);
     // emission in 4 % steps
     const e = (v: number): number => (v > 1e-3 ? Math.round(Math.log(v) / 0.04) : -9999);
-    const key = `${name}|${q(albedo[0])},${q(albedo[1])},${q(albedo[2])}|${e(emissive[0])},${e(emissive[1])},${e(emissive[2])}|${q(transmission[0])},${q(transmission[1])},${q(transmission[2])}|${twoSided ? 1 : 0}`;
+    const key = `${name}|${q(albedo[0])},${q(albedo[1])},${q(albedo[2])}|${e(emissive[0])},${e(emissive[1])},${e(emissive[2])}|${q(transmission[0])},${q(transmission[1])},${q(transmission[2])}|${twoSided ? 1 : 0}|${translucency}`;
     let i = this.index.get(key);
     if (i === undefined) {
       i = this.entries.length;
@@ -190,6 +200,7 @@ export class Palette {
         emissive: [+(emissive[0] > 1e-3 ? emissive[0] : 0).toPrecision(5), +(emissive[1] > 1e-3 ? emissive[1] : 0).toPrecision(5), +(emissive[2] > 1e-3 ? emissive[2] : 0).toPrecision(5)],
         transmission: [un(transmission[0]), un(transmission[1]), un(transmission[2])],
         twoSided,
+        ...(translucency > 0 ? { translucency } : null),
       });
     }
     return i;
@@ -395,6 +406,7 @@ const LAMP_FLUX: Record<string, number> = {
   pendantLamp: 15,
   wallLamp: 7,
   tableLamp: 6,
+  wallSconce: 6,
 };
 
 interface Cluster {
@@ -502,6 +514,8 @@ interface TriMaterial {
   e: number[];
   x: number[];
   two: boolean;
+  /** Translucency. */
+  t: number;
 }
 
 export interface BakeScene {
@@ -596,7 +610,7 @@ export function exportScene(r: BakeReceivers, renderer: THREE.WebGLRenderer, def
         e.fill(0);
       }
       if (lum(e) > 1e-3) emits = true;
-      T[t] = { name: s === 'portal' ? 'skyWindow' : m.name || m.type, a: [...tri.albedo], e, x: [...tri.transmission], two: s === 'glass' ? two && !closed(geo) : two || (w.occludes === false && lum(tri.transmission) > 0) };
+      T[t] = { name: s === 'portal' ? 'skyWindow' : m.name || m.type, a: [...tri.albedo], e, x: [...tri.transmission], two: s === 'glass' ? two && !closed(geo) : two || (w.occludes === false && lum(tri.transmission) > 0), t: s === 'lit' && w.occludes && lum(tri.transmission) <= 0 ? translucencyOf(m) : 0 };
     }
 
     // lamps: bring the bulb to a plausible flux
@@ -645,7 +659,7 @@ export function exportScene(r: BakeReceivers, renderer: THREE.WebGLRenderer, def
 
   for (const { w, P, N, idx, T, uv1 } of pending) {
     const mat = new Uint16Array(T.length);
-    for (let t = 0; t < T.length; t++) mat[t] = palette.add(T[t].name, T[t].a, T[t].e, T[t].x, T[t].two);
+    for (let t = 0; t < T.length; t++) mat[t] = palette.add(T[t].name, T[t].a, T[t].e, T[t].x, T[t].two, T[t].t);
     const m: Record<string, unknown> = { name: w.name, role: w.role, position: bin.put(P), normal: bin.put(N), index: bin.put(idx), material: bin.put(mat) };
     if (w.role === 'lightmap') {
       if (!uv1) {
@@ -678,7 +692,7 @@ export function exportScene(r: BakeReceivers, renderer: THREE.WebGLRenderer, def
     lights,
     volume: r.volume,
     vertexCount: r.vertexCount,
-    receivers: { layoutHash: r.layoutHash, defHash: r.defHash, table: r.table },
+    receivers: { layoutHash: r.layoutHash, defHash: r.defHash, inputs: bakeInputs(def, reader.sets, assetUrl(`decor/${def.id}.glb.gz`).split('?v=')[1] ?? null), table: r.table },
   };
   reader.dispose();
   const json = JSON.stringify(scene);

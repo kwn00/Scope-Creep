@@ -5,6 +5,6 @@
 export { RenderPipeline, supportsHdr, renderDirect, type FrameInfo, type PipelineStats, type DynamicSun } from './pipeline';
 export { DEFAULT_GRADE, type GradeParams } from './grade';
 export { installGBuffer } from './gbuffer';
-export type { LightVolume } from './passes/volumetric';
+export type { LightCone, LightVolume } from './passes/volumetric';
 export { QUALITY_PROFILES, qualityProfile, detectQuality, classifyGpu, isQuality, type QualityProfile } from './quality';
 export { QualityGovernor, DynamicResolution, MAX_FEATURE_LEVEL, type GovernorState } from './governor';

@@ -1,10 +1,10 @@
 /**
  * Screen-space reflections (high / ultra), half resolution.
  *
- *  trace    one ray per half-res texel, GGX-distributed around the mirror direction with blue noise,
- *           marched linearly in screen space with perspective-correct depth and a bisection refine.
- *           Returns the hit radiance from a mip chain (cone width from roughness × distance).
- *  resolve  plane- and roughness-aware 3×3 filter, then temporal accumulation reprojected through the
+ *  trace    one ray per half-res texel close to the mirror direction, marched in screen space with steps that
+ *           grow from one texel, perspective-correct depth and a bisection refine. Returns the hit radiance
+ *           from a mip chain (cone width from roughness × distance).
+ *  resolve  plane- and roughness-aware filter (3×3, plus a ring on satin surfaces), then temporal accumulation reprojected through the
  *           VIRTUAL image point (surface + hit distance), so reflections do not swim on the floor.
  *
  * Output is premultiplied by a confidence that falls to 0 at screen edges, for rays that come back to
@@ -40,6 +40,11 @@ ${NOISE_GLSL}
 vec2 project(vec3 p) { return (vec2(p.x * uP.x, p.y * uP.y) / -p.z - uPj) * 0.5 + 0.5; }
 float zAt(vec2 uv) { return texelFetch(tZ, clamp(ivec2(uv * uUvToHalf), ivec2(0), uHalfMax), 0).r; }
 
+vec3 posAt(ivec2 p) {
+  p = clamp(p, ivec2(0), uHalfMax);
+  return scViewPos(vec2(p) * uHalfMap.xy + uHalfMap.zw, texelFetch(tZ, p, 0).r, uProj);
+}
+
 void main() {
   oColor = vec4(0.0);
   oHit = vec4(0.0);
@@ -51,23 +56,29 @@ void main() {
   vec3 P = scViewPos(vec2(px) * uHalfMap.xy + uHalfMap.zw, z, uProj);
   vec3 V = normalize(P);
   vec3 N = scOctDecode(g.xy);
-  float NoV = clamp(dot(N, -V), 0.0, 1.0);
 
-  // GGX half vector, tail trimmed (keeps the noise filterable)
+  // A narrow core of the GGX lobe: the mip chain below supplies the width of the cone, so the rays only have
+  // to break up its regular pattern. Few, coherent rays make reflections that hold still.
   vec2 xi = scNoise2(gl_FragCoord.xy);
-  xi.y *= 0.72;
   float a = g.z * g.z;
-  float ct = sqrt((1.0 - xi.y) / (1.0 + (a * a - 1.0) * xi.y));
+  float yv = xi.y * 0.3;
+  float ct = sqrt((1.0 - yv) / (1.0 + (a * a - 1.0) * yv));
   float st = sqrt(max(0.0, 1.0 - ct * ct));
   float ph = 2.0 * SC_PI * xi.x;
   vec3 up = abs(N.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
   vec3 T = normalize(cross(up, N)), B = cross(N, T);
   vec3 H = normalize(T * (st * cos(ph)) + B * (st * sin(ph)) + N * ct);
   vec3 R = reflect(V, H);
-  if (dot(R, N) < 0.03) R = reflect(V, N);
+  // the true plane, from depth: a bump must not send the ray into the floor, where it would pick up the floor itself
+  vec3 xr = posAt(px + ivec2(1, 0)) - P, xl = P - posAt(px - ivec2(1, 0));
+  vec3 yr = posAt(px + ivec2(0, 1)) - P, yl = P - posAt(px - ivec2(0, 1));
+  vec3 Ng = normalize(cross(abs(xr.z) < abs(xl.z) ? xr : xl, abs(yr.z) < abs(yl.z) ? yr : yl));
+  if (!(dot(Ng, N) > 0.7)) Ng = N;
+  float lift = max(0.02, -0.5 * dot(V, Ng)) - dot(R, Ng);
+  if (lift > 0.0) R = normalize(R + Ng * lift);
 
   // clip the ray to the near plane and to the screen
-  vec3 O = P + N * (0.004 + 0.0016 * z);
+  vec3 O = P + Ng * 0.002;
   float L = uMaxDist;
   if (O.z + R.z * L > -uNear * 2.0) L = (-uNear * 2.0 - O.z) / R.z;
   vec3 E = O + R * L;
@@ -76,22 +87,31 @@ void main() {
   vec2 lim = vec2(abs(d.x) > 1e-6 ? ((d.x > 0.0 ? 1.0 : 0.0) - s0.x) / d.x : 1e6, abs(d.y) > 1e-6 ? ((d.y > 0.0 ? 1.0 : 0.0) - s0.y) / d.y : 1e6);
   float tMax = min(1.0, min(lim.x, lim.y));
   float lenPx = length(d * tMax * uUvToHalf);
-  if (lenPx < 1.0 || tMax <= 0.0) return;
+  if (lenPx < 0.7 || tMax <= 0.0) return;
   float k0 = 1.0 / -O.z, k1 = 1.0 / -E.z;
   float steps = min(float(STEPS), ceil(lenPx));
-  float jit = fract(xi.x * 7.0 + xi.y * 3.0);
+  // Steps grow geometrically from about one texel: exact where the ray leaves the surface (the foot of a wall, a
+  // chair leg), coarse far away. (e^gr - 1) / gr = texels per even step / first step, solved by iteration.
+  float per = max(lenPx / steps / 1.25, 1.0);
+  float gr = per < 1.02 ? 0.0 : log(1.0 + per * log(1.0 + per * (1.0 + log(per))));
+  float gn = gr > 0.0 ? 1.0 / (exp(gr) - 1.0) : 0.0;
+  float jit = 0.4 + 0.6 * fract(xi.x * 7.0 + xi.y * 3.0);
+  float above = 0.004 + 0.0012 * z;
 
   float t = 0.0, tPrev = 0.0, zPrev = z;
   bool hit = false;
   for (int i = 0; i < STEPS; i++) {
     if (float(i) >= steps) break;
-    float u = (float(i) + jit + 0.15) / steps;
-    t = tMax * min(1.0, mix(u, u * u, 0.6));
+    float u = (float(i) + jit) / steps;
+    t = tMax * min(1.0, gr > 0.0 ? (exp(gr * u) - 1.0) * gn : u);
     vec2 uv = s0 + d * t;
     float zr = 1.0 / mix(k0, k1, t);
-    float dz = zr - zAt(uv);
-    float thick = uThickness + 0.012 * zr + max(0.0, abs(zr - zPrev));
-    if (dz > 0.0 && dz < thick) { hit = true; break; }
+    float zq = zAt(uv);
+    float dz = zr - zq;
+    if (dz > 0.0 && dz < uThickness + 0.012 * zr + abs(zr - zPrev)) {
+      // the mirror itself is not in its own reflection: what is hit must stand above it or face another way
+      if (dot(scViewPos(uv, zq, uProj) - P, Ng) > above || dot(scOctDecode(texelFetch(tN, clamp(ivec2(uv * uUvToHalf), ivec2(0), uHalfMax), 0).xy), Ng) < 0.75) { hit = true; break; }
+    }
     tPrev = t;
     zPrev = zr;
   }
@@ -104,16 +124,17 @@ void main() {
   vec2 uv = s0 + d * t;
   float zr = 1.0 / mix(k0, k1, t);
   float zs = zAt(uv);
-  if (abs(zr - zs) > uThickness + 0.02 * zr) return;
+  float gap = abs(zr - zs) / (uThickness + 0.02 * zr);
+  if (gap > 1.0) return;
   vec4 gh = texelFetch(tN, clamp(ivec2(uv * uUvToHalf), ivec2(0), uHalfMax), 0);
-  if (gh.z >= 0.0 && dot(scOctDecode(gh.xy), R) > 0.2) return; // back of something
 
   vec3 Q = scViewPos(uv, zs, uProj);
   float dist = length(Q - P);
-  vec2 e = smoothstep(vec2(0.0), vec2(0.09, 0.12), min(uv, 1.0 - uv));
-  float conf = e.x * e.y;
+  vec2 e = smoothstep(vec2(0.0), vec2(0.12, 0.15), min(uv, 1.0 - uv));
+  float conf = e.x * e.y * (1.0 - smoothstep(0.6, 1.0, gap));
+  if (gh.z >= 0.0) conf *= 1.0 - smoothstep(0.0, 0.3, dot(scOctDecode(gh.xy), R)); // back of something
   conf *= 1.0 - smoothstep(0.55, 0.95, dot(R, -V));                       // towards the camera
-  conf *= 1.0 - smoothstep(0.7, 1.0, dist / uMaxDist);
+  conf *= 1.0 - smoothstep(0.6, 1.0, dist / uMaxDist);
   conf *= 1.0 - smoothstep(uRough.x, uRough.y, g.z);
 
   // cone footprint in half-res pixels at the hit
@@ -159,18 +180,24 @@ void main() {
 
   vec4 sum = vec4(0.0), m1 = vec4(0.0), m2 = vec4(0.0);
   float wsum = 0.0, hit = 0.0, hsum = 0.0;
-  // dense 3×3 + four rotated outer taps for blurry surfaces. (A 3×3 with gaps would let the finest noise
-  // through untouched: neighbours would not share a single sample.)
-  int taps = g.z < 0.12 ? 9 : 13;
-  for (int i = 0; i < 13; i++) {
+  // dense 3×3 + a ring for blurry surfaces, wider the rougher they are: the edge between "seen on screen" and
+  // "taken from the probe" dissolves instead of cutting through the floor. (A 3×3 with gaps would let the finest
+  // noise through untouched: neighbours would not share a single sample.)
+  int taps = g.z < 0.1 ? 9 : 17;
+  float ring = mix(1.0, 2.0, smoothstep(0.12, 0.35, g.z));
+  for (int i = 0; i < 17; i++) {
     if (i >= taps) break;
-    int x = i < 9 ? i % 3 - 1 : (i == 9 ? 2 : i == 10 ? -1 : i == 11 ? -2 : 1);
-    int y = i < 9 ? i / 3 - 1 : (i == 9 ? 1 : i == 10 ? 2 : i == 11 ? -1 : -2);
+    int x = i % 3 - 1, y = i / 3 - 1;
+    if (i >= 9) {
+      float an = (float(i - 9) + 0.25) * 0.7853982;
+      x = int(round(cos(an) * 2.4 * ring));
+      y = int(round(sin(an) * 2.4 * ring));
+    }
     ivec2 q = clamp(px + ivec2(x, y), ivec2(0), uHalfMax);
     vec4 c = texelFetch(tTrace, q, 0);
     vec4 gn = texelFetch(tN, q, 0);
     vec3 Q = scViewPos(vec2(q) * uHalfMap.xy + uHalfMap.zw, texelFetch(tZ, q, 0).r, uProj);
-    float w = (x == 0 && y == 0) ? 1.0 : off * (i >= 9 ? 0.35 : (x == 0 || y == 0) ? 0.75 : 0.5);
+    float w = (x == 0 && y == 0) ? 1.0 : off * (i >= 9 ? 0.45 : (x == 0 || y == 0) ? 0.75 : 0.5);
     w *= max(0.0, 1.0 - abs(dot(N, Q - P)) * k);
     w *= pow(max(dot(N, scOctDecode(gn.xy)), 0.0), 24.0) * step(0.0, gn.z);
     w *= max(0.0, 1.0 - abs(gn.z - g.z) * 5.0);

@@ -14,6 +14,7 @@ import { preloadDecorMaterials, setDecorQuality } from './decor';
 export {
   applyBoxUVs, defaultUvScale, getMaterial, getMaterialQuality, levelMaterials, levelTextureSets, materialCastsShadow, materialStats,
   preloadMaterials, preloadMaterialsAsync, setMaterialQuality,
+  collectFinishes, faceFinish, finishMaterial, finishTextureSets, releaseTextures,
 } from './materials';
 export { setTextureLodBias } from './pbr/surface';
 export { buildPropMesh, warmPropTemplates } from './props';

@@ -96,6 +96,7 @@ class Kit:
         self.overflow = [0.008] * 6  # allowed excess beyond the box without a note: +x −x +y −y +z −z
         self.gap = 0.02  # allowed distance between the model and its box (plants: more)
         self.crevice = 1.0
+        self.hangs = False  # nothing under the box: undersides are visible (registry.py)
         self.notes: list[str] = []
 
     # ── helpers ──────────────────────────────────────────────────────────────
@@ -306,9 +307,10 @@ class Kit:
         R = float(np.linalg.norm(size))
         for i in range(eyes):
             u = rng.normal(size=3)
-            u[1] = abs(u[1]) if i % 4 else 0.0
+            u[1] = (abs(u[1]) if not self.hangs or i % 2 else -abs(u[1])) if i % 4 else 0.0
             eye = u / np.linalg.norm(u) * (R / 2 + (0.15 + 0.35 * (i % 5)) * max(R, 0.4))
-            eye[1] = max(eye[1], self.y0 + 0.03)
+            if not self.hangs:
+                eye[1] = max(eye[1], self.y0 + 0.03)
             D = rng.uniform(-0.5, 0.5, (rays, 3)) * size - eye
             D /= np.linalg.norm(D, axis=1)[:, None]
             for dr in D.tolist():
@@ -329,7 +331,7 @@ class Kit:
         points (every ~3.5 cm, right up to the edges) sees out of the model: thin slits count."""
         lo, hi = self.bounds()
         lo, hi = lo - 1e-3, hi + 1e-3
-        floor = self.y0
+        floor = self.y0 - (4.0 if self.hangs else 0.0)
         dirs = _hemisphere(rays)
         turns = [(math.cos(2.399963 * j), math.sin(2.399963 * j)) for j in range(64)]
         seen = self._seen_from_outside(bvh)

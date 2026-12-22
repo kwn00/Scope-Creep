@@ -9,7 +9,17 @@
   {"name": "c-entry", "pos": [0, 0, -23.2], "yaw": 0, "pitch": 2},
   {"name": "c-back", "pos": [0.5, 0, -28.4], "yaw": 170, "pitch": -4},
   {"name": "l-lobby", "pos": [-5.6, 0, -26.6], "yaw": 90, "pitch": 0},
-  {"name": "reception-win", "pos": [0.6, 0, 4.4], "yaw": 90, "pitch": 4}
+  {"name": "reception-win", "pos": [0.6, 0, 4.4], "yaw": 90, "pitch": 4},
+  {"name": "hero-reception", "pos": [3.7, 0, 6.9], "yaw": 38, "pitch": -4},
+  {"name": "hero-desk", "pos": [0.4, 0, 6.6], "yaw": -52, "pitch": -4},
+  {"name": "hero-aisle", "pos": [0.5, 0, -1.4], "yaw": 5, "pitch": 1},
+  {"name": "hero-collab", "pos": [1.7, 0, -12.8], "yaw": -52, "pitch": -3},
+  {"name": "hero-cubicle", "pos": [-4.3, 0, -9.4], "yaw": 38, "pitch": -12},
+  {"name": "hero-ceo", "pos": [-2.6, 0, -23.4], "yaw": -24, "pitch": -5},
+  {"name": "hero-trophies", "pos": [-1.0, 0, -26.2], "yaw": 62, "pitch": -4},
+  {"name": "hero-lift", "pos": [-5.75, 0, -28.7], "yaw": 110, "pitch": -2},
+  {"name": "macro-kit", "pos": [4.05, 0, 3.75], "yaw": -62, "pitch": -28},
+  {"name": "macro-mug", "pos": [2.45, 0, -26.9], "yaw": -115, "pitch": -36}
 ],
 "sc-102": [
   {"name": "g-up", "pos": [0, 0, 4.0], "yaw": 0, "pitch": 22},

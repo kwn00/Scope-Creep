@@ -2,7 +2,7 @@
  * The look of a lighting preset, as data (presets live in src/art/environment.ts). Spread DEFAULT_GRADE
  * and override: every field has a sensible default, and `__scopeDev.game.debugGrade({...})` tries values live.
  */
-import type { ToneMapName } from './tonemap';
+import { LOOK, type ToneMapName } from './tonemap';
 
 export interface GradeParams {
   // ── exposure ──
@@ -22,13 +22,21 @@ export interface GradeParams {
   /** White balance, −1 (cooler) … 1 (warmer), and −1 (greener) … 1 (more magenta). */
   temperature: number;
   tint: number;
+  /**
+   * Chromatic adaptation to the light around the camera (FrameInfo.illuminant), 0 … 1: a cream wall under warm
+   * bounce light reads as a white wall. Eases over a second or two when the player changes rooms.
+   */
+  adapt: number;
   /** Shadows / mids / highlights in display space; neutral = [0,0,0], [1,1,1], [1,1,1]. */
   lift: readonly [number, number, number];
   gamma: readonly [number, number, number];
   gain: readonly [number, number, number];
-  /** 0 = linear, 1 = full smoothstep S-curve (applied in sRGB). */
+  /** Slope in stops around `pivot` (scene value after exposure), 1 = none. Luminance only, see tonemap.ts. */
   contrast: number;
-  /** 1 = unchanged. */
+  pivot: number;
+  /** Local contrast: how far a pixel is pushed away from the brightness of its surroundings, 0 … 0.5. */
+  clarity: number;
+  /** 1 = unchanged; scene-linear, before the curve. */
   saturation: number;
   /** Multipliers for shadows / highlights (split tone). '#ffffff' = neutral. */
   shadowTint: string;
@@ -77,8 +85,12 @@ export interface GradeParams {
   /** Brightness of ray-marched sun shafts (high / ultra), 0 = off; anisotropy 0 (even) … 0.8 (towards the sun). */
   shafts: number;
   shaftAnisotropy: number;
-  /** Gain of the baked light volume in the haze (soft pools under lamps). */
+  /** Gain of the baked light volume in the haze (soft pools and cones under lamps). */
   volumeGlow: number;
+  /** Low-lying mist (high / ultra): layer from `floor` up to `height` metres above it; density 1 = clearly visible. */
+  mist: { floor: number; height: number; density: number; color: string } | null;
+  /** Dust motes in beams of light (high / ultra), 0 = none. */
+  dust: number;
 }
 
 export const DEFAULT_GRADE: GradeParams = {
@@ -89,11 +101,14 @@ export const DEFAULT_GRADE: GradeParams = {
   curve: 'filmic',
   temperature: 0,
   tint: 0,
+  adapt: 0.6,
   lift: [0, 0, 0],
   gamma: [1, 1, 1],
   gain: [1, 1, 1],
-  contrast: 0.12,
-  saturation: 1.05,
+  contrast: LOOK.contrast,
+  pivot: LOOK.pivot,
+  clarity: 0.18,
+  saturation: LOOK.saturation,
   shadowTint: '#ffffff',
   highlightTint: '#ffffff',
   vignette: 0.22,
@@ -111,11 +126,13 @@ export const DEFAULT_GRADE: GradeParams = {
   aoThin: 0.12,
   ssr: 1,
   ssrRoughness: [0.26, 0.5],
-  ssrDistance: 16,
+  ssrDistance: 28,
   haze: null,
   shafts: 1,
   shaftAnisotropy: 0.45,
   volumeGlow: 1,
+  mist: null,
+  dust: 1,
 };
 
 type M3 = readonly number[]; // row-major
@@ -142,3 +159,19 @@ export function whiteBalance(temperature: number, tint: number): number[] {
   const grey = 0.2126 * (m[0] + m[1] + m[2]) + 0.7152 * (m[3] + m[4] + m[5]) + 0.0722 * (m[6] + m[7] + m[8]);
   return m.map((v) => v / grey);
 }
+
+/** The same kind of matrix for the eye's adaptation to `illuminant` (linear RGB), `amount` 0 … 1. */
+export function adaptation(illuminant: readonly [number, number, number], amount: number): number[] {
+  const cones = (c: readonly number[]): number[] => [0, 1, 2].map((r) => Math.max(1e-6, RGB_TO_LMS[r * 3] * c[0] + RGB_TO_LMS[r * 3 + 1] * c[1] + RGB_TO_LMS[r * 3 + 2] * c[2]));
+  const y = 0.2126 * illuminant[0] + 0.7152 * illuminant[1] + 0.0722 * illuminant[2];
+  const lms = cones(illuminant);
+  const white = cones([y, y, y]);
+  // no lamp is ever adapted away completely: at most two thirds of a stop per cone
+  const d = lms.map((v, k) => 2 ** Math.max(-0.66, Math.min(0.66, Math.log2(white[k] / v) * amount)));
+  const m = mul(LMS_TO_RGB, mul([d[0], 0, 0, 0, d[1], 0, 0, 0, d[2]], RGB_TO_LMS));
+  const grey = 0.2126 * (m[0] + m[1] + m[2]) + 0.7152 * (m[3] + m[4] + m[5]) + 0.0722 * (m[6] + m[7] + m[8]);
+  return m.map((v) => v / grey);
+}
+
+/** Row-major 3×3 product. */
+export const mul3 = mul;

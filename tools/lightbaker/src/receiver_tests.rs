@@ -209,3 +209,82 @@ fn a_plate_under_a_glass_cover_is_lit_through_it() {
         assert!(l > 0.75, "{:?} {l}", t.p);
     }
 }
+
+/// L0 of the four vertices of mesh `k`, averaged.
+fn vertex_light(s: &Scene, k: usize) -> f32 {
+    let w = World::new(s);
+    let l = Lights::new(&w, &s.lights);
+    let cache = Cache::build(&w, &l, 20_000, 96, 48);
+    let tr = Tracer { w: &w, lights: &l, cache: Some(&cache), near: 0.35, max_depth: 8 };
+    let vol = volume::bake(s, &w, &tr, 64);
+    let total = s.meshes.iter().filter(|m| m.role == Role::Vertex).map(|m| m.vertex_offset + m.pos.len()).max().unwrap();
+    let b = vertex::bake(s, &w, &tr, &vol, &VertexCfg { base: 512, max: 1024, ratio: 0.75, error: 0.02, smooth: false }, total, &|_| {});
+    let m = &s.meshes[k];
+    (0..m.pos.len()).map(|v| b.l0[m.vertex_offset + v].lum()).sum::<f32>() / m.pos.len() as f32
+}
+
+/// A square metre held up horizontally in light that comes from above only; its receiving side looks down.
+fn held_up(t: f32, thick: Option<f32>) -> Scene {
+    let mut paper = mat("paper", 0.6, 0.0);
+    paper.translucency = t;
+    let mut s = scene(vec![paper]);
+    s.sky = Sky { zenith: V3::ONE, horizon: V3::ONE, ground: V3::ZERO, map: Some((1, 2, vec![V3::ONE, V3::ZERO])) };
+    match thick {
+        None => s.meshes.push(quad(Role::Vertex, v3(-0.5, 1.0, -0.5), v3(0.5, 1.0, -0.5), v3(0.5, 1.0, 0.5), v3(-0.5, 1.0, 0.5), 0)),
+        Some(d) => {
+            let c = cube(Role::Occluder, v3(-0.5, 1.0, -0.5), v3(0.5, 1.0 + d, 0.5), 0, false);
+            // the lower face is the receiver, the rest closes the body
+            let mut low = quad(Role::Vertex, c.pos[12], c.pos[13], c.pos[14], c.pos[15], 0);
+            low.name = "low".into();
+            let mut rest = c;
+            rest.idx.drain(6..8);
+            rest.mat.drain(6..8);
+            s.meshes.push(low);
+            s.meshes.push(rest);
+        }
+    }
+    s
+}
+
+#[test]
+fn light_comes_through_paper_but_not_through_a_cushion() {
+    let opaque = vertex_light(&held_up(0.0, None), 0);
+    let sheet = vertex_light(&held_up(0.4, None), 0);
+    let shell = vertex_light(&held_up(0.4, Some(0.004)), 0);
+    let solid = vertex_light(&held_up(0.4, Some(0.3)), 0);
+    // the sky map is bilinear: a little of the bright half also arrives from below
+    assert!((sheet - (0.6 * opaque + 0.4)).abs() < 0.09, "{opaque} {sheet}");
+    assert!((shell - sheet).abs() < 0.05, "{sheet} {shell}");
+    assert!((solid - opaque).abs() < 0.05, "{opaque} {solid}");
+}
+
+#[test]
+fn a_curtain_passes_light_into_the_room() {
+    // closed white room with one opening; a curtain hangs in it
+    let build = |t: f32| {
+        let mut cloth = mat("curtain", 0.7, 0.0);
+        cloth.translucency = t;
+        cloth.two_sided = true;
+        let mut s = scene(vec![mat("white", 0.7, 0.0), cloth]);
+        s.sky = Sky { zenith: V3::ONE, horizon: V3::ONE, ground: V3::ONE, map: None };
+        s.lm = JLightmap { width: 48, height: 48 };
+        let mut room = cube(Role::Occluder, v3(-2.0, 0.0, -2.0), v3(2.0, 3.0, 2.0), 0, true);
+        // leave out the wall at +x and the floor (the floor is the receiver)
+        room.idx.drain(6..8);
+        room.mat.drain(6..8);
+        room.idx.drain(0..2);
+        room.mat.drain(0..2);
+        s.meshes.push(room);
+        s.meshes.push(chart(floor(-2.0, 2.0, -2.0, 2.0, 0.0, 0), 48.0, [3.0, 3.0], [41.0, 41.0]));
+        s.meshes.push(quad(Role::Occluder, v3(1.99, 0.0, -2.0), v3(1.99, 0.0, 2.0), v3(1.99, 3.0, 2.0), v3(1.99, 3.0, -2.0), 1));
+        s
+    };
+    let mean = |s: &Scene| {
+        let (lm, _) = run(s, &cfg());
+        lm.values.iter().map(|v| v.l0.lum()).sum::<f32>() / lm.values.len() as f32
+    };
+    let shut = mean(&build(0.0));
+    let glowing = mean(&build(0.4));
+    assert!(shut < 0.01, "{shut}");
+    assert!(glowing > 0.05, "{glowing}");
+}

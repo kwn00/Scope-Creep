@@ -90,7 +90,7 @@ const MODELS: Record<DecorKind, Model> = {
   pump: proxy, gasCylinders: proxy, oilDrum: proxy, workLight: proxy, floorFan: proxy, coolingUnit: proxy,
   labBench: proxy, warningBeacon: proxy, cctvCamera: proxy, stanchion: proxy, bodyScanner: proxy, xrayMachine: proxy,
   sideTable: proxy, pouf: proxy, phoneBooth: proxy, magazineRack: proxy, wallSconce: proxy, curtain: proxy,
-  banner: proxy, tree: proxy, greenWall: proxy, sculpture: proxy, mobile: proxy, cardCatalog: proxy,
+  banner: proxy, tree: proxy, greenWall: proxy, sculpture: proxy, landmark: proxy, mobile: proxy, cardCatalog: proxy,
   libraryLadder: proxy, globe: proxy, typewriter: proxy, trophyCase: proxy, podium: proxy, infoTotem: proxy,
   fountain: proxy, mannequin: proxy, filmLight: proxy, scaffold: proxy,
 };
@@ -121,7 +121,9 @@ export const DECOR_PROUD: Partial<Record<DecorKind, Proud>> = {
 };
 
 /** Kinds that use a label (others ignore it so templates stay shared). */
-const LABELLED: ReadonlySet<DecorKind> = new Set<DecorKind>(['monitor', 'laptop', 'tvScreen', 'exitSign', 'pictureFrame']);
+const LABELLED: ReadonlySet<DecorKind> = new Set<DecorKind>([
+  'monitor', 'laptop', 'tvScreen', 'exitSign', 'pictureFrame', 'sculpture', 'landmark', 'infoTotem', 'podium', 'globe', 'counter', 'reception', 'fridge',
+]);
 
 // ───────────────────────────── quality ─────────────────────────────
 let qualityOverride: Quality | null = null;

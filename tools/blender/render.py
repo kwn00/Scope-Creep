@@ -260,6 +260,8 @@ def to_object(name: str, bufs: list[Buffers], accent, clay=False):
     """Game space (Y up) → Blender (Z up)."""
     obs = []
     for b in bufs:
+        if b.slot.startswith('atlas:@'):
+            continue  # exists only with a level's label
         me = bpy.data.meshes.new(f'{name}:{b.slot}')
         P = b.position[:, [0, 2, 1]] * np.array([1, -1, 1], np.float32)
         Nn = b.normal[:, [0, 2, 1]] * np.array([1, -1, 1], np.float32)

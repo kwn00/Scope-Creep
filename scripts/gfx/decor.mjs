@@ -100,14 +100,16 @@ const reg = JSON.parse(listing.stdout.trim().split('\n').pop());
 const KDIR = path.join(BL, 'kinds');
 const shared = fs.readdirSync(KDIR).filter((f) => /^_(?!_).*\.py$/.test(f)).sort().map((f) => fs.readFileSync(path.join(KDIR, f), 'utf8')).join('\0');
 const src = new Map();
-const kindHash = (kind) => {
+/** Landmarks live in one file per level (tools/blender/landmarks), everything else in the file of its kind. */
+const own = (variant) => { const f = path.join(BL, 'landmarks', `l${Math.floor(variant / 10)}.py`); return fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : ''; };
+const kindHash = (kind, variant) => {
   const d = reg.kinds[kind];
   if (!d) return null;
   if (!src.has(d.file)) src.set(d.file, fs.readFileSync(path.join(KDIR, d.file), 'utf8'));
-  return sha(String(reg.version), src.get(d.file), shared, String(d.rev));
+  return sha(String(reg.version), src.get(d.file), shared, String(d.rev), ...(kind === 'landmark' ? [own(variant)] : []));
 };
 const seedOf = (key) => parseInt(sha(key).slice(0, 7), 16);
-const hashOf = (t) => { const h = kindHash(t.kind); return h && sha(h, t.key); };
+const hashOf = (t) => { const h = kindHash(t.kind, t.variant); return h && sha(h, t.key); };
 
 // ───────────────────────────── GLB reading (reuse of unchanged templates) ─────────────────────────────
 
@@ -407,7 +409,7 @@ for (const l of levels) {
   outFiles.push(f);
   const inst = [...l.need.values()].reduce((s, t) => { const p = tpls.find((x) => x.key === t.key); return p ? [s[0] + p.tris * t.count, s[1] + p.verts * t.count, s[2] + t.count] : s; }, [0, 0, 0]);
   const top = tpls.map((t) => [t.key, t.verts]).sort((a, b) => b[1] - a[1])[0];
-  console.log(`${l.id}: ${tpls.length}/${l.need.size} templates, ${mb(glb.length)}${glb.length > 3e6 ? ' (OVER the 3 MB budget)' : ''}, placed ${inst[2]}/${l.items} items = ${(inst[0] / 1000).toFixed(0)}k tris, ${(inst[1] / 1000).toFixed(0)}k vertices${stale ? `, ${stale} stale` : ''}  (heaviest ${top[0]}: ${top[1]} vertices)`);
+  console.log(`${l.id}: ${tpls.length}/${l.need.size} templates, ${mb(glb.length)}${glb.length > 5e6 ? ' (OVER the 5 MB budget)' : ''}, placed ${inst[2]}/${l.items} items = ${(inst[0] / 1000).toFixed(0)}k tris, ${(inst[1] / 1000).toFixed(0)}k vertices${stale ? `, ${stale} stale` : ''}  (heaviest ${top[0]}: ${top[1]} vertices)`);
 }
 
 // ───────────────────────────── manifest ─────────────────────────────

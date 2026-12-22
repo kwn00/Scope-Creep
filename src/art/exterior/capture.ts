@@ -7,6 +7,9 @@
  * only ever sampled by view direction at ~1 texel per screen pixel, so magnification/minification
  * stay near 1:1 whatever the window's distance. No depth buffer on the cube.
  *
+ * With `distance` a second cube (R16F) stores 1 / distance: windows use it to shift the city with the player
+ * (real parallax) and to know what is sky (0), so that clouds can move across it.
+ *
  * Fallback (no EXT_color_buffer_float): sRGB8 storage at half scale (`scale` = 2), and the caller
  * keeps the flat background colour (three skips tone mapping for sRGB backgrounds).
  */
@@ -14,6 +17,8 @@ import * as THREE from 'three';
 
 export interface CubeSlot {
   rt: THREE.WebGLCubeRenderTarget;
+  /** 1 / distance from the capture point (m), 0 = sky; null: tier without parallax. */
+  dist: THREE.WebGLCubeRenderTarget | null;
   size: number;
   /** HDR storage (R11G11B10F). */
   hdr: boolean;
@@ -34,11 +39,12 @@ function floatRT(renderer: THREE.WebGLRenderer): boolean {
 }
 
 /** The renderer's exterior cube (reused across levels; re-allocated only when the size changes). */
-export function cubeSlot(renderer: THREE.WebGLRenderer, size: number): CubeSlot {
+export function cubeSlot(renderer: THREE.WebGLRenderer, size: number, distance: boolean): CubeSlot {
   const cur = slots.get(renderer);
-  if (cur && cur.size === size) return cur;
-  cur?.rt.dispose();
   const hdr = floatRT(renderer);
+  if (cur && cur.size === size && !!cur.dist === (distance && hdr)) return cur;
+  cur?.rt.dispose();
+  cur?.dist?.dispose();
   const rt = new THREE.WebGLCubeRenderTarget(size, {
     format: hdr ? THREE.RGBFormat : THREE.RGBAFormat,
     type: hdr ? THREE.UnsignedInt101111Type : THREE.UnsignedByteType,
@@ -51,7 +57,16 @@ export function cubeSlot(renderer: THREE.WebGLRenderer, size: number): CubeSlot 
   });
   rt.texture.name = 'sc:exteriorCube';
   rt.texture.userData.shared = true;
-  const slot: CubeSlot = { rt, size, hdr, scale: hdr ? 1 : 2, key: '' };
+  let dist: THREE.WebGLCubeRenderTarget | null = null;
+  if (distance && hdr) {
+    dist = new THREE.WebGLCubeRenderTarget(size, {
+      format: THREE.RedFormat, type: THREE.HalfFloatType, colorSpace: THREE.NoColorSpace, depthBuffer: false, stencilBuffer: false,
+      generateMipmaps: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
+    });
+    dist.texture.name = 'sc:exteriorDistance';
+    dist.texture.userData.shared = true;
+  }
+  const slot: CubeSlot = { rt, dist, size, hdr, scale: hdr ? 1 : 2, key: '' };
   slots.set(renderer, slot);
   return slot;
 }
@@ -61,11 +76,12 @@ export function releaseCube(renderer: THREE.WebGLRenderer): void {
   const s = slots.get(renderer);
   if (!s) return;
   s.rt.dispose();
+  s.dist?.dispose();
   slots.delete(renderer);
 }
 
 // ───────────────────────────── copy pass ─────────────────────────────
-let copy: { scene: THREE.Scene; cam: THREE.OrthographicCamera; mat: THREE.ShaderMaterial } | null = null;
+let copy: { scene: THREE.Scene; cam: THREE.OrthographicCamera; mesh: THREE.Mesh; mat: THREE.ShaderMaterial; depth: THREE.ShaderMaterial } | null = null;
 function copyPass(): NonNullable<typeof copy> {
   if (copy) return copy;
   const geo = new THREE.BufferGeometry();
@@ -92,11 +108,34 @@ function copyPass(): NonNullable<typeof copy> {
     depthWrite: false,
     toneMapped: false,
   });
+  const depth = new THREE.ShaderMaterial({
+    name: 'ext:distanceCopy',
+    // uTile: offset and size of the tile on the face, both in -1 … 1 units
+    uniforms: { tDepth: { value: null }, uTile: { value: new THREE.Vector4() }, uRange: { value: new THREE.Vector2() } },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+    fragmentShader: /* glsl */ `
+      precision highp sampler2D;
+      uniform sampler2D tDepth;
+      uniform vec4 uTile;
+      uniform vec2 uRange;
+      varying vec2 vUv;
+      void main() {
+        float d = texture2D(tDepth, vUv).r;
+        float z = uRange.x * uRange.y / (uRange.y - d * (uRange.y - uRange.x));
+        float inv = 1.0 / (z * length(vec3(uTile.xy + vUv * uTile.zw, 1.0)));
+        gl_FragColor = vec4(d >= 1.0 || inv < 1.0 / 24000.0 ? 0.0 : inv, 0.0, 0.0, 1.0);
+      }`,
+    depthTest: false,
+    depthWrite: false,
+    toneMapped: false,
+  });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.frustumCulled = false;
   const scene = new THREE.Scene();
   scene.add(mesh);
-  copy = { scene, cam: new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1), mat };
+  copy = { scene, cam: new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1), mesh, mat, depth };
   return copy;
 }
 
@@ -121,6 +160,7 @@ export function captureCube(renderer: THREE.WebGLRenderer, scene: THREE.Scene, s
     depthBuffer: true,
     generateMipmaps: false,
   });
+  if (slot.dist) tmp.depthTexture = new THREE.DepthTexture(tile, tile, THREE.FloatType);
   const cubeCam = new THREE.CubeCamera(opts.near, opts.far, slot.rt);
   cubeCam.position.copy(opts.eye);
   cubeCam.coordinateSystem = renderer.coordinateSystem;
@@ -168,6 +208,20 @@ export function captureCube(renderer: THREE.WebGLRenderer, scene: THREE.Scene, s
           renderer.setRenderTarget(slot.rt, face);
           renderer.autoClear = false;
           renderer.render(cp.scene, cp.cam);
+          if (slot.dist) {
+            const u = cp.depth.uniforms;
+            u.tDepth.value = tmp.depthTexture;
+            const w = (2 * tile) / size;
+            (u.uTile.value as THREE.Vector4).set(-1 + (2 * ox) / size, -1 + (2 * (size - oy - tile)) / size, w, w);
+            (u.uRange.value as THREE.Vector2).set(opts.near, opts.far);
+            slot.dist.viewport.copy(slot.rt.viewport);
+            slot.dist.scissor.copy(slot.rt.scissor);
+            slot.dist.scissorTest = true;
+            cp.mesh.material = cp.depth;
+            renderer.setRenderTarget(slot.dist, face);
+            renderer.render(cp.scene, cp.cam);
+            cp.mesh.material = cp.mat;
+          }
         }
       }
       cam.clearViewOffset();
@@ -176,6 +230,13 @@ export function captureCube(renderer: THREE.WebGLRenderer, scene: THREE.Scene, s
     slot.rt.viewport.set(0, 0, size, size);
     slot.rt.scissor.set(0, 0, size, size);
     slot.rt.scissorTest = false;
+    if (slot.dist) {
+      slot.dist.viewport.set(0, 0, size, size);
+      slot.dist.scissor.set(0, 0, size, size);
+      slot.dist.scissorTest = false;
+    }
+    cp.depth.uniforms.tDepth.value = null;
+    cp.mesh.material = cp.mat;
     renderer.setRenderTarget(prev.rt, prev.face, prev.mip);
     renderer.autoClear = prev.autoClear;
     renderer.xr.enabled = prev.xr;
@@ -183,6 +244,7 @@ export function captureCube(renderer: THREE.WebGLRenderer, scene: THREE.Scene, s
     renderer.shadowMap.needsUpdate = prev.shadowNeeds;
     renderer.setClearColor(prev.clear, prev.clearAlpha);
     cp.mat.uniforms.tSrc.value = null;
+    tmp.depthTexture?.dispose();
     tmp.dispose();
   }
   return work;

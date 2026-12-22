@@ -30,6 +30,9 @@ pub struct JMaterial {
     pub transmission: [f32; 3],
     #[serde(default)]
     pub two_sided: bool,
+    /// Share of the light that leaves a thin sheet on its other side (leaf, paper, lamp shade).
+    #[serde(default)]
+    pub translucency: f32,
 }
 #[derive(Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -78,6 +81,8 @@ pub struct JLight {
     pub angle: Option<f32>,
     pub penumbra: Option<f32>,
     pub radius: Option<f32>,
+    /// Shape of a spot's beam (lights.rs Profile).
+    pub profile: Option<String>,
 }
 #[derive(Deserialize, Clone, Debug)]
 pub struct JVolume {
@@ -133,6 +138,7 @@ pub struct Mat {
     pub emissive: V3,
     pub trans: V3,
     pub two_sided: bool,
+    pub translucency: f32,
     pub class: Class,
 }
 
@@ -272,6 +278,7 @@ impl Scene {
                     emissive: V3::from(m.emissive).max(V3::ZERO),
                     trans,
                     two_sided: m.two_sided,
+                    translucency: m.translucency.clamp(0.0, 0.6),
                     class: if m.name == "skyWindow" {
                         Class::Portal
                     } else if trans.max_comp() > 1e-3 {
@@ -320,7 +327,13 @@ pub struct World {
     pub bvh: Bvh,
     pub sky: Sky,
     pub sun: Sun,
+    /// Per triangle: how light gets through. Negative: it does not; 0: single sheet; else the thickness (m) of a
+    /// thin shell whose other surface lies that far behind.
+    pub thru: Vec<f32>,
 }
+
+/// Translucent things thicker than this are solid (a cushion made of the same cloth as a curtain).
+const THIN: f32 = 0.03;
 
 /// Longest edge (m) of emitting triangles after subdivision: the light tree can then favour near parts.
 const EMITTER_EDGE: f32 = 1.3;
@@ -362,7 +375,47 @@ impl World {
         let gn = tris.iter().map(|t| (t[1] - t[0]).cross(t[2] - t[0]).norm()).collect();
         let class = mat.iter().map(|&k| mats[k as usize].class).collect();
         let bvh = Bvh::new(&tris, class);
-        World { tris, gn, mat, src, mats, bvh, sky: scene.sky.clone(), sun: scene.sun, pairs }
+        let mut w = World { tris, gn, mat, src, mats, bvh, sky: scene.sky.clone(), sun: scene.sun, pairs, thru: Vec::new() };
+        w.thru = w.measure_sheets();
+        w
+    }
+
+    /// What lies behind every translucent triangle?
+    fn measure_sheets(&self) -> Vec<f32> {
+        use rayon::prelude::*;
+        (0..self.tris.len())
+            .into_par_iter()
+            .map(|i| {
+                let m = &self.mats[self.mat[i] as usize];
+                if m.translucency <= 0.0 || m.class != Class::Opaque {
+                    return -1.0;
+                }
+                if m.two_sided {
+                    return 0.0;
+                }
+                let t = &self.tris[i];
+                let n = -self.gn[i];
+                let (mut sheet, mut shell, mut sum) = (0, 0, 0.0);
+                for b in [[0.34, 0.33, 0.33], [0.8, 0.1, 0.1], [0.1, 0.8, 0.1], [0.1, 0.1, 0.8]] {
+                    let p = t[0] * b[0] + t[1] * b[1] + t[2] * b[2];
+                    let mut f = crate::bvh::Filters::new();
+                    let h = self.bvh.trace(p + n * 2e-4, n, 0.0, 4.0, &mut f);
+                    if !h.some() || (h.front && h.t > THIN) {
+                        sheet += 1; // air behind it
+                    } else if !h.front && h.t <= THIN {
+                        shell += 1; // comes out of the other surface of a thin shell
+                        sum += h.t;
+                    } // else: a solid, or something lies right behind it
+                }
+                if sheet >= 3 {
+                    0.0
+                } else if shell >= 3 {
+                    (sum / shell as f32).max(1e-4)
+                } else {
+                    -1.0
+                }
+            })
+            .collect()
     }
     #[inline(always)]
     pub fn material(&self, tri: u32) -> &Mat {
@@ -391,7 +444,7 @@ fn merge_back_to_back(tris: &mut Vec<[V3; 3]>, mat: &mut Vec<u16>, src: &mut Vec
         };
         let g = |t: &[V3; 3]| (t[1] - t[0]).cross(t[2] - t[0]);
         let (a, b) = (&mats[mat[i] as usize], &mats[mat[j] as usize]);
-        if a.class != b.class || (a.emissive - b.emissive).len() > 1e-3 || mats.len() >= 65535 {
+        if a.class != b.class || a.translucency != b.translucency || (a.emissive - b.emissive).len() > 1e-3 || mats.len() >= 65535 {
             continue;
         }
         drop[i] = true;

@@ -90,6 +90,15 @@ export interface BakedLightDef {
   /** Spot half-angle in degrees (default 40) and soft edge 0..1 (default 0.5). */
   angle?: number;
   penumbra?: number;
+  /** Spot: visible beam in the haze, multiplier (default 1; 0 = none). Needs tier high. Scales with the haze density. */
+  beam?: number;
+  /**
+   * Spot: how the light spreads, like the photometric file of a real luminaire. 'flood' (default) even with a soft
+   * edge · 'spot' bright core, wide faint skirt · 'scallop' wall washer: crisp arched edge with a bright rim ·
+   * 'par' two-stage beam of a theatre can · 'bulkhead' caged lamp: bars and a dark centre · 'ring' halo ·
+   * 'gobo' broken by leaves · 'blinds' striped by slats. Lights of any level are baked: no runtime cost.
+   */
+  profile?: 'flood' | 'spot' | 'scallop' | 'par' | 'bulkhead' | 'ring' | 'gobo' | 'blinds';
   /** Emitter radius for soft shadows (point / spot), default 0.06 m. */
   radius?: number;
 }
@@ -104,7 +113,34 @@ export interface VisualDef {
   panels?: number;
   exposure?: number;
   volumetric?: number;
+  /** Look of the picture, relative to the lighting preset (src/art/environment.ts applyGrade). Never needs a new bake. */
+  grade?: GradeDef;
   lights?: BakedLightDef[];
+  /** Architecture on top of the solids (docs/ARCH_KIT.md): static, never collides, lit by and lighting the bake. */
+  arch?: ArchDef[];
+}
+
+/** Per-level grade: everything is optional and relative to the lighting preset; 1 (or 0, or absent) changes nothing. */
+export interface GradeDef {
+  /** Multipliers: tonal contrast around mid grey, colour saturation, glow of bright things, corner darkening. */
+  contrast?: number;
+  saturation?: number;
+  bloom?: number;
+  vignette?: number;
+  /** White balance, -1 (cooler) … 1 (warmer), and -1 (greener) … 1 (more magenta). */
+  warmth?: number;
+  tint?: number;
+  /** Tint of the dark / bright parts (css, near white: '#dfe6ff'). Replaces the preset's. */
+  shadows?: string;
+  highlights?: string;
+  /** How far the eye adapts to coloured light: 0 = orange light stays orange … 1 = a white wall is always white. */
+  adapt?: number;
+  /** Air: density is a multiplier; `falloff` per metre of height above `base`. */
+  haze?: { density?: number; color?: string; base?: number; falloff?: number };
+  /** Low-lying mist: top of the layer above `floor` (m), density (1 = clearly visible) and colour (css). */
+  mist?: { floor?: number; height?: number; density?: number; color?: string };
+  /** Dust motes in beams of light, multiplier (0 = none). */
+  dust?: number;
 }
 
 export type LightingPreset = 'office' | 'evening' | 'basement' | 'atrium';
@@ -140,6 +176,338 @@ export type FinishName =
 
 /** `tint` multiplies (sRGB css); `scale` stretches the pattern (1 = life size); `turn` rotates it. */
 export type Finish = FinishName | { name: FinishName; tint?: string; scale?: number; turn?: 0 | 90 };
+
+// ───────────────────────────── architecture kit (docs/ARCH_KIT.md; built by src/game/arch) ─────────────────────────────
+/** Interior box of a room: x0, y0 (floor), z0, x1, y1 (ceiling), z1. Wall pieces sit on its faces. */
+export type ArchBox = [number, number, number, number, number, number];
+export type WallSide = 'n' | 's' | 'e' | 'w';
+
+/** Decor slots (docs/GRAPHICS.md §7) a modelled part can be made of. */
+export type ArchSlot =
+  | 'paint' | 'gloss' | 'plastic' | 'rubber' | 'oak' | 'walnut' | 'birch' | 'ply' | 'metal' | 'steel' | 'chrome' | 'brass'
+  | 'felt' | 'fabric' | 'velvet' | 'leather' | 'marble' | 'stone' | 'concrete' | 'cork' | 'perf';
+/**
+ * Material of a part: a slot or a finish, with an optional colour: 'brass', 'paint#22313a', 'walnut#c9a27e',
+ * 'marbleGreen'. The colour multiplies (wood, metal and stone are coloured already) and costs no draw call.
+ */
+export type ArchMat = ArchSlot | FinishName | `${ArchSlot | FinishName}#${string}`;
+
+/** Light given off by a piece. `flux`: a 0.6 × 1.2 m ceiling panel gives 17; per metre for strips, per lamp else. */
+export interface ArchGlow {
+  color?: string;
+  /** Light in the bake (0 = decoration only). Every light has a sensible default. */
+  flux?: number;
+  /** How bright the lamp itself looks (display white = 1), default 5. */
+  look?: number;
+}
+
+/** Wall pieces: which part of a wall. Openings, wall ends and signs are left out by themselves. */
+export interface OnWall {
+  box: ArchBox;
+  wall: WallSide;
+  /** From / to along the wall, world coordinates (x on n / s, z on e / w). Default: all of it. */
+  s?: Vec2;
+  /** From / to above the floor of the box (m). Default: floor to ceiling. */
+  y?: Vec2;
+}
+
+export type MouldingProfile =
+  // at the floor
+  | 'skirt' | 'skirtTall' | 'skirtRound' | 'skirtSteel' | 'skirtShadow'
+  // on the wall
+  | 'dadoRail' | 'pictureRail' | 'bullnose' | 'cap' | 'bumper' | 'line' | 'ledge'
+  // under the ceiling
+  | 'cornice' | 'corniceSmall' | 'corniceDeco' | 'corniceStep' | 'shadowGap' | 'angle';
+
+export type ArchDef =
+  // ── walls
+  /**
+   * Cladding field: puts a finish on the wall itself (exact lightmap). `size` divides it into boards or slabs
+   * with real joints (`gap`), a thickness and bevelled edges; without `size` it is one flush surface.
+   */
+  | (OnWall & {
+      kind: 'field'; finish: Finish;
+      /** Width × height of a panel (stretched a little to fit); 0 = undivided in that direction. */
+      size?: Vec2;
+      bond?: 'stack' | 'running';
+      /** Joint width (default 0.006) and how far the panels stand off the wall (default 0.012, 0 = flush). */
+      gap?: number; thick?: number;
+      /** What shows in the joints: a metal strip or a dark shadow (default). */
+      joint?: ArchMat;
+      /** Strip around the field and its openings. */
+      edge?: ArchMat;
+      /** Mirror every second panel (book-matched stone, veneer). */
+      book?: boolean;
+      /** Colours (css, multiply) used panel by panel instead of the finish's tint. */
+      tints?: string[];
+    })
+  /** Slats, battens, flutes, fins as true geometry on a backing. */
+  | (OnWall & {
+      kind: 'slats'; mat: ArchMat;
+      shape?: 'square' | 'round' | 'vee' | 'flute';
+      dir?: 'v' | 'h';
+      /** Centre distance (default 0.06), width (default 0.6 × pitch) and depth (default 0.028; ≤ 0.03 below 2.4 m). */
+      pitch?: number; width?: number; depth?: number;
+      /** Backing behind the slats (default: dark felt). `false`: the wall. */
+      back?: ArchMat | false;
+      /** Every n-th gap is a light strip. */
+      glow?: ArchGlow & { every: number };
+      /** Slow wave in the depth (0..1). */
+      wave?: number;
+      edge?: ArchMat;
+    })
+  /** Framed joinery: stiles, rails and panels in rows from the bottom up. */
+  | (OnWall & {
+      kind: 'panelling'; mat: ArchMat;
+      style?: 'raised' | 'flat' | 'bead' | 'moulded' | 'padded';
+      /** Heights of the rows (relative; default one row). */
+      rows?: number[];
+      /** Panel width aimed at (default 0.9) and width of the frame (default 0.09). */
+      pitch?: number; stile?: number;
+      /** Material of the infill (default `mat`), of the bead around it, of the cap. */
+      infill?: ArchMat; bead?: ArchMat; cap?: ArchMat | false;
+    })
+  /** A profile run along the wall: skirtings, rails, cornices. Interrupted by openings, mitred in the corners. */
+  | (OnWall & {
+      kind: 'moulding'; profile: MouldingProfile; mat: ArchMat;
+      /** Height of the lower edge above the floor (default: where the profile belongs). */
+      at?: number;
+      /** Scale of the profile (default 1). */
+      size?: number;
+    })
+  /** Hidden LED behind a timber, plaster or metal pelmet; washes the ceiling (`up`) or the wall. */
+  | (OnWall & { kind: 'cove'; mat: ArchMat; drop?: number; out?: number; up?: boolean; glow?: ArchGlow })
+  /** Pilasters, piers, buttresses, steel posts. */
+  | (OnWall & {
+      kind: 'piers'; mat: ArchMat;
+      style?: 'flat' | 'fluted' | 'panel' | 'steelH' | 'brick' | 'deco';
+      /** Centres (world, along the wall) or a rhythm that keeps clear of openings. */
+      at?: number[]; every?: number;
+      w?: number; d?: number;
+      base?: ArchMat | false; capital?: ArchMat | false;
+    })
+  /** Recess cut into the wall (the collider stays flush), lined, lit, with shelves. */
+  | (OnWall & {
+      kind: 'niche'; at: number; w: number;
+      depth?: number;
+      mat?: ArchMat; back?: Finish; shelves?: number;
+      frame?: ArchMat; glow?: ArchGlow | false; glass?: boolean;
+    })
+  /** Acoustic tiles in a pattern. */
+  | (OnWall & {
+      kind: 'tiles'; pattern: 'square' | 'hex' | 'triangle' | 'diamond' | 'plank' | 'arc' | 'scale';
+      colors: string[]; mat?: ArchSlot;
+      size?: number; thick?: number;
+      /** Share of tiles that is there (default 1; less = a loose edge) and how colours spread. */
+      fill?: number; mix?: 'random' | 'bands' | 'fade'; seed?: number;
+    })
+  /** Drilled board with pegs and small shelves. */
+  | (OnWall & { kind: 'pegboard'; mat?: ArchMat; pegs?: ArchMat; pitch?: number; shelves?: number; seed?: number })
+  /** Casing around doors and windows, instead of the automatic frame. */
+  | (OnWall & {
+      kind: 'surround'; style: 'steel' | 'timber' | 'bronze' | 'civic' | 'stone' | 'brick' | 'deco';
+      mat?: ArchMat;
+      to?: 'doors' | 'windows' | 'all';
+      /** Only the opening nearest to this place (world, along the wall). */
+      at?: number;
+      w?: number;
+      /** Window sill (default: like the casing). */
+      sill?: ArchMat;
+    })
+  /** Glazing bars, transoms, frosted or reeded bands on windows and glass partitions. */
+  | (OnWall & {
+      kind: 'glazing'; mat: ArchMat; at?: number;
+      cols?: number; rows?: number; transom?: number; bar?: number;
+      /** Band of frosted glass, heights above the floor. */
+      frost?: Vec2; reeded?: Vec2;
+      /** Coloured panes. */
+      tints?: string[];
+    })
+  /** Metal grille in front of or in an opening (bank counter, service window, shaft): `s` and `y` give its size. */
+  | (OnWall & {
+      kind: 'grille'; mat: ArchMat; style?: 'bars' | 'lattice' | 'deco';
+      pitch?: number;
+      /** Middle of the bars, metres out of the wall (default 0.018; negative: inside the opening). */
+      z?: number;
+    })
+  /** Lamps on a wall. `at` = centres, or `every` metres. */
+  | (OnWall & {
+      kind: 'wallLight'; type: 'bulkhead' | 'batten' | 'washer' | 'picture' | 'globe' | 'updown' | 'strip';
+      at?: number[]; every?: number; h: number;
+      w?: number; mat?: ArchMat; glow?: ArchGlow; vertical?: boolean;
+    })
+  // ── painted
+  /** Shapes and big type, painted on: crisp, lit like the wall, slightly worn. */
+  | {
+      kind: 'graphic';
+      box: ArchBox;
+      /** Where: walls, floor, ceiling. Without `eye` one face, with `eye` all that the picture falls on. */
+      on: WallSide | 'floor' | 'ceiling' | Array<WallSide | 'floor' | 'ceiling'>;
+      /** Origin of the drawing (m): along the wall / above the floor; floor and ceiling: x, z. */
+      at?: Vec2;
+      /** Turns floor and ceiling drawings (degrees; 0: the top of the letters points north). */
+      turn?: number;
+      scale?: number;
+      shapes: ArchShape[];
+      /** 'paint' (default) or 'surface': colour in the finish of the wall itself (brick, concrete). */
+      mode?: 'paint' | 'surface';
+      /** 0 crisp … 1 half gone. Default 0.15. */
+      wear?: number;
+      /**
+       * Anamorphic: the drawing stands upright in the air, `look` metres in front of `eye` (world), and is
+       * projected from there onto every face of `on`, columns and solids in between included.
+       */
+      eye?: Vec3; look?: Vec3;
+    }
+  // ── ceilings
+  /** Coffered ceiling: a dropped plane with deep openings. */
+  | {
+      kind: 'coffers'; box: ArchBox; mat: ArchMat;
+      shape?: 'rect' | 'round' | 'octagon';
+      /** Openings across x and z. */
+      grid: Vec2;
+      /** Width of the ribs (default 0.3), depth ≤ 0.6 (default 0.28), steps in the sides. */
+      rib?: number; depth?: number; steps?: 1 | 2 | 3;
+      /** Finish of the ceiling inside. */
+      field?: Finish;
+      /** Hidden light around each opening, or a visible ring. */
+      glow?: ArchGlow & { type?: 'cove' | 'ring' };
+      /** Rosette, or a bead of another material around the opening. */
+      bead?: ArchMat;
+    }
+  /** Panels hanging free: rectangles, rounds, clouds. */
+  | {
+      kind: 'rafts'; box: ArchBox; mat: ArchMat; edge?: ArchMat;
+      /** x, z, width, depth (round: diameter in width) of every raft. */
+      rafts: Array<[number, number, number, number]>;
+      round?: boolean; drop?: number; thick?: number; glow?: ArchGlow;
+    }
+  /** Slats under the ceiling; `vault` bends the field into a barrel (sides that much lower). */
+  | {
+      kind: 'ceilingSlats'; box: ArchBox; mat: ArchMat;
+      along: 'x' | 'z';
+      pitch?: number; width?: number; depth?: number; drop?: number; vault?: number;
+      back?: ArchMat | false;
+      /** Every n-th slat is a light line. */
+      glow?: ArchGlow & { every: number };
+    }
+  /** Acoustic baffles on wires. */
+  | {
+      kind: 'baffles'; box: ArchBox; along: 'x' | 'z'; colors: string[];
+      pitch?: number; h?: number; thick?: number; drop?: number; len?: number; gapLen?: number;
+      shape?: 'straight' | 'wave' | 'peak' | 'round'; mat?: ArchSlot;
+    }
+  /** Open grid. */
+  | { kind: 'cells'; box: ArchBox; mat: ArchMat; cell?: number; depth?: number; drop?: number; blade?: number; back?: ArchMat | false }
+  /** Beams, joists, purlins. */
+  | {
+      kind: 'beams'; box: ArchBox; mat: ArchMat; along: 'x' | 'z';
+      at?: number[]; every?: number; w?: number; h?: number; drop?: number;
+      type?: 'timber' | 'concrete' | 'steelI' | 'steelC';
+      brackets?: ArchMat;
+    }
+  /** Roof trusses. `h` = depth, hanging from `drop` below the ceiling. */
+  | {
+      kind: 'trusses'; box: ArchBox; mat: ArchMat; span: 'x' | 'z';
+      type?: 'king' | 'queen' | 'warren' | 'tube';
+      at?: number[]; every?: number; h?: number; drop?: number; size?: number; steel?: ArchMat; purlins?: number;
+    }
+  /** Trapezoidal metal deck. */
+  | { kind: 'deck'; box: ArchBox; mat: ArchMat; along: 'x' | 'z'; pitch?: number; depth?: number }
+  /** Crane rail with trolley and hook. */
+  | { kind: 'crane'; box: ArchBox; mat: ArchMat; along: 'x' | 'z'; at: number; trolley?: number; hook?: number; drop?: number; text?: string }
+  // ── services
+  /** Ducts, pipes, trays, conduits and light strings along a path. */
+  | {
+      kind: 'run'; type: 'duct' | 'ductRect' | 'pipe' | 'tray' | 'conduit' | 'festoon';
+      path: Vec3[]; mat?: ArchMat;
+      /** Radius of round ones, width × height of the others. */
+      r?: number; size?: Vec2;
+      /** Pipes side by side: number and distance. */
+      n?: number; pitch?: number; mats?: ArchMat[];
+      /** Height of the ceiling the hangers go up to; without it: no hangers. */
+      hang?: number;
+      /** Flanges, valves (m along the path), outlets every so many metres, code bands. */
+      valves?: number[]; outlets?: number; band?: string;
+      /** Cables in a tray, bulbs on a string. */
+      cables?: string[]; glow?: ArchGlow; bulbs?: number; sag?: number;
+    }
+  // ── lamps under the ceiling
+  | {
+      kind: 'pendants'; box: ArchBox;
+      type: 'linear' | 'ring' | 'globe' | 'cluster' | 'dome' | 'cylinder' | 'cone' | 'disc' | 'sputnik';
+      /** x, z of every lamp (y: `drop` from the ceiling to its lower edge). */
+      at: Vec2[];
+      size?: number; drop?: number; along?: 'x' | 'z';
+      mat?: ArchMat; cord?: ArchMat; glow?: ArchGlow;
+      /** cluster: number of globes. */
+      n?: number; seed?: number;
+    }
+  /** Lighting track with spots that point at `aim`. Combine with `spotLights()` from src/levels/arch.ts. */
+  | { kind: 'track'; box: ArchBox; from: Vec2; to: Vec2; aim: Vec3[]; mat?: ArchMat; drop?: number; glow?: ArchGlow }
+  /** Luminous strip or panel flush in a ceiling, wall or floor: LED seams, light slots, glowing skylight strips. */
+  | {
+      kind: 'strip'; box: ArchBox; on: 'floor' | 'ceiling' | WallSide;
+      /** Pairs of points (x, z; on walls: along, height). */
+      lines: Array<[number, number, number, number]>;
+      /** Width, height of the trough (default: nearly flush). */
+      w?: number; h?: number; mat?: ArchMat; glow?: ArchGlow;
+    }
+  // ── floors
+  /** Finish on (parts of) the floor or the ceiling: all of it, `rects`, or a `border` [distance from the walls, width]. */
+  | {
+      kind: 'floor'; box: ArchBox; finish: Finish; on?: 'floor' | 'ceiling';
+      /** x0, z0, x1, z1. */
+      rects?: Array<[number, number, number, number]>;
+      border?: Vec2;
+      /** Strip along the edges. */
+      edge?: ArchMat; edgeW?: number;
+    }
+  /** Flush inlays: strips of brass or stone, medallions, patterns that lead the eye. */
+  | {
+      kind: 'inlay'; box: ArchBox; mat: ArchMat;
+      pattern: 'grid' | 'border' | 'rays' | 'perspective' | 'compass' | 'rings' | 'lines' | 'medallion';
+      /** Centre / vanishing point (x, z). */
+      at?: Vec2;
+      size?: number; pitch?: number | Vec2; w?: number; n?: number;
+      /** Second and third material (compass, medallion). */
+      mat2?: ArchMat; mat3?: ArchMat;
+      lines?: Array<[number, number, number, number]>;
+    }
+  /** Drains, floor boxes, thresholds. */
+  | { kind: 'floorItem'; box: ArchBox; type: 'drain' | 'channel' | 'box' | 'threshold' | 'mat'; at: Array<[number, number, number, number]>; mat?: ArchMat }
+  // ── columns, corners
+  /** Angles on the outer corners of walls and columns in the box (all, or the ones nearest to `at`). */
+  | { kind: 'corners'; box: ArchBox; mat: ArchMat; at?: Vec2[]; h?: number; leg?: number }
+  /** Cladding for square columns (solids up to 1.3 m wide): all in the box, or the ones nearest to `at`. */
+  | {
+      kind: 'columns'; box: ArchBox; mat: ArchMat;
+      style?: 'jacket' | 'slats' | 'fluted' | 'tile' | 'bands' | 'panel';
+      at?: Vec2[]; h?: number;
+      base?: ArchMat | false; capital?: ArchMat | false; trim?: ArchMat;
+      bands?: Array<{ y: Vec2; mat: ArchMat }>;
+    };
+
+/** Drawing primitives of a `graphic`, metres, x to the right, y up (as seen by the reader). */
+export type ArchShape = {
+  color: string;
+  /** Metallic or lit paint instead of matt. */
+  mat?: ArchMat;
+} & (
+  | { t: 'rect'; x: number; y: number; w: number; h: number; turn?: number; r?: number }
+  | { t: 'circle'; x: number; y: number; r: number; /** Ring: inner radius. */ hole?: number; /** Degrees, 0 = +x, counter-clockwise. */ arc?: Vec2 }
+  | { t: 'poly'; pts: Vec2[] }
+  | { t: 'line'; pts: Vec2[]; w: number; r?: number; closed?: boolean; dash?: Vec2 }
+  | { t: 'arrow'; x: number; y: number; len: number; w: number; turn?: number }
+  | { t: 'hazard'; x: number; y: number; w: number; h: number; pitch?: number }
+  | {
+      t: 'text'; text: string; x: number; y: number;
+      /** Height of the capitals. */
+      h: number;
+      align?: 'l' | 'c' | 'r'; weight?: number; width?: number; track?: number; turn?: number;
+      style?: 'solid' | 'stencil' | 'triple' | 'outline';
+    }
+);
 
 export interface PropDef {
   id: string;            // unique within level
@@ -213,7 +581,21 @@ export interface SignDef {
   size: Vec2;              // width, height (m)
   text: Txt;
   style?: SignStyle;       // default 'memo'
+  /** Look only: what the sign is made of. Left out, it follows from style, size and text (src/art/signs.ts). */
+  finish?: SignFinish;
+  /** Look only: what holds it. */
+  mount?: SignMount;
+  /** Look only: colour (sRGB css) of the paper, enamel, plastic, painted letters, picture frame or neon tube. */
+  tint?: string;
 }
+
+export type SignFinish =
+  | 'letter' | 'legal' | 'sticky' | 'form' | 'tiled'        // memo: printed sheet, handwritten pad page, sticky note, form on a clipboard, A3 sheets taped together
+  | 'black' | 'oak' | 'walnut' | 'brass' | 'bare'           // poster: picture frame, or no frame at all
+  | 'steel' | 'enamel' | 'plastic' | 'painted'              // label and arrow (also 'brass'): plate, or paint straight on the wall
+  | 'smoked' | 'open';                                      // neon: smoked acrylic board, or tubes straight on the wall
+
+export type SignMount = 'pin' | 'tape' | 'clip' | 'magnet' | 'screws' | 'none';
 
 /** Invisible trigger volume that shows a HUD toast when the player enters it. */
 export interface HintDef {
@@ -288,7 +670,9 @@ export type StoryDecorKind =
   | 'tree' | 'greenWall'
   // story pieces
   | 'sculpture' | 'mobile' | 'cardCatalog' | 'libraryLadder' | 'globe' | 'typewriter' | 'trophyCase' | 'podium'
-  | 'infoTotem' | 'fountain' | 'mannequin' | 'filmLight' | 'scaffold';
+  | 'infoTotem' | 'fountain' | 'mannequin' | 'filmLight' | 'scaffold'
+  // one-off hero models of a single level: variant = level number × 10 + 0 … 9, tools/blender/landmarks
+  | 'landmark';
 
 export interface DecorDef {
   type: 'decor';

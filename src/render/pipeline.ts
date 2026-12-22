@@ -25,27 +25,34 @@
  *
  *   pass                    size     fetches/px   ≈ ms    samplers
  *   half depth/normal/col.  ½        3 + 4         0.15    3 / 1  (+ mip generation 0.1)
- *   AO 2×4 + blur           ½        18 + 20       0.6     3
- *   reflections             ½        ≤ 40 (glossy px only) + ≤ 55   0.9   5 / 6
+ *   AO 3×4, sun contact,    ½        24 + 8 + 20   0.8     3      (contact: only where the sun can reach)
+ *     blur
+ *   reflections             ½        ≤ 44 (glossy px only) + ≤ 68   1.0   5 / 6
  *   lighting composite      1        16            0.6     8
- *   volumetric 14 + blur    ½        15 + 28       0.8     3–4
+ *   volumetric 14 + blur    ½        15 + 28       0.8     3–5
+ *     lamp beams (≤ 8)      ½        0 (≈ 120 ALU per beam a ray meets) 0–0.35
+ *     mist                  ½        9             0–0.1
  *     apply                 1        9             0.25    3
+ *   dust motes              640 points             < 0.05  2 (vertex shader)
  *   glass reflections       panes    ≤ 26          0–0.4   2
  *   motion vectors          1        –             0–0.1   0
- *   temporal resolve        1        24–28         1.0     5
+ *   temporal resolve        1        25–29         1.0     6
  *   bloom 7 levels          ½ …      13 + 9        0.35    1
  *   exposure                1×1      55            0.01    2
- *   output                  1        9             0.45    4
- *                                                  ≈ 5.2 ms, + scene pass with 4 targets ≈ 3–4.5 ms
+ *   output                  1        13            0.5     5
+ *                                                  ≈ 5.6–6.4 ms, + scene pass with 4 targets ≈ 2–3.5 ms
+ *                                                  (pieces and levels of detail, chunks.ts: a quarter to a
+ *                                                  half of the triangles of the levels as they are built)
  */
 import * as THREE from 'three';
 import type { Quality } from '../types';
 import { FullScreen, makeTarget, projInfo, targetBytes } from './fullscreen';
 import { hasGBuffer, installGBuffer } from './gbuffer';
-import { DEFAULT_GRADE, type GradeParams } from './grade';
+import { adaptation, DEFAULT_GRADE, mul3, whiteBalance, type GradeParams } from './grade';
 import { noisePhase } from './noise';
 import { AOPass } from './passes/ao';
 import { BloomPass, ExposurePass } from './passes/bloom';
+import { DustPass } from './passes/dust';
 import { GlassPass } from './passes/glass';
 import { HalfPass } from './passes/half';
 import { LightingPass } from './passes/lighting';
@@ -53,7 +60,7 @@ import { OutputPass } from './passes/output';
 import { SSRPass } from './passes/ssr';
 import { TAAPass, jitterAt, jitterPhases } from './passes/taa';
 import { VelocityPass } from './passes/velocity';
-import { VolumetricPass, type LightVolume } from './passes/volumetric';
+import { VolumetricPass, type LightCone, type LightVolume } from './passes/volumetric';
 import { qualityProfile, type QualityProfile } from './quality';
 import './tonemap';
 
@@ -73,6 +80,10 @@ export interface FrameInfo {
   sun?: DynamicSun | null;
   /** Baked light volume: lights the haze (pools under lamps). */
   volume?: LightVolume | null;
+  /** Lamps whose beams show in the haze. */
+  cones?: readonly LightCone[];
+  /** Colour of the light around the camera (linear RGB): what the eye adapts to. */
+  illuminant?: readonly [number, number, number] | null;
   /** The camera jumped (teleport, respawn, level load): drop all history. Large jumps are detected anyway. */
   cut?: boolean;
   /** Return a fully converged frame: accumulates `?aa=N` (default 8) jittered sub-frames. */
@@ -122,9 +133,11 @@ function testSamples(): number {
   return 8;
 }
 
-const PASS_OF: Record<string, 'ssr' | 'glass' | 'volumetric' | 'ao' | 'velocity' | 'bloom' | 'fatal'> = {
+const NO_CONES: readonly LightCone[] = [];
+
+const PASS_OF: Record<string, 'ssr' | 'glass' | 'volumetric' | 'dust' | 'ao' | 'velocity' | 'bloom' | 'fatal'> = {
   'sc:ssrTrace': 'ssr', 'sc:ssrResolve': 'ssr', 'sc:halfColor': 'ssr', 'sc:glass': 'glass',
-  'sc:volumetric': 'volumetric', 'sc:volumetricBlur': 'volumetric', 'sc:volumetricApply': 'volumetric',
+  'sc:volumetric': 'volumetric', 'sc:volumetricBlur': 'volumetric', 'sc:volumetricApply': 'volumetric', 'sc:dust': 'dust',
   'sc:ao': 'ao', 'sc:aoBlur': 'ao', 'sc:velocity': 'velocity',
   'sc:bloomDown': 'bloom', 'sc:bloomPrefilter': 'bloom', 'sc:bloomUp': 'bloom',
   'sc:half': 'fatal', 'sc:lighting': 'fatal', 'sc:taa': 'fatal', 'sc:output': 'fatal', 'sc:exposure': 'fatal',
@@ -144,6 +157,7 @@ export class RenderPipeline {
   private readonly ao: AOPass | null;
   private readonly ssr: SSRPass | null;
   private readonly vol: VolumetricPass | null;
+  private readonly dust: DustPass | null;
   private readonly glass: GlassPass | null;
   private readonly lighting = new LightingPass();
   private readonly velocity: VelocityPass;
@@ -155,12 +169,17 @@ export class RenderPipeline {
   /** Sorts first among the transparent objects; its onBeforeRender runs the screen-space passes. */
   private readonly hook: THREE.Mesh;
   private grade: GradeParams = { ...DEFAULT_GRADE };
+  /** Light the eye is adapted to (chromaticity, luminance 1) and the grade's fixed white balance. */
+  private readonly adapted: [number, number, number] = [1, 1, 1];
+  private balance: number[] = whiteBalance(0, 0);
   private debugView = 0;
   private outW = 1;
   private outH = 1;
   private scale = 1;
   private featureLevel = 0;
   private frame = 0;
+  /** Seconds of rendered time, for drifting mist. */
+  private time = 0;
   private jitterIndex = 0;
   private readonly samples = testSamples();
   /** No usable history (first frame, resize, cut). */
@@ -188,6 +207,8 @@ export class RenderPipeline {
   private readonly camPos = new THREE.Vector3();
   private readonly prevPos = new THREE.Vector3();
   private readonly camDir = new THREE.Vector3();
+  private readonly sunDir = new THREE.Vector3();
+  private readonly sunView = new THREE.Vector4();
   private readonly prevDir = new THREE.Vector3();
   private readonly aoFade = new THREE.Vector2(45, 90);
   private prevInW = 1;
@@ -230,9 +251,10 @@ export class RenderPipeline {
     this.lit.texture.name = 'sc:lit';
 
     this.half = new HalfPass(float32, wantSsr);
-    this.ao = P.aoSlices > 0 ? new AOPass(P.aoSlices, P.aoSteps) : null;
+    this.ao = P.aoSlices > 0 ? new AOPass(P.aoSlices, P.aoSteps, P.contact) : null;
     this.ssr = wantSsr ? new SSRPass(P.ssrSteps, P.ssrRefine) : null;
     this.vol = P.volumetricSteps > 0 ? new VolumetricPass(P.volumetricSteps) : null;
+    this.dust = this.vol ? new DustPass() : null;
     this.glass = wantSsr ? new GlassPass(Math.min(24, P.ssrSteps)) : null;
     this.velocity = new VelocityPass(this.depth);
     this.bloom = P.bloomLevels > 0 ? new BloomPass(P.bloomLevels) : null;
@@ -296,6 +318,7 @@ export class RenderPipeline {
     this.grade = { ...DEFAULT_GRADE, ...g };
     const G = this.grade;
     this.output.configure(G, 0);
+    this.balance = whiteBalance(G.temperature, G.tint);
     this.bloom?.configure(G.bloomThreshold, G.bloomKnee, G.bloomScatter, G.halation, G.exposure);
     this.exposure.configure({ key: G.autoKey, maxEv: G.autoMaxEv, strength: G.autoStrength });
     this.ssr?.configure({ roughFade: [G.ssrRoughness[0], G.ssrRoughness[1]], maxDist: G.ssrDistance, thickness: 0.1, exposure: G.exposure });
@@ -362,6 +385,7 @@ export class RenderPipeline {
     const prevTarget = r.getRenderTarget();
     r.info.autoReset = false;
     if (camera.parent === null) camera.updateMatrixWorld();
+    this.time = (this.time + Math.min(dt, 0.1)) % 4000;
     this.detectCut(camera, dt, !!info.cut);
 
     if (info.testMode) {
@@ -382,6 +406,7 @@ export class RenderPipeline {
       jitterAt(this.jitterIndex++ % n, n, this.jitter);
       this.renderScene(scene, camera, info, false);
     }
+    this.adapt(info.illuminant ?? null, this.snapExposure ? 1 : 1 - Math.exp(-Math.min(dt, 0.1) * 1.4));
     this.finish(dt);
     this.reset = false;
     r.setRenderTarget(prevTarget);
@@ -471,15 +496,19 @@ export class RenderPipeline {
       this.vol.render(r, this.fs, this.lit, {
         z: this.half.z, gNormal: this.main.textures[1], proj: this.proj, halfMap: this.halfMap, camWorld: camera.matrixWorld, phase: this.phase,
         haze: this.grade.haze, settings: { sun: this.grade.shafts, anisotropy: this.grade.shaftAnisotropy, ambient: this.grade.volumeGlow },
-        sun: info.sun ?? null, volume: info.volume ?? null,
+        sun: info.sun ?? null, volume: info.volume ?? null, cones: info.cones ?? NO_CONES, mist: this.grade.mist, time: accumulate ? 0 : this.time,
       });
+    }
+
+    if (useVol && this.dust && info.sun?.light.visible && this.grade.dust > 0 && !this.failed.has('dust')) {
+      this.dust.render(r, camera, this.lit, { sun: info.sun, volume: info.volume ?? null, strength: this.grade.dust, time: accumulate ? 0 : this.time, height: h });
     }
 
     camera.projectionMatrix.copy(this.savedProj);
     camera.projectionMatrixInverse.copy(this.savedProjInv);
 
     this.taa.render(r, this.fs, {
-      current: this.lit, depth: this.depth,
+      current: this.lit, depth: this.depth, normal: this.main.textures[1],
       velocity: this.velocity.active ? this.velocity.target.texture : null,
       prevZ: this.halfHistory && !this.reset ? this.half.prevZ : null,
       prevInW: this.prevInW, prevInH: this.prevInH,
@@ -512,7 +541,12 @@ export class RenderPipeline {
     }
     if (useAO && this.ao) {
       this.ao.configure({ radius: this.grade.aoRadius, power: this.grade.aoPower, thin: this.grade.aoThin }, this.aoFade);
-      this.ao.render(r, this.fs, this.half.z, this.half.n, this.proj, this.halfMap, camera.projectionMatrix.elements[5], this.phase);
+      const sun = cur.info.sun;
+      if (sun && sun.light.visible && this.profile.contact && this.featureLevel < 3) {
+        this.sunDir.copy(sun.toSun).transformDirection(camera.matrixWorldInverse);
+        this.sunView.set(this.sunDir.x, this.sunDir.y, this.sunDir.z, 0.12);
+      } else this.sunView.set(0, 1, 0, 0);
+      this.ao.render(r, this.fs, this.half.z, this.half.n, this.proj, this.halfMap, camera.projectionMatrix, this.phase, this.sunView, w, h);
     }
     if (useSSR && this.ssr && this.half.color) {
       this.ssr.render(r, this.fs, {
@@ -530,6 +564,13 @@ export class RenderPipeline {
     // the lit target stays bound: the transparent objects that follow blend onto it
   }
 
+  /** Follow the colour of the light around the camera. */
+  private adapt(light: readonly [number, number, number] | null, blend: number): void {
+    const A = this.adapted;
+    const y = light ? 0.2126 * light[0] + 0.7152 * light[1] + 0.0722 * light[2] : 1;
+    for (let k = 0; k < 3; k++) A[k] += ((light && y > 1e-5 ? light[k] / y : 1) - A[k]) * blend;
+  }
+
   /** Everything after the temporal resolve. */
   private finish(dt: number): void {
     const r = this.renderer;
@@ -541,7 +582,7 @@ export class RenderPipeline {
       this.exposure.render(r, this.fs, this.bloom.meter, this.snapExposure ? 1 : 1 - Math.exp(-Math.min(dt, 0.1) * 2.2));
       this.snapExposure = false;
     }
-    this.output.render(r, this.fs, { frame: frame.texture, bloom: this.bloom ? this.bloom.texture : null, exposure: this.exposure.texture, width: this.outW, height: this.outH, phase: this.phase });
+    this.output.render(r, this.fs, { frame: frame.texture, bloom: this.bloom ? this.bloom.texture : null, exposure: this.exposure.texture, base: this.bloom?.base ?? null, white: mul3(this.balance, adaptation(this.adapted, this.grade.adapt)), width: this.outW, height: this.outH, phase: this.phase });
     if (this.debugView > 0) this.drawDebug();
   }
 
@@ -622,6 +663,7 @@ export class RenderPipeline {
     this.ao?.dispose();
     this.ssr?.dispose();
     this.vol?.dispose();
+    this.dust?.dispose();
     this.glass?.dispose();
     this.lighting.dispose();
     this.velocity.dispose();

@@ -7,6 +7,8 @@
  *   node scripts/gfx/textures.mjs --check              sizes and consistency of what is in public/gfx/tex
  *   node scripts/gfx/textures.mjs --gallery <out dir> [--mats wood,slot:fabric] [--views sphere,near,room,graze,far] [--q high]
  *                                                      renders the sets with the game's materials (SwiftShader)
+ *   node scripts/gfx/textures.mjs --gallery <out dir> --finishes brick,zellige@#2f7d6b,oakPlank^90 [--q high] [--views near,mid,far]
+ *                                                      architectural finishes: 0.4 m, 3 m and 12 m side by side
  *
  * Environment: TEX_PY    python with numpy, scipy, numba, Pillow
  *              TEX_WORK  scratch folder of the generators (default <tmp>/scope-creep-tex)
@@ -67,7 +69,15 @@ async function gallery(out) {
     page.on('console', (m) => { if (['error', 'warning'].includes(m.type())) errors.push(m.text()); });
     await page.goto(url);
     await page.waitForFunction(() => window.gallery, null, { timeout: 120000 });
-    for (const mat of mats) {
+    const finishes = opt('--finishes', null)?.split(',');
+    for (const finish of finishes ?? []) {
+      const vs = args.includes('--views') ? views : undefined;
+      await page.setViewportSize({ width: 720 * (vs?.length ?? 3), height: 620 });
+      const samplers = await page.evaluate((o) => window.gallery.finish(o), { finish, q, views: vs });
+      await page.screenshot({ path: path.join(out, `${finish.replace(/[^\w.-]/g, '_')}.jpg`), quality: 92, type: 'jpeg' });
+      console.log(`${finish}: max samplers so far ${samplers}`);
+    }
+    for (const mat of finishes ? [] : mats) {
       const files = [];
       let samplers = 0;
       for (const view of views) {

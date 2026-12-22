@@ -11,6 +11,9 @@
  */
 import * as THREE from 'three';
 
+/** Cloud-noise units after which the cloud map repeats. */
+const CLOUD_TILE = 8;
+
 export const ATMO = {
   uSunDir: { value: new THREE.Vector3(0, 1, 0) },
   uSkyZenith: { value: new THREE.Color() },
@@ -37,6 +40,8 @@ export const ATMO = {
   uCirrus: { value: 0.3 },
   /** 1 while rendering the sky-only PMREM: a dark city/ground below the horizon for reflections. */
   uPmremGround: { value: 0 },
+  /** 1 = cumulus in the sky dome (low tier, reflections of the city), 0 = left out: windows draw them moving. */
+  uCumulus: { value: 1 },
   /** x: extinction at street level (1/m), y: scale height (m). */
   uHaze: { value: new THREE.Vector2(1 / 6000, 900) },
 };
@@ -147,6 +152,7 @@ uniform vec3 uCloudShade;
 uniform vec2 uCloudOffset;
 uniform float uCirrus;
 uniform float uPmremGround;
+uniform float uCumulus;        // 0: drawn live by the windows (skyWindow, backdrop), not into the cube
 
 vec3 sunDisc(vec3 d) {
   float mu = dot(d, uSunDir);
@@ -184,6 +190,7 @@ vec4 cloudLayer(vec3 d, vec3 sky) {
     cc = mix(cc, sky, far2);
     outc = vec4(cc, ca * (1.0 - far2 * 0.6));
   }
+  if (uCumulus < 0.5) return outc;
   float t = uCloud.z / d.y;
   vec2 p = d.xz * t * uCloud.w + uCloudOffset;
   float dens = cloudDensity(p);
@@ -205,5 +212,138 @@ vec4 cloudLayer(vec3 d, vec3 sky) {
   outc.rgb = mix(outc.rgb, col, a);
   outc.a = outc.a + a * (1.0 - outc.a);
   return outc;
+}
+`;
+
+/** Tiling value-noise fbm, for the cloud map. */
+const MAP_FRAG = /* glsl */ `
+varying vec2 vUv;
+float h(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+float vn(vec2 p, float per) {
+  vec2 i = floor(p), f = fract(p), u = f * f * (3.0 - 2.0 * f);
+  vec2 a = mod(i, per), b = mod(i + 1.0, per);
+  return mix(mix(h(a), h(vec2(b.x, a.y)), u.x), mix(h(vec2(a.x, b.y)), h(b), u.x), u.y);
+}
+float fbm(vec2 p, float per, float seed) {
+  float s = 0.0, a = 0.5, n = 0.0;
+  for (int i = 0; i < 6; i++) { s += a * vn(p + seed, per); n += a; p *= 2.0; per *= 2.0; a *= 0.52; }
+  return s / n;
+}
+float ridge(vec2 p, float per, float seed) { // billows: cauliflower tops
+  float s = 0.0, a = 0.5, n = 0.0;
+  for (int i = 0; i < 5; i++) { float v = abs(vn(p + seed, per) * 2.0 - 1.0); s += a * (1.0 - v); n += a; p *= 2.0; per *= 2.0; a *= 0.5; }
+  return s / n;
+}
+void main() {
+  vec2 p = vUv * ${CLOUD_TILE.toFixed(1)};
+  vec2 w = vec2(fbm(p * 1.0, ${CLOUD_TILE.toFixed(1)}, 0.0), fbm(p * 1.0, ${CLOUD_TILE.toFixed(1)}, 19.0)) - 0.5;
+  float base = fbm(p + w * 0.9, ${CLOUD_TILE.toFixed(1)}, 5.0);
+  float bil = ridge(p * 2.0 + w * 1.5, ${(CLOUD_TILE * 2).toFixed(1)}, 3.0);
+  gl_FragColor = vec4(base, bil, 0.0, 1.0);
+}`;
+
+let cloudMap: { rt: THREE.WebGLRenderTarget; renderer: THREE.WebGLRenderer } | null = null;
+/** 1024² tiling cloud field: r = coverage noise, g = billows. Rendered once per renderer (5 ms). */
+export function cloudTexture(renderer: THREE.WebGLRenderer): THREE.Texture {
+  if (cloudMap && cloudMap.renderer === renderer) return cloudMap.rt.texture;
+  cloudMap?.rt.dispose();
+  const rt = new THREE.WebGLRenderTarget(1024, 1024, {
+    format: THREE.RGBAFormat, type: THREE.UnsignedByteType, depthBuffer: false, generateMipmaps: true,
+    minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping, anisotropy: 4,
+  });
+  rt.texture.name = 'sc:cloudMap';
+  rt.texture.userData.shared = true;
+  const mat = new THREE.ShaderMaterial({
+    name: 'ext:cloudMap',
+    vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+    fragmentShader: MAP_FRAG, depthTest: false, depthWrite: false, toneMapped: false,
+  });
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
+  quad.frustumCulled = false;
+  const scene = new THREE.Scene();
+  scene.add(quad);
+  const prev = renderer.getRenderTarget();
+  renderer.setRenderTarget(rt);
+  renderer.render(scene, new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1));
+  renderer.setRenderTarget(prev);
+  quad.geometry.dispose();
+  mat.dispose();
+  cloudMap = { rt, renderer };
+  return rt.texture;
+}
+
+/**
+ * What a ray from the player sees outside: the captured city shifted by the player's own position (parallax
+ * through the distance cube) and drifting cumulus in front of the captured sky. Shared by skyWindow and the
+ * backdrop behind real glass. Needs ATMO_PARS.
+ */
+export const OUTSIDE_PARS = /* glsl */ `
+uniform samplerCube uCube;
+uniform float uFlipX;
+#ifdef EXT_LIVE
+uniform highp samplerCube uDist;
+uniform vec3 uEye;             // where the city was captured (world)
+uniform sampler2D uCloudMap;
+uniform vec4 uCloud;           // coverage, opacity, altitude, noise scale
+uniform vec3 uCloudLit;
+uniform vec3 uCloudShade;
+uniform vec3 uCloudMove;       // offset (cloud space), brightness of the capture
+
+float cField(vec2 p) {
+  vec2 q = p / ${CLOUD_TILE.toFixed(1)};
+  vec2 m = texture2D(uCloudMap, q).rg;
+  float fine = texture2D(uCloudMap, q * 5.3 + 0.37).g;
+  return m.r + (m.g - 0.55) * 0.16 + (fine - 0.55) * 0.07;
+}
+vec4 cumulus(vec3 d, vec3 sky) {
+  if (d.y < 0.01) return vec4(0.0);
+  float t = uCloud.z / d.y;
+  vec2 p = d.xz * t * uCloud.w + uCloudMove.xy;
+  float thr = mix(0.7, 0.42, uCloud.x);
+  float f = cField(p);
+  float dens = smoothstep(thr, thr + 0.09, f);
+  if (dens <= 0.002) return vec4(0.0);
+  float ls = max(length(uSunDir.xz), 1e-3);
+  vec2 sd = uSunDir.xz / ls * min(1.0, 0.35 + ls);
+  // light: how much cloud lies towards the sun, how thick it is here
+  float s1 = smoothstep(thr, thr + 0.16, cField(p + sd * 0.10));
+  float s2 = smoothstep(thr, thr + 0.2, texture2D(uCloudMap, (p + sd * 0.3) / ${CLOUD_TILE.toFixed(1)}).r);
+  float thick = smoothstep(thr + 0.02, thr + 0.22, f);
+  float light = clamp(1.05 - 0.45 * s1 - 0.3 * s2 - 0.3 * thick, 0.0, 1.0);
+  // seen from below one looks at the flat, grey base; towards the horizon at the lit sides
+  light = mix(light, light * 0.72, smoothstep(0.35, 0.95, d.y));
+  float mu = dot(d, uSunDir);
+  vec3 col = mix(uCloudShade, uCloudLit, light);
+  col += uGlow * uGlowParams.x * (1.0 - dens) * (0.35 + 2.2 * atmoHG(mu, 0.75)) * 5.0;
+  col = mix(col, sky / max(uCloudMove.z, 1e-3), 0.12);
+  float far = 1.0 - exp(-t / 26000.0);
+  col = mix(col, sky / max(uCloudMove.z, 1e-3) * 1.04, far);
+  return vec4(col * uCloudMove.z, dens * uCloud.y * smoothstep(0.01, 0.06, d.y));
+}
+#endif
+
+vec3 outside(vec3 from, vec3 V) {
+  #ifdef EXT_LIVE
+    vec3 P = from - uEye;
+    vec3 d = V;
+    float w = textureCube(uDist, vec3(uFlipX * d.x, d.yz)).r;
+    // walk to the surface that is really seen from here: intersect the ray with the sphere of the current distance
+    float pd = dot(P, V), pp = dot(P, P);
+    for (int i = 0; i < 4; i++) {
+      if (w <= 0.0) { d = V; w = textureCube(uDist, vec3(uFlipX * V.x, V.yz)).r; break; }
+      float r = max(1.0 / w, 12.0);
+      float t = -pd + sqrt(max(pd * pd - pp + r * r, 0.0));
+      d = normalize(P + V * t);
+      w = textureCube(uDist, vec3(uFlipX * d.x, d.yz)).r;
+    }
+    vec3 col = textureCube(uCube, vec3(uFlipX * d.x, d.yz)).rgb;
+    if (w <= 0.0) {
+      vec4 c = cumulus(V, col);
+      col = mix(col, c.rgb, c.a);
+    }
+    return col;
+  #else
+    return textureCube(uCube, vec3(uFlipX * V.x, V.yz)).rgb;
+  #endif
 }
 `;

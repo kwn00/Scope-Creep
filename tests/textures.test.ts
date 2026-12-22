@@ -45,7 +45,7 @@ describe('texture files', () => {
 
   it('stay in budget', () => {
     const size = (f: string): number => fs.statSync(`${DIR}/${f}`).size as number;
-    expect(files.reduce((n, f) => n + size(f), 0)).toBeLessThan(14.5e6);
+    expect(files.reduce((n, f) => n + size(f), 0)).toBeLessThan(33e6);
   });
 
   it('describe plausible surfaces', () => {

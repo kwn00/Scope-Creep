@@ -87,20 +87,20 @@ export const LOOKS: Record<LightingPreset, ExteriorLook> = {
     cityLightMaxElevation: 44,
     fallbackSun: { elevation: 66, azimuth: 60 },
     sky: {
-      zenith: '#3874c2',
-      mid: '#78acdd',
-      horizon: '#c9dcea',
-      sunHorizon: '#e6ecee',
+      zenith: '#4a76ad',
+      mid: '#7ea6d0',
+      horizon: '#a9c7e2',
+      sunHorizon: '#d9e2e6',
       ground: '#9fb0bd',
-      intensity: 1.35,
+      intensity: 1.2,
       band: 4.5,
       glow: '#fff4dc',
-      glowStrength: 0.06,
-      glowG: 0.8,
+      glowStrength: 0.13,
+      glowG: 0.76,
     },
-    sun: { disc: '#fff6e2', discIntensity: 60, radius: 0.55, light: '#fff0dc', lightIntensity: 13 },
-    ambient: 0.85,
-    clouds: { coverage: 0.5, opacity: 0.95, altitude: 1600, scale: 1 / 2600, lit: '#ffffff', shade: '#a9b8cc', cirrus: 0.3 },
+    sun: { disc: '#fff6e2', discIntensity: 60, radius: 0.55, light: '#fff0dc', lightIntensity: 8.2 },
+    ambient: 0.95,
+    clouds: { coverage: 0.5, opacity: 0.95, altitude: 1600, scale: 1 / 2600, lit: '#fffdf8', shade: '#8fa3bf', cirrus: 0.3 },
     haze: { density: 1 / 9500, height: 850 },
     city: {
       litChance: 0,
@@ -109,11 +109,11 @@ export const LOOKS: Record<LightingPreset, ExteriorLook> = {
       eyeAboveStreet: 46,
       downtownDist: 700,
       downtownBearing: 0,
-      wallTint: '#fffaf2',
+      wallTint: '#efe7da',
       lowNeighbours: true,
       river: { dist: 400, bearing: 0, width: 170 },
     },
-    window: { exposure: 1.0, tint: '#eef6f6', reflect: '#f4efe6', reflectStrength: 0.08, sunBoost: 1 },
+    window: { exposure: 1.0, tint: '#f4f6f3', reflect: '#f4efe6', reflectStrength: 0.08, sunBoost: 1 },
   },
   // golden hour: low warm sun, peach horizon, violet zenith, pink belt opposite; city lights coming on
   evening: {
@@ -189,20 +189,20 @@ export const LOOKS: Record<LightingPreset, ExteriorLook> = {
     cityLightMaxElevation: 50,
     fallbackSun: { elevation: 62, azimuth: 58 },
     sky: {
-      zenith: '#3a77c6',
-      mid: '#76addf',
-      horizon: '#cde0ee',
-      sunHorizon: '#e8eeef',
+      zenith: '#4b79b1',
+      mid: '#7fa8d3',
+      horizon: '#abc9e4',
+      sunHorizon: '#dbe4e8',
       ground: '#a4b6c2',
-      intensity: 1.4,
+      intensity: 1.2,
       band: 4.8,
       glow: '#fff3da',
-      glowStrength: 0.07,
-      glowG: 0.8,
+      glowStrength: 0.13,
+      glowG: 0.76,
     },
-    sun: { disc: '#fff6e2', discIntensity: 60, radius: 0.55, light: '#fff1dd', lightIntensity: 13.5 },
-    ambient: 0.85,
-    clouds: { coverage: 0.46, opacity: 0.95, altitude: 1700, scale: 1 / 2500, lit: '#ffffff', shade: '#a7b9cf', cirrus: 0.35 },
+    sun: { disc: '#fff6e2', discIntensity: 60, radius: 0.55, light: '#fff1dd', lightIntensity: 8.4 },
+    ambient: 0.95,
+    clouds: { coverage: 0.46, opacity: 0.95, altitude: 1700, scale: 1 / 2500, lit: '#fffdf8', shade: '#8ea4c0', cirrus: 0.35 },
     haze: { density: 1 / 10000, height: 900 },
     city: {
       litChance: 0,
@@ -211,11 +211,11 @@ export const LOOKS: Record<LightingPreset, ExteriorLook> = {
       eyeAboveStreet: 18,
       downtownDist: 160,
       downtownBearing: 0,
-      wallTint: '#fffaf2',
+      wallTint: '#efe7da',
       lowNeighbours: false,
       river: null,
     },
-    window: { exposure: 1.0, tint: '#eef6f6', reflect: '#f4efe6', reflectStrength: 0.07, sunBoost: 1 },
+    window: { exposure: 1.0, tint: '#f4f6f3', reflect: '#f4efe6', reflectStrength: 0.07, sunBoost: 1 },
   },
 };
 
@@ -236,13 +236,15 @@ export interface TierSettings {
   farThin: number;
   /** skyWindow shader extras (reflections, dirt). */
   windowFx: boolean;
+  /** Parallax (distance cube) and moving clouds. */
+  live: boolean;
 }
 
 export const TIERS: Record<Quality, TierSettings> = {
-  low: { size: 512, tile: 512, samples: 4, shadow: 0, radius: 2600, trees: 0.35, cars: 0.3, roofDetail: 0.4, farThin: 2, windowFx: false },
-  medium: { size: 1024, tile: 1024, samples: 4, shadow: 2048, radius: 3600, trees: 0.7, cars: 0.6, roofDetail: 0.7, farThin: 1, windowFx: true },
-  high: { size: 1280, tile: 640, samples: 4, shadow: 4096, radius: 4600, trees: 1, cars: 1, roofDetail: 1, farThin: 1, windowFx: true },
-  ultra: { size: 2048, tile: 1024, samples: 4, shadow: 4096, radius: 6000, trees: 1.4, cars: 1.5, roofDetail: 1.3, farThin: 1, windowFx: true },
+  low: { size: 512, tile: 512, samples: 4, shadow: 0, radius: 2600, trees: 0.35, cars: 0.3, roofDetail: 0.4, farThin: 2, windowFx: false, live: false },
+  medium: { size: 1024, tile: 1024, samples: 4, shadow: 2048, radius: 3600, trees: 0.7, cars: 0.6, roofDetail: 0.7, farThin: 1, windowFx: true, live: true },
+  high: { size: 1280, tile: 640, samples: 4, shadow: 4096, radius: 4600, trees: 1, cars: 1, roofDetail: 1, farThin: 1, windowFx: true, live: true },
+  ultra: { size: 2048, tile: 1024, samples: 4, shadow: 4096, radius: 6000, trees: 1.4, cars: 1.5, roofDetail: 1.3, farThin: 1, windowFx: true, live: true },
 };
 
 export function tierOf(q: Quality): TierSettings {

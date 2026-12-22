@@ -10,31 +10,25 @@ type Pair = { en: string; ko: string };
 export const S = {
   // brand / title
   brand: { en: 'Parallax & Partners', ko: '패럴랙스 앤 파트너스' },
-  portal: { en: 'Contractor portal', ko: '외주 인력 포털' },
-  logoKo: { en: '', ko: '스코프 크립' },
   tagline: { en: 'Every task looks small from far away.', ko: '멀리서 보면 모든 일이 작아 보인다.' },
-  pitch: {
-    en: 'Pick it up. Look far away. Let go. It is huge now.',
-    ko: '집어 들고, 멀리 보고, 놓으세요. 이제 그건 거대합니다.',
-  },
   continue: { en: 'Continue', ko: '이어하기' },
+  est: { en: 'Est. 1956', ko: '1956년 창립' },
   start: { en: 'Start', ko: '시작하기' },
-  startSub: { en: 'First day at Parallax & Partners', ko: '패럴랙스 앤 파트너스 첫 출근' },
+  startSub: { en: 'Your first day', ko: '첫 출근' },
   newGame: { en: 'New game', ko: '처음부터' },
-  levelSelect: { en: 'Level select', ko: '레벨 선택' },
+  levelSelect: { en: 'Departments', ko: '부서 안내도' },
   settings: { en: 'Settings', ko: '설정' },
   language: { en: 'Language', ko: '언어' },
-  howToPlay: { en: 'How to play', ko: '조작법' },
   touchNotice: {
     en: 'Scope Creep is made for a desktop with mouse & keyboard. Touch controls are not supported.',
     ko: 'Scope Creep는 마우스와 키보드가 있는 데스크톱용 게임이에요. 터치 조작은 지원하지 않아요.',
   },
-  ticketsDone: { en: 'tickets closed', ko: '개 티켓 완료' },
-  titleMemo: {
-    en: 'Please do not enlarge the CEO’s mug again.',
-    ko: 'CEO 머그컵 좀 그만 키워 주세요.',
-  },
-  fromManagement: { en: '— Management', ko: '— 경영진' },
+
+  // footer hints
+  hSelect: { en: 'Select', ko: '선택' },
+  hMove: { en: 'Move', ko: '이동' },
+  hBack: { en: 'Back', ko: '뒤로' },
+  hBrowse: { en: 'Browse', ko: '둘러보기' },
 
   // controls
   kMove: { en: 'Move', ko: '이동' },
@@ -50,13 +44,16 @@ export const S = {
   keyClick: { en: 'Click', ko: '클릭' },
   keyWheel: { en: 'Wheel', ko: '휠' },
   keySpace: { en: 'Space', ko: 'Space' },
-  or: { en: 'or', ko: '또는' },
 
-  // level select
-  backlog: { en: 'Backlog', ko: '백로그' },
-  backlogSub: { en: 'Pick a ticket. Management will add more anyway.', ko: '티켓을 고르세요. 어차피 경영진이 더 추가할 거예요.' },
-  statusDone: { en: 'Done', ko: '완료' },
-  statusTodo: { en: 'To do', ko: '할 일' },
+  // level select: the directory in the lobby
+  directory: { en: 'Directory', ko: '층별 안내' },
+  play: { en: 'Go to floor', ko: '이 층으로' },
+  again: { en: 'Play again', ko: '다시 하기' },
+  lockedSub: { en: 'Your badge does not open this door yet.', ko: '아직 출입증으로 열 수 없는 문이에요.' },
+  status: { en: 'Status', ko: '상태' },
+  noTime: { en: 'No time yet', ko: '기록 없음' },
+  statusDone: { en: 'Closed', ko: '완료' },
+  statusTodo: { en: 'Open', ko: '진행 가능' },
   statusLocked: { en: 'Blocked', ko: '대기' },
   best: { en: 'Best', ko: '최고 기록' },
   par: { en: 'Par', ko: '목표' },
@@ -64,7 +61,6 @@ export const S = {
   leaderboard: { en: 'Leaderboard', ko: '리더보드' },
   top10: { en: 'Top 10', ko: '상위 10' },
   close: { en: 'Close', ko: '닫기' },
-  openTicket: { en: 'Open ticket', ko: '티켓 열기' },
 
   // leaderboard states
   lbLoading: { en: 'Fetching the rankings…', ko: '순위를 불러오는 중…' },
@@ -74,9 +70,9 @@ export const S = {
   you: { en: 'You', ko: '나' },
 
   // intro
-  story: { en: 'Story', ko: '스토리' },
-  inProgress: { en: 'In progress', ko: '진행 중' },
-  objective: { en: 'Objective', ko: '목표' },
+  workOrder: { en: 'Work order', ko: '작업 지시서' },
+  signature: { en: 'Approved by', ko: '승인' },
+  signatureValue: { en: 'All of Management', ko: '경영진 전원' },
   assignee: { en: 'Assignee', ko: '담당자' },
   assigneeYou: { en: 'You (contractor)', ko: '나 (외주)' },
   estimate: { en: 'Estimate', ko: '예상 소요' },
@@ -88,19 +84,18 @@ export const S = {
   // pause
   paused: { en: 'Paused', ko: '일시정지' },
   pausedSub: { en: 'Out of office. Back in five.', ko: '잠시 자리 비움. 5분 뒤 복귀.' },
+  elapsed: { en: 'On the clock', ko: '근무 시간' },
   resume: { en: 'Resume', ko: '계속하기' },
   restart: { en: 'Restart level', ko: '레벨 재시작' },
   quit: { en: 'Quit to title', ko: '타이틀로 나가기' },
 
   // complete
   resolved: { en: 'Ticket resolved', ko: '티켓 해결 완료' },
-  stampDone: { en: 'DONE', ko: '완료' },
   time: { en: 'Time', ko: '기록' },
   prevBest: { en: 'Previous best', ko: '이전 최고 기록' },
   firstClear: { en: 'First clear', ko: '첫 클리어' },
   newBest: { en: 'New best', ko: '신기록' },
   underPar: { en: 'Under par', ko: '목표 달성' },
-  overPar: { en: 'Over par', ko: '목표 초과' },
   nameLabel: { en: 'Your name on the leaderboard', ko: '리더보드에 올릴 이름' },
   namePlaceholder: { en: 'e.g. Intern #4', ko: '예: 4번 인턴' },
   submit: { en: 'Submit', ko: '등록' },
@@ -112,7 +107,6 @@ export const S = {
   finish: { en: 'Wrap up', ko: '마무리하기' },
   retry: { en: 'Retry', ko: '다시 하기' },
   menu: { en: 'Menu', ko: '메뉴' },
-  enterNext: { en: 'Enter', ko: 'Enter' },
 
   // ending
   delivered: { en: 'Scope delivered.', ko: '스코프 납품 완료.' },
@@ -127,17 +121,30 @@ export const S = {
   thanks: { en: 'Thanks for playing.', ko: '플레이해 주셔서 고마워요.' },
 
   // activity feed (level complete)
-  activity: { en: 'Activity', ko: '활동' },
-  changedStatus: { en: 'changed the status', ko: '상태 변경' },
-  justNow: { en: 'just now', ko: '방금' },
   management: { en: 'Management', ko: '경영진' },
 
+  // transitions
+  goingTo: { en: 'Next stop', ko: '이번 층은' },
+
   // settings
-  sGeneral: { en: 'General', ko: '일반' },
+  tabGraphics: { en: 'Graphics', ko: '그래픽' },
+  tabControls: { en: 'Controls', ko: '조작' },
+  tabAudio: { en: 'Audio', ko: '사운드' },
+  tabGeneral: { en: 'General', ko: '일반' },
+  renderScale: { en: 'Render scale', ko: '렌더링 배율' },
+  renderScaleHint: { en: 'Lower is faster and softer. It also drops by itself when needed.', ko: '낮추면 빨라지고 조금 흐려져요. 필요하면 자동으로도 낮아져요.' },
+  motionBlur: { en: 'Motion blur', ko: '모션 블러' },
+  motionBlurHint: { en: 'Smears fast turns, like a film camera.', ko: '빠르게 돌아볼 때 영화처럼 번져 보여요.' },
+  grain: { en: 'Film grain', ko: '필름 그레인' },
+  volumetrics: { en: 'Light shafts and haze', ko: '빛줄기와 안개' },
+  volumetricsHint: { en: 'Sunbeams, dusty air and glow around lamps. High and Ultra.', ko: '햇살, 공기 중 먼지, 조명 주변의 은은한 빛. 높음과 최고에서 적용돼요.' },
+  fovHint: { en: 'Changes how much you see, and with it how large things look.', ko: '보이는 범위가 달라지고, 그만큼 물건의 크기도 다르게 보여요.' },
+  needsPipeline: { en: 'Not available on Low.', ko: '낮음에서는 사용할 수 없어요.' },
+  resetDefaults: { en: 'Restore defaults', ko: '기본값으로' },
+  keys: { en: 'Keys', ko: '키 안내' },
+
+  // settings (rows)
   settingsSub: { en: 'Changes apply instantly.', ko: '변경 사항은 바로 적용돼요.' },
-  sControls: { en: 'Controls', ko: '조작' },
-  sDisplay: { en: 'Display', ko: '화면' },
-  sAudio: { en: 'Audio', ko: '사운드' },
   sensitivity: { en: 'Mouse sensitivity', ko: '마우스 감도' },
   invertY: { en: 'Invert Y axis', ko: '상하 반전' },
   fov: { en: 'Field of view', ko: '시야각' },
@@ -147,8 +154,8 @@ export const S = {
   qualityHigh: { en: 'High', ko: '높음' },
   qualityUltra: { en: 'Ultra', ko: '최고' },
   qualityHint: {
-    en: 'Low is fastest, with no effects. Medium adds soft corner shadows and glow (laptops); High adds reflections and smooth edges; Ultra has the sharpest shadows and bounce light (strong GPUs). Resolution adapts to stay smooth.',
-    ko: '낮음은 효과 없이 가장 빨라요. 중간은 구석 그림자와 빛 번짐(노트북용), 높음은 반사와 매끄러운 윤곽까지, 최고는 가장 선명한 그림자와 반사광(고성능 그래픽카드용)이에요. 해상도는 자동으로 조절돼요.',
+    en: 'Low draws without effects. Medium suits laptops. High adds reflections and light shafts. Ultra is for strong graphics cards.',
+    ko: '낮음은 효과 없이 그려요. 중간은 노트북에 알맞고, 높음은 반사와 빛줄기를 더해요. 최고는 고성능 그래픽카드용이에요.',
   },
   volume: { en: 'Master volume', ko: '전체 볼륨' },
   music: { en: 'Music', ko: '음악' },
@@ -159,11 +166,10 @@ export const S = {
 
   // loading
   loading: { en: 'Loading the office…', ko: '사무실 준비 중…' },
+  setting: { en: 'Setting up the office', ko: '사무실을 여는 중' },
 
   // HUD
   memoFrom: { en: 'Memo · Management', ko: '메모 · 경영진' },
-  timerLabel: { en: 'Time', ko: '시간' },
-  holdLabel: { en: 'Holding', ko: '들고 있음' },
 } satisfies Record<string, Pair>;
 
 export type StringKey = keyof typeof S;
@@ -219,6 +225,11 @@ export function blockedBy(ticket: string): string {
   return getLang() === 'ko' ? `선행 티켓: ${ticket}` : `Blocked by ${ticket}`;
 }
 
+/** "4 of 10 closed" for the directory. */
+export function closedOf(done: number, total: number): string {
+  return getLang() === 'ko' ? `${total}개 중 ${done}개 완료` : `${done} of ${total} closed`;
+}
+
 export function rankLabel(rank: number): string {
   return getLang() === 'ko' ? `${rank}위` : `#${rank}`;
 }
@@ -226,10 +237,6 @@ export function rankLabel(rank: number): string {
 export function sentLabel(rank?: number): string {
   if (getLang() === 'ko') return rank ? `등록 완료 — 현재 ${rank}위` : '등록 완료';
   return rank ? `Submitted — you’re #${rank}` : 'Submitted';
-}
-
-export function ticketOf(done: number, total: number): string {
-  return getLang() === 'ko' ? `${total}개 중 ${done}개 완료` : `${done} of ${total} tickets closed`;
 }
 
 export function estimateLabel(parSeconds: number | undefined): string {

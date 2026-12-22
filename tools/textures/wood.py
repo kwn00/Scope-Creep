@@ -245,3 +245,40 @@ def ply(n: int = 512, ss: int = 3, seed: int = 331):
     h = 0.02 * np.where(end > 0, endg, long_ * 0.4) - 0.04 * glue - 0.5 * void - 0.015 * end
     rough = 0.52 + 0.14 * end + 0.1 * void
     return dict(tile=t, albedo=down(np.clip(c, 0, 1).astype(F), ss), normal=down(normal(h.astype(F), T, 1.0), ss), rough=down(rough.astype(F), ss), ao=down(np.clip(1 - 0.6 * void, 0, 1), ss), height=down(h.astype(F), ss))
+
+
+def parquet(n: int = 2048, ss: int = 2, seed: int = 341):
+    """Oak herringbone blocks, 540 x 90 mm, 4 x 12 of them, grain along u, fine bevels, oiled. The runtime lays the pattern."""
+    cols, rows, L, W = 4, 12, 540.0, 90.0
+    t = Tile(n, n // 2, cols * L, rows * W); T = t.scaled(ss)
+    bh = T.h / rows
+    g = rng(seed)
+    C = np.zeros(T.shape + (3,), F); H = np.zeros(T.shape, F); R = np.zeros(T.shape, F)
+    ys = np.round(np.arange(rows + 1) * bh).astype(int)
+    bw = T.w // cols
+    cuts = ["flat", "rift", "quarter", "flat", "flat", "rift"]
+    for r in range(rows):
+        hh = ys[r + 1] - ys[r]
+        # two boards per row, two blocks sawn out of each
+        bt = Tile(bw * 4, hh, L * 4, W)
+        pair = [board(bt, OAK, seed * 100 + r * 2 + i, cuts[(r * 2 + i) % 6], knots=1 if (r, i) in ((2, 1), (7, 0)) else 0, start=0.0) for i in range(2)]
+        for c in range(cols):
+            q = pair[c // 2]
+            w0 = (c % 2) * 2 * bw + bw // 2
+            b = {f: q[f][:, w0:w0 + bw] for f in ("color", "height", "rough")}
+            tint = np.exp(g.normal(0, 0.10)) * np.array([1 + g.normal(0.012, 0.010), 1, 1 + g.normal(-0.03, 0.03)], F)
+            sl = (slice(ys[r], ys[r + 1]), slice(c * bw, (c + 1) * bw))
+            C[sl] = b["color"] * tint; H[sl] = b["height"]; R[sl] = b["rough"] + g.normal(0, 0.02)
+    x, y = T.grid()
+    fx, fy = x % L, y % W
+    e = np.minimum(np.minimum(fx, L - fx), np.minimum(fy, W - fy)) + 0.05 * noise(T, seed + 9, 4, 60, 1.0)
+    gap = smooth(0.62, 0.25, e)
+    bev = smooth(1.7, 0.3, e)
+    grime = np.exp(-e / 1.8) * 0.4
+    C = mix(C, hexc("#33231a"), np.clip(0.9 * gap + 0.45 * grime, 0, 1))
+    haze = noise(T, seed + 1, 40, 600, 1.3)
+    scr, _ = strokes(T, fibre_lines(T, 420, (12, 110), 0.05, seed + 3, seg=5), rad=0.45, val=rng(seed + 4).uniform(0.15, 0.7, 420), profile="mask")
+    rough = 0.36 + R + 0.03 * haze + 0.1 * scr + 0.35 * np.maximum(gap, 0.5 * grime)
+    H = H - 0.30 * bev - 0.7 * gap - 0.02 * scr
+    O = ao(H.astype(F), T, 3.0, dirs=8, steps=4)
+    return dict(tile=t, albedo=down(np.clip(C, 0, 1), ss), normal=down(normal(H.astype(F), T, 1.0), ss), rough=down(np.clip(rough, 0.2, 0.95).astype(F), ss), ao=down(O, ss), height=down(H.astype(F), ss))

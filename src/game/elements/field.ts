@@ -2,13 +2,21 @@
  * Scope barrier: translucent animated field. Props collide with it (and held placement treats it
  * as solid) but the player walks through. Walking in while carrying something "fizzes" the item
  * back to where it was picked up.
+ *
+ * Look: a sheet of plasma held between two projector rails. The slab is shaded as three layers behind each other
+ * (cells in front, flowing charge in the middle, cells behind), found by following the view ray through its
+ * thickness, so it has depth from every angle. Rings run out from whoever walks through and glow round the props
+ * that lean on it. It stays see-through: what is behind loses only a few per cent of its light.
  */
 import * as THREE from 'three';
 import { CONFIG } from '../../config';
 import type { FieldDef, Txt } from '../../types';
 import { RAPIER, GROUPS } from '../physics';
-import { merge, metricBox, qualityLevel } from '../../art/geom';
+import { getMaterialQuality } from '../../art/materials';
 import { PLAYER_CENTER } from '../player';
+import { clamp } from '../util';
+import { Mesher, polyPath, type V3 } from './kit';
+import { StaticModel } from './look';
 import { Phase, type ElementCtx, type GameElement } from './types';
 
 const MSG_REJECT: Txt = {
@@ -16,7 +24,11 @@ const MSG_REJECT: Txt = {
   ko: '스코프 장벽: 물건은 가지고 넘어갈 수 없어요. 원래 자리로 돌아갔어요.',
 };
 
-const SLOT_HDR = 2.6;
+/** Emitter slots: as they look, and what they give the bake (thin lines light a whole room). */
+const SLOT = new THREE.Color(0.25, 1.0, 2.6);
+const SLOT_BAKE: V3 = [1.4, 6.0, 17];
+const RIPPLES = 4;
+const TOUCHES = 4;
 
 const VERT = /* glsl */ `
 varying vec3 vWorld;
@@ -31,75 +43,120 @@ void main() {
 }
 `;
 
-/**
- * Energy curtain: hexagonal cells (world-space, per face), fresnel rim, rising scan band, fine
- * scanlines, per-cell sparkle pulses, bright box edges and a soft shimmer. HQ = 0 keeps the cheap
- * look (diagonal stripes) for the low tier.
- */
+/** Premultiplied output: rgb is emission, alpha the little light the sheet takes away. HQ = 0: tier low. */
 const FRAG = /* glsl */ `
 uniform float uTime;
-uniform vec3 uColor;
 uniform float uFlash;
 uniform vec3 uHalf;
+uniform vec3 uThin;               // unit vector across the sheet
+uniform vec4 uRipple[ ${RIPPLES} ];   // u, v, age, strength
+uniform vec4 uTouch[ ${TOUCHES} ];    // u, v, radius, strength
 varying vec3 vWorld;
 varying vec3 vNormalW;
 varying vec3 vLocal;
-float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-float noise(vec2 p) {
-  vec2 i = floor(p), f = fract(p);
-  f = f * f * (3.0 - 2.0 * f);
-  return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+const vec3 LINE = vec3( 0.30, 0.78, 1.0 );
+const vec3 BODY = vec3( 0.05, 0.32, 1.0 );
+float hash( vec2 p ) { return fract( sin( dot( p, vec2( 127.1, 311.7 ) ) ) * 43758.5453 ); }
+float noise( vec2 p ) {
+  vec2 i = floor( p ), f = fract( p );
+  f = f * f * ( 3.0 - 2.0 * f );
+  return mix( mix( hash( i ), hash( i + vec2( 1, 0 ) ), f.x ), mix( hash( i + vec2( 0, 1 ) ), hash( i + vec2( 1, 1 ) ), f.x ), f.y );
 }
-float hexDist(vec2 p) {
-  p = abs(p);
-  return max(dot(p, normalize(vec2(1.0, 1.7320508))), p.x);
+// x: distance to the nearest cell wall (0 there), yz: which cell
+vec3 hexGrid( vec2 uv ) {
+  const vec2 r = vec2( 1.0, 1.7320508 );
+  vec2 a = mod( uv, r ) - r * 0.5;
+  vec2 b = mod( uv - r * 0.5, r ) - r * 0.5;
+  vec2 g = dot( a, a ) < dot( b, b ) ? a : b;
+  vec2 q = abs( g );
+  return vec3( 0.5 - max( dot( q, vec2( 0.5, 0.8660254 ) ), q.x ), uv - g );
 }
-// .x: distance to the cell edge (0 at the edge), .yz: cell id
-vec3 hexGrid(vec2 uv) {
-  vec2 r = vec2(1.0, 1.7320508);
-  vec2 h = r * 0.5;
-  vec2 a = mod(uv, r) - h;
-  vec2 b = mod(uv - h, r) - h;
-  vec2 gv = dot(a, a) < dot(b, b) ? a : b;
-  return vec3(0.5 - hexDist(gv), uv - gv);
-}
+vec2 inPlane( vec3 p ) { return vec2( dot( p, vec3( uThin.z, 0.0, uThin.x ) ), p.y ); }
 void main() {
-  vec3 N = normalize(vNormalW);
-  vec3 V = normalize(cameraPosition - vWorld);
-  float ndv = abs(dot(V, N));
-  float fres = pow(1.0 - ndv, 2.5);
-  // in-plane coordinates (metres) of this face
-  vec3 an = abs(N);
-  vec2 p = an.x > an.y && an.x > an.z ? vWorld.zy : (an.y > an.z ? vWorld.xz : vWorld.xy);
-  // distance to the box edges within this face
-  vec3 d = uHalf - abs(vLocal);
-  float faceAxis = min(d.x, min(d.y, d.z));
-  float e2 = d.x == faceAxis ? min(d.y, d.z) : (d.y == faceAxis ? min(d.x, d.z) : min(d.x, d.y));
-  float edge = 1.0 - smoothstep(0.0, 0.05, e2);
-  float edgeSoft = 1.0 - smoothstep(0.0, 0.35, e2);
+  vec3 N = normalize( vNormalW );
+  vec3 D = normalize( vWorld - cameraPosition );
+  float across = abs( dot( D, uThin ) );
+  vec2 half2 = vec2( dot( uHalf, vec3( uThin.z, 0.0, uThin.x ) ), uHalf.y );
+  float thick = dot( uHalf, uThin );
+  float faceOn = step( 0.5, abs( dot( N, uThin ) ) );
+  vec2 p = inPlane( vLocal );
+  vec2 slant = inPlane( D ) / max( across, 0.12 );   // shift per metre of depth
 #if HQ
-  vec3 hx = hexGrid(p * 3.4 + vec2(0.0, uTime * 0.05));
-  float fw = fwidth(hx.x) * 1.5;
-  float line = 1.0 - smoothstep(0.0, 0.035 + fw, hx.x);
-  line *= 1.0 - smoothstep(0.08, 0.3, fw * 2.0); // fade out where cells get sub-pixel (no moiré)
-  float cellId = hash(hx.yz);
-  float pulse = smoothstep(0.985, 1.0, sin(uTime * (0.6 + cellId) + cellId * 61.0));
-  float cellFill = pulse * (1.0 - smoothstep(0.0, 0.45, hx.x) * 0.4);
-  float band = exp(-pow(fract(vWorld.y * 0.22 - uTime * 0.28) - 0.5, 2.0) * 90.0);
-  float scan = pow(0.5 + 0.5 * sin(vWorld.y * 70.0 - uTime * 5.0), 6.0);
-  float shimmer = noise(p * 2.5 + vec2(uTime * 0.25, -uTime * 0.4));
-  float a = 0.075 + 0.17 * line * (0.5 + 0.5 * shimmer) + 0.3 * fres + 0.6 * edge + 0.1 * edgeSoft
-          + 0.09 * band + 0.03 * scan + 0.18 * cellFill + 0.4 * uFlash;
-  vec3 col = uColor * (0.6 + 0.9 * line + 1.2 * band + 1.8 * edge + 1.5 * cellFill + 0.3 * shimmer)
-           + vec3(0.55, 0.85, 1.0) * (edge * 0.8 + uFlash * 1.5 + line * uFlash);
+  // rings that run outwards bend the pattern and light it up
+  float wave = 0.0;
+  vec2 bend = vec2( 0.0 );
+  vec2 mid = p + slant * thick;
+  for ( int i = 0; i < ${RIPPLES}; i ++ ) {
+    vec4 r = uRipple[ i ];
+    if ( r.w <= 0.0 ) continue;
+    vec2 d = mid - r.xy;
+    float l = length( d );
+    float front = l - 0.12 - r.z * 1.9;
+    float w = r.w * exp( - r.z * 2.4 ) * ( exp( - front * front / 0.006 ) + 0.45 * exp( - ( front + 0.2 ) * ( front + 0.2 ) / 0.01 ) );
+    wave += w;
+    bend += d / max( l, 0.02 ) * w * 0.05;
+  }
+  float touch = 0.0;
+  for ( int i = 0; i < ${TOUCHES}; i ++ ) {
+    vec4 t = uTouch[ i ];
+    if ( t.w <= 0.0 ) continue;
+    float l = length( mid - t.xy ) - t.z;
+    touch += t.w * ( exp( - abs( l ) / 0.035 ) + 0.5 * exp( - max( l, 0.0 ) / 0.16 ) );
+  }
+  p -= bend;
+  float fade = smoothstep( 0.0, 0.05, min( half2.x - abs( mid.x ), half2.y - abs( mid.y ) ) );
+  // front cells
+  vec3 h0 = hexGrid( p * 3.3 );
+  float w0 = fwidth( h0.x );
+  float far = 1.0 - smoothstep( 0.10, 0.32, w0 );          // no moiré where cells become a few pixels
+  float line0 = ( 1.0 - smoothstep( 0.0, 0.016 + w0 * 1.3, h0.x ) ) * far;
+  float glow0 = exp( - h0.x * 11.0 );
+  // charge flowing up through the middle
+  vec2 q = mid - bend;
+  float flow = noise( vec2( q.x * 2.2, q.y * 0.9 - uTime * 0.55 ) + noise( q * 3.1 + uTime * 0.13 ) * 1.4 );
+  float vein = 1.0 - abs( flow * 2.0 - 1.0 );
+  vein = pow( vein, 7.0 );
+  float streak = pow( noise( vec2( q.x * 26.0, q.y * 0.7 - uTime * 1.9 ) ), 6.0 );
+  // back cells, dimmer, seen through the thickness
+  vec3 h1 = hexGrid( ( p + slant * thick * 2.0 ) * 3.3 + 0.5 );
+  float line1 = ( 1.0 - smoothstep( 0.0, 0.02 + fwidth( h1.x ) * 1.5, h1.x ) ) * far;
+  // cells that fire now and then
+  float id = hash( h0.yz );
+  float fire = smoothstep( 0.988, 1.0, sin( uTime * ( 0.45 + id * 0.7 ) + id * 61.0 ) ) * smoothstep( 0.0, 0.12, h0.x );
+  // brightest at the rails it comes from
+  float dy = half2.y - abs( mid.y );
+  float rail = exp( - dy / 0.12 ) * ( 0.75 + 0.5 * noise( vec2( q.x * 7.0, uTime * 1.7 ) ) );
+  float rim = exp( - ( half2.x - abs( mid.x ) ) / 0.05 );
+  float graze = pow( 1.0 - across, 3.0 );
+  // the middle stays clear enough to read what is behind it, also through two sheets and from across the room
+  float calm = mix( 1.0, 0.5, smoothstep( 2.5, 9.0, distance( vWorld, cameraPosition ) ) );
+  float lit = line0 * ( 0.15 + 0.62 * vein + 0.9 * glow0 * rail ) * calm + line1 * ( 0.03 + 0.14 * vein ) * calm + glow0 * 0.022;
+  vec3 col = LINE * lit * 1.05
+           + BODY * ( 0.022 + 0.11 * vein + 0.07 * streak + 0.72 * rail + 0.30 * rim + 0.34 * graze + 0.30 * fire )
+           + LINE * ( 0.34 * rail * rail + 0.35 * fire * glow0 );
+  col += ( LINE * ( 0.28 + 1.5 * line0 ) + BODY * 0.8 ) * ( wave + touch * 0.8 );
+  col *= mix( 0.6, 1.0, fade );
+  float a = 0.035 + 0.05 * line0 + 0.10 * graze + 0.12 * rail + 0.05 * vein + 0.12 * min( wave + touch, 1.0 );
 #else
-  float s = fract((vWorld.x + vWorld.y * 0.8 + vWorld.z) * 2.2 - uTime * 0.45);
-  float stripe = smoothstep(0.0, 0.08, s) * (1.0 - smoothstep(0.42, 0.5, s));
-  float shimmer = 0.5 + 0.5 * sin(vWorld.y * 9.0 + uTime * 3.1);
-  float a = 0.05 + 0.10 * stripe + 0.22 * fres + 0.35 * edge + 0.05 * shimmer + 0.35 * uFlash;
-  vec3 col = uColor * (0.7 + 0.6 * stripe + 0.8 * edge) + vec3(0.6, 0.8, 1.0) * uFlash;
+  // the same sheet with one layer of cells: no noise, rings or depth
+  vec3 h0 = hexGrid( p * 3.3 );
+  float w0 = fwidth( h0.x );
+  float line0 = ( 1.0 - smoothstep( 0.0, 0.016 + w0 * 1.3, h0.x ) ) * ( 1.0 - smoothstep( 0.10, 0.32, w0 ) );
+  float rail = exp( - ( half2.y - abs( p.y ) ) / 0.12 );
+  float rim = exp( - ( half2.x - abs( p.x ) ) / 0.05 );
+  float pulse = 0.5 + 0.5 * sin( p.y * 2.6 - uTime * 1.3 + p.x * 0.7 );
+  float graze = pow( 1.0 - across, 3.0 );
+  vec3 col = LINE * ( line0 * ( 0.13 + 0.16 * pulse ) + 0.3 * rail * rail ) + BODY * ( 0.03 + 0.72 * rail + 0.3 * rim + 0.34 * graze );
+  float a = 0.04 + 0.05 * line0 + 0.10 * graze + 0.12 * rail;
 #endif
-  gl_FragColor = vec4(col, clamp(a, 0.0, 0.9));
+  // the narrow faces of the slab only close it
+  col = mix( BODY * 0.25 + LINE * 0.25, col, faceOn );
+  a = mix( 0.1, a, faceOn );
+  // refused: the whole sheet turns amber for a moment
+  // (the hue goes first and all the way: half amber, half blue would be pink)
+  float refused = smoothstep( 0.0, 0.3, uFlash );
+  col = mix( col, vec3( 1.0, 0.25, 0.012 ) * ( 0.10 + 2.4 * dot( col, vec3( 0.4 ) ) ) * ( 0.55 + 0.6 * uFlash ), refused );
+  gl_FragColor = vec4( col, clamp( a + refused * 0.34, 0.0, 0.6 ) );
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }
@@ -114,6 +171,14 @@ export class FieldElement implements GameElement {
   private readonly max: THREE.Vector3;
   private flash = 0;
   private slotMat: THREE.MeshBasicMaterial | null = null;
+  private model: StaticModel | null = null;
+  /** The sheet runs along X (thin in Z) or along Z. */
+  private readonly alongX: boolean;
+  private readonly ripples = Array.from({ length: RIPPLES }, () => new THREE.Vector4(0, 0, 0, 0));
+  private readonly touches = Array.from({ length: TOUCHES }, () => new THREE.Vector4(0, 0, 0, 0));
+  private nextRipple = 0;
+  private playerSide = 0;
+  private readonly leaning = new Set<string>();
 
   constructor(ctx: ElementCtx, def: FieldDef) {
     this.ctx = ctx;
@@ -126,21 +191,28 @@ export class FieldElement implements GameElement {
     const r = CONFIG.PLAYER_RADIUS;
     this.min = new THREE.Vector3(x - sx / 2 - r, y - sy / 2 - r, z - sz / 2 - r);
     this.max = new THREE.Vector3(x + sx / 2 + r, y + sy / 2 + r, z + sz / 2 + r);
-    const q = qualityLevel();
+    this.alongX = sx >= sz;
     this.mat = ctx.bin.add(new THREE.ShaderMaterial({
       vertexShader: VERT,
       fragmentShader: FRAG,
-      defines: { HQ: q >= 1 ? 1 : 0 },
+      defines: { HQ: getMaterialQuality() === 'low' ? 0 : 1 },
       uniforms: {
         uTime: { value: 0 },
-        uColor: { value: new THREE.Color('#5fb4ff') },
         uFlash: { value: 0 },
         uHalf: { value: new THREE.Vector3(sx / 2, sy / 2, sz / 2) },
+        uThin: { value: new THREE.Vector3(this.alongX ? 0 : 1, 0, this.alongX ? 1 : 0) },
+        uRipple: { value: this.ripples },
+        uTouch: { value: this.touches },
       },
       transparent: true,
       depthWrite: false,
-      // front faces only: a thin curtain shows one layer, not two (props behind stay legible)
-      side: q >= 1 ? THREE.FrontSide : THREE.DoubleSide,
+      blending: THREE.CustomBlending,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.OneMinusSrcAlphaFactor,
+      blendSrcAlpha: THREE.ZeroFactor,
+      blendDstAlpha: THREE.OneFactor,
+      // front faces only: the depth is in the shader
+      side: THREE.FrontSide,
     }));
     const geo = ctx.bin.add(new THREE.BoxGeometry(sx, sy, sz));
     const mesh = new THREE.Mesh(geo, this.mat);
@@ -150,7 +222,7 @@ export class FieldElement implements GameElement {
     mesh.castShadow = false;
     mesh.receiveShadow = false;
     ctx.root.add(mesh);
-    this.buildEmitters(q);
+    this.buildEmitters();
   }
 
   /**
@@ -158,38 +230,53 @@ export class FieldElement implements GameElement {
    * inside the field's own volume so they never poke into a bridge passing beneath it), with a
    * glowing emitter slot facing the curtain.
    */
-  private buildEmitters(q: number): void {
+  private buildEmitters(): void {
     const [x, y, z] = this.def.pos;
     const [sx, sy, sz] = this.def.size;
     const thin = Math.min(sx, sz);
     const long = Math.max(sx, sz);
-    if (q < 1 || sy < 0.8 || thin > 0.35 || long < 0.4) return;
-    const bin = this.ctx.bin;
-    const alongX = sx >= sz;
+    if (sy < 0.8 || thin > 0.35 || long < 0.4) return;
+    const { ctx, alongX } = this;
     const RH = 0.05;
     const RD = Math.max(0.1, thin + 0.04);
-    const railMat = bin.add(new THREE.MeshStandardMaterial({ color: 0x2b3138, roughness: 0.38, metalness: 0.7 }));
-    this.slotMat = bin.add(new THREE.MeshBasicMaterial({ color: new THREE.Color('#5fb4ff').multiplyScalar(SLOT_HDR), toneMapped: false }));
-    const rails: THREE.BufferGeometry[] = [];
-    const slots: THREE.BufferGeometry[] = [];
+    const k = new Mesher();
+    const slots = new Mesher();
+    const turn = alongX ? 0 : Math.PI / 2;
     for (const top of [false, true]) {
-      const yc = top ? y + sy / 2 - RH / 2 : y - sy / 2 + RH / 2;
-      rails.push(metricBox(alongX ? long : RD, RH, alongX ? RD : long, 0.008, 2).translate(x, yc, z));
-      // end caps
-      for (const e of [-1, 1]) {
-        const ex = alongX ? x + e * (long / 2 - 0.03) : x;
-        const ez = alongX ? z : z + e * (long / 2 - 0.03);
-        rails.push(metricBox(alongX ? 0.06 : RD + 0.02, RH + 0.02, alongX ? RD + 0.02 : 0.06, 0.006, 2).translate(ex, yc, ez));
-      }
-      const sy2 = top ? yc - RH / 2 - 0.001 : yc + RH / 2 + 0.001;
-      slots.push(new THREE.BoxGeometry(alongX ? long - 0.14 : 0.022, 0.004, alongX ? 0.022 : long - 0.14).translate(x, sy2, z));
+      // local frame of a rail: X along it, +Y towards the curtain
+      k.at([x, y + (top ? sy / 2 : -sy / 2), z], new THREE.Quaternion().setFromEuler(new THREE.Euler(top ? Math.PI : 0, turn, 0, 'YXZ')), () => {
+        const w = RD / 2;
+        k.side('metal', [[w, 0], [w, 0.022], [w - 0.016, 0.044], [0.022, RH - 0.002], [0.022, RH - 0.012], [-0.022, RH - 0.012], [-0.022, RH - 0.002], [-w + 0.016, 0.044], [-w, 0.022], [-w, 0]], -long / 2 + 0.03, long / 2 - 0.03, { edge: 0, r: [0, 0.004, 0.004, 0.001, 0, 0, 0.001, 0.004, 0.004, 0], color: '#666f78', turn: true });
+        // cast end blocks and a row of coil housings
+        for (const e of [-1, 1]) {
+          k.box('paint', [0.062, RH + 0.006, RD + 0.012], [e * (long / 2 - 0.031), (RH + 0.006) / 2, 0], { r: 0.006, color: '#23282e' });
+          for (const f of [-1, 1]) k.screw([e * (long / 2 - 0.031), RH * 0.55, f * (RD / 2 + 0.006)], 0.006, 'metal', '#dfe3e7', [0, f > 0 ? 0 : Math.PI, 0]);
+        }
+        const n = Math.max(1, Math.round((long - 0.3) / 0.42));
+        for (let i = 0; i < n; i++) {
+          const cx = -(long - 0.3) / 2 + ((long - 0.3) * (i + 0.5)) / n;
+          for (const f of [-1, 1]) k.at([cx, 0.0265, f * (w - 0.002)], [0, f > 0 ? 0 : Math.PI, 0], () => {
+            k.box('paint', [0.13, 0.03, 0.009], [0, 0, 0.0045], { r: 0.0025, color: '#23282e', skip: 'nz' });
+            for (let j = -2; j <= 2; j++) k.box('metal', [0.004, 0.02, 0.003], [j * 0.019, 0, 0.0095], { r: 0, color: '#a86a3c', skip: 'nz' });
+          });
+          // arrow-shaped nozzles in the slot
+          k.at([cx, RH - 0.011, 0], [-Math.PI / 2, 0, 0], () => k.prism('metal', polyPath([[-0.014, -0.019], [0.014, -0.019], [0.006, 0], [0.014, 0.019], [-0.014, 0.019], [-0.006, 0]]), 0, 0.008, { edge: 0, color: '#cfd5da', back: false }));
+        }
+        slots.at([x, y + (top ? sy / 2 : -sy / 2), z], new THREE.Quaternion().setFromEuler(new THREE.Euler(top ? Math.PI : 0, turn, 0, 'YXZ')), () => {
+          slots.quad('slot', long - 0.13, 0.026, [0, RH - 0.0105, 0], { rot: [-Math.PI / 2, 0, 0] });
+        });
+      });
     }
-    const rm = new THREE.Mesh(bin.add(merge(rails)), railMat);
-    rm.castShadow = true;
-    rm.receiveShadow = true;
-    this.ctx.root.add(rm);
-    const sm = new THREE.Mesh(bin.add(merge(slots)), this.slotMat);
-    this.ctx.root.add(sm);
+    this.slotMat = ctx.bin.add(new THREE.MeshBasicMaterial({ color: SLOT.clone() }));
+    const sm = new THREE.Mesh(ctx.bin.add(slots.geometry('slot')!), this.slotMat);
+    sm.name = 'barrier-slots';
+    sm.userData.giEmissive = SLOT_BAKE;
+    ctx.root.add(sm);
+    this.model = new StaticModel(ctx.root, k, new THREE.Matrix4());
+  }
+
+  prime(): void {
+    this.model?.ensure();
   }
 
   update(): void {
@@ -201,13 +288,72 @@ export class FieldElement implements GameElement {
       this.ctx.audio.play('fieldReject');
       this.ctx.ui.toast(MSG_REJECT, { kind: 'warn', ms: 2800 });
       this.flash = 1;
+      this.poke(f.x, cy + 0.2, f.z);
     }
+  }
+
+  /** Start a ring at a world position on the sheet. */
+  poke(x: number, y: number, z: number, strength = 1): void {
+    const [px, py, pz] = this.def.pos;
+    this.ripples[this.nextRipple].set(this.alongX ? x - px : z - pz, y - py, 0, strength);
+    this.nextRipple = (this.nextRipple + 1) % RIPPLES;
+  }
+
+  /** Somebody walking through, props leaning on the sheet: visual only. */
+  private sense(): void {
+    const [px, py, pz] = this.def.pos;
+    const [sx, sy, sz] = this.def.size;
+    const thin = Math.min(sx, sz) / 2, long = Math.max(sx, sz) / 2;
+    const f = this.ctx.player.feet;
+    const d = this.alongX ? f.z - pz : f.x - px;
+    const u = this.alongX ? f.x - px : f.z - pz;
+    const side = d > 0 ? 1 : -1;
+    const inside = Math.abs(u) < long + 0.2 && f.y < py + sy / 2 && f.y + 1.7 > py - sy / 2;
+    if (inside && Math.abs(d) < 0.6 && this.playerSide === -side) {
+      this.poke(f.x, f.y + 1.25, f.z);
+      this.poke(f.x, f.y + 0.4, f.z, 0.55);
+    }
+    this.playerSide = Math.abs(d) < 2 ? side : 0;
+    let n = 0;
+    for (const p of this.ctx.props.list) {
+      if (n >= TOUCHES) break;
+      const m = p.mesh.position;
+      const dt = Math.max(0, Math.abs(this.alongX ? m.z - pz : m.x - px) - thin);
+      const c = p.spec.collider;
+      const R = p.scale * (c.shape === 'box' ? 0.62 * Math.hypot(c.half[0], c.half[1], c.half[2]) : c.radius);
+      const v = m.y - py, w = this.alongX ? m.x - px : m.z - pz;
+      const near = 1 - clamp((dt - R) / 0.12, 0, 1);
+      if (near <= 0 || Math.abs(w) > long + R || Math.abs(v) > sy / 2 + R) {
+        this.leaning.delete(p.id);
+        continue;
+      }
+      this.touches[n++].set(w, v, Math.sqrt(Math.max(R * R - dt * dt, 0.0016)), near);
+      if (!this.leaning.has(p.id)) {
+        this.leaning.add(p.id);
+        this.poke(m.x, m.y, m.z, 0.8);
+      }
+    }
+    for (; n < TOUCHES; n++) this.touches[n].w = 0;
   }
 
   render(dt: number, time: number): void {
     this.flash = Math.max(0, this.flash - dt * 2.5);
+    for (const r of this.ripples) {
+      r.z += dt;
+      if (r.z > 2.2) r.w = 0;
+    }
+    this.sense();
+    const hq = getMaterialQuality() === 'low' ? 0 : 1;
+    if (this.mat.defines.HQ !== hq) { // the tier was changed in the menu
+      this.mat.defines.HQ = hq;
+      this.mat.needsUpdate = true;
+    }
     this.mat.uniforms.uTime.value = time;
     this.mat.uniforms.uFlash.value = this.flash;
-    if (this.slotMat) this.slotMat.color.setRGB(0.37, 0.7, 1).multiplyScalar(SLOT_HDR * (0.85 + 0.15 * Math.sin(time * 3.3) + this.flash));
+    if (this.slotMat) this.slotMat.color.copy(SLOT).multiplyScalar(0.94 + 0.06 * Math.sin(time * 3.3) + this.flash * 0.5);
+  }
+
+  dispose(): void {
+    this.model?.dispose();
   }
 }

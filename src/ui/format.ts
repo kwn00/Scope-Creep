@@ -16,6 +16,12 @@ export function formatMs(ms: number | null | undefined): string {
   return `${min < 100 ? PAD2[min] : min}:${PAD2[sec]}.${PAD2[cs]}`;
 }
 
+/** "4:00" from seconds. */
+export function formatPar(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  return `${Math.floor(s / 60)}:${PAD2[s % 60]}`;
+}
+
 /** Thousands grouping without Intl (fast, deterministic). */
 export function group(n: number): string {
   const neg = n < 0;

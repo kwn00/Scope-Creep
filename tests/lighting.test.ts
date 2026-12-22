@@ -8,7 +8,13 @@ import { describe, expect, it } from 'vitest';
 import { decodeScb, encodeScb, fromHalf, packRGB9E5, readScbHeader, unpackRGB9E5, type ScbSource } from '../src/lighting/codec';
 import { layoutStatic } from '../src/lighting/layout';
 import { defHash } from '../src/lighting/receivers';
+import { bakeInputs, staleInputs, type BakeInputs } from '../src/lighting/inputs';
+import { beamsOf } from '../src/lighting/level';
+import { ATTRS, buildLods, lodReady } from '../src/render/lod';
+import type { LevelDef } from '../src/types';
 import { LEVELS, DEV_LEVELS } from '../src/levels';
+
+const manifest = JSON.parse(fs.readFileSync(new URL('../public/gfx/manifest.json', import.meta.url), 'utf8')) as Record<string, string>;
 
 const lum = (r: number, g: number, b: number): number => 0.2126 * r + 0.7152 * g + 0.0722 * b;
 
@@ -86,6 +92,20 @@ describe('scb codec', () => {
     }
   });
 
+  it('does not let nearly black texels tint the light next to them', () => {
+    const src = synthetic();
+    const w = 96;
+    // a dim, saturated red strip (light caught under a brass sill) on an evenly white wall
+    for (let y = 0; y < 64; y++) for (let x = 0; x < w; x++) src.lmL0.set(y >= 30 && y <= 32 ? [0.004, 0.0002, 0] : [1, 1, 1], (y * w + x) * 3);
+    src.lmValid.fill(1);
+    const d = decodeScb(encodeScb(src));
+    for (let y = 8; y < 60; y++) {
+      if (y >= 30 && y <= 32) continue;
+      const u = unpackRGB9E5(d.lm0[y * w + 40]);
+      expect(u[0] / u[1], `row ${y}`).toBeLessThan(1.04);
+    }
+  });
+
   it('refuses broken files instead of returning wrong light', () => {
     const file = encodeScb(synthetic());
     expect(() => decodeScb(file.slice(0, 20))).toThrow();
@@ -156,7 +176,82 @@ describe('shipped bakes', () => {
       const { header } = readScbHeader(new Uint8Array(fs.readFileSync(file)));
       const hint = `run: node scripts/gfx/bake.mjs ${level.id}`;
       expect(header.layoutHash, `lightmap layout changed, ${hint}`).toBe(layoutStatic(level).hash);
-      expect(header.defHash, `level definition changed, ${hint}`).toBe(defHash(level));
+      // files from before inputs.ts know nothing about presets, finishes and colours
+      const inputs = header.meta.inputs as BakeInputs | undefined;
+      expect(header.defHash, `level definition changed, ${hint}`).toBe(defHash(level, !inputs));
+      if (inputs) expect(staleInputs(level, inputs, manifest[`decor/${level.id}.glb.gz`] ?? null), hint).toEqual([]);
     });
   }
+
+  it('are all of the same generation', () => {
+    const have = LEVELS.map((l) => new URL(`${l.level.id}.scb`, dir)).filter((f) => fs.existsSync(f)).map((f) => !!readScbHeader(new Uint8Array(fs.readFileSync(f))).header.meta.inputs);
+    expect(new Set(have).size, 'some bakes are older than others, run: node scripts/gfx/bake.mjs').toBeLessThanOrEqual(1);
+  });
+});
+
+describe('bake inputs', () => {
+  const level = LEVELS[0].level;
+  const base = bakeInputs(level, ['oak', 'plaster'], 'abc');
+  const changed = (patch: Partial<LevelDef>): LevelDef => ({ ...level, ...patch });
+
+  it('are the same for the same sources', () => {
+    expect(staleInputs(level, base, 'abc')).toEqual([]);
+    expect(staleInputs(level, JSON.parse(JSON.stringify(base)) as BakeInputs, 'abc')).toEqual([]);
+  });
+  it('notice presets, finishes, colours and models', () => {
+    expect(staleInputs(changed({ lighting: 'evening' }), base, 'abc')).toContain('lighting preset');
+    expect(staleInputs(changed({ solids: level.solids.map((s, i) => (i ? s : { ...s, finish: 'brick' as const })) }), base, 'abc')).toContain('finishes');
+    expect(staleInputs(level, base, 'xyz')).toContain('decor models');
+    expect(staleInputs(level, { ...base, sets: { oak: [0.9, 0.1, 0.1] } }, 'abc')).toEqual(['colour of texture set oak']);
+  });
+  it('ignore what is only the look of the picture', () => {
+    const v = { ...level.visual };
+    expect(defHash(changed({ visual: { ...v, exposure: 1.2, volumetric: 2, grade: { contrast: 1.1 } } }))).toBe(defHash(changed({ visual: v })));
+    expect(defHash(changed({ visual: { ...v, sky: 3 } }))).not.toBe(defHash(changed({ visual: v })));
+  });
+});
+
+describe('visible beams', () => {
+  it('end at the first solid and leave out lamps without a beam', () => {
+    const def = {
+      ...LEVELS[0].level,
+      solids: [{ pos: [0, -0.5, 0], size: [10, 1, 10], material: 'tile' }],
+      visual: { lights: [{ kind: 'spot', pos: [0, 3, 0], intensity: 20 }, { kind: 'spot', pos: [0, 3, 0], intensity: 20, beam: 0 }, { kind: 'point', pos: [0, 3, 0], intensity: 20 }] },
+    } as unknown as LevelDef;
+    const cones = beamsOf(def);
+    expect(cones).toHaveLength(1);
+    expect(cones[0].length).toBeGreaterThan(3);
+    expect(cones[0].length).toBeLessThan(3.6);
+  });
+});
+
+describe('levels of detail', () => {
+  it('keep flat surfaces flat, stay within the error and keep a light gradient', async () => {
+    expect(await lodReady()).toBe(true);
+    // a 4 × 4 m sheet, finely divided, with a bright spot baked into it
+    const n = 65;
+    const position = new Float32Array(n * n * 3);
+    const attributes = new Float32Array(n * n * ATTRS);
+    const index: number[] = [];
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+      const i = y * n + x;
+      position.set([(x / (n - 1)) * 4, 0, (y / (n - 1)) * 4], i * 3);
+      attributes.set([0, 1, 0, 0.7, 0.7, 0.7, Math.exp(-((x - 20) ** 2 + (y - 20) ** 2) / 60)], i * ATTRS);
+      if (x < n - 1 && y < n - 1) index.push(i, i + n, i + 1, i + 1, i + n, i + n + 1);
+    }
+    const job = { id: 0, position, attributes, index: Uint32Array.from(index), pieces: [{ start: 0, count: index.length }] };
+    const { levels } = buildLods(job);
+    expect(levels[0].length).toBeGreaterThan(0);
+    let last = index.length;
+    let error = 0;
+    for (const l of levels[0]) {
+      expect(l.index.length).toBeLessThan(last * 0.76);
+      expect(l.error).toBeGreaterThan(error);
+      last = l.index.length;
+      error = l.error;
+    }
+    // vertices near the spot survive
+    const near = [...new Set(levels[0][0].index)].filter((i) => Math.hypot((i % n) - 20, Math.floor(i / n) - 20) < 14).length;
+    expect(near).toBeGreaterThan(20);
+  });
 });

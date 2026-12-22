@@ -1,6 +1,9 @@
 /**
  * World materials: cached physically based materials tiled per metre, with quality tiers.
  *
+ *   getMaterial(name)        the materials of `SolidDef.material`
+ *   finishMaterial(finish)   the architectural finishes of `SolidDef.finish` and `visual.arch` (pbr/finishes.ts)
+ *
  * Textures come from the offline-built sets (tools/textures → public/gfx/tex, see pbr/library.ts and
  * pbr/surface.ts). The preloader `textures` (docs/GRAPHICS.md §2) loads exactly the sets a level needs before it
  * is built. A set that is not part of the build, or fails to load, falls back to the procedural maps of
@@ -20,14 +23,15 @@
  * object, new textures / features), so meshes that already use them follow along.
  *   low    — textures up to 1024², no drift, no sheen / anisotropy
  *   medium — full textures, offset blending and metre-scale drift
- *   high   — + sheen (carpet), anisotropic brushed metal, fine relief at arm's length
- *   ultra  — + 16× anisotropic filtering
+ *   high   — + sheen (carpet), anisotropic brushed metal, fine relief at arm's length, parallax of ribs, bricks
+ *            and board marks near the player (8 steps)
+ *   ultra  — + 16× anisotropic filtering, parallax with 14 steps
  *
  * Lighting: the self-illumination of ceilings and blueprints only imitates bounce light for levels without a
  * bake; src/lighting switches it off (receivers.isFakeGlow) in the variants it makes for baked levels.
  */
 import * as THREE from 'three';
-import type { LevelDef, MaterialName, Quality, Vec3 } from '../types';
+import type { Face, Finish, FinishName, LevelDef, MaterialName, Quality, Vec3 } from '../types';
 import { makeSkyWindow } from './exterior';
 import { markShared } from './util';
 import * as G from './pbr/generators';
@@ -35,8 +39,9 @@ import { downsample, type Img } from './pbr/maps';
 import { addPatch, applyMacro, dataTexture, type MacroParams, textureBytes } from './pbr/gpu';
 import { generateSet, SETS, type SetName } from './pbr/sets';
 import { generateOnWorker } from './pbr/pool';
-import { available, onSetChange, requestSet, residentTextures, setInfo, setState, setTextureTier, type SetId } from './pbr/library';
-import { bindSurface, specSets, SurfaceMaterial, unbindSurface, type SurfaceSpec, type SurfaceTier } from './pbr/surface';
+import { available, onSetChange, releaseSets, requestSet, residentTextures, setInfo, setState, setTextureTier, type SetId } from './pbr/library';
+import { FINISHES } from './pbr/finishes';
+import { bindSurface, driftTexture, specSets, SurfaceMaterial, unbindSurface, type SurfaceSpec, type SurfaceTier } from './pbr/surface';
 import { loadManifest, registerPreloader } from '../assets';
 
 // ───────────────────────────── quality tiers ─────────────────────────────
@@ -53,19 +58,21 @@ interface Tier {
   detail: boolean;
   /** Largest texture of the offline sets. */
   maxSize: number;
+  /** Parallax steps of ribs and height maps. */
+  relief: number;
 }
 
 // texture sizes per tier live with the sets (pbr/sets.ts)
 const TIERS: Record<Quality, Tier> = {
-  low: { quality: 'low', anisotropy: 4, ormDiv: 1, physical: false, macro: false, detail: false, maxSize: 1024 },
-  medium: { quality: 'medium', anisotropy: 8, ormDiv: 2, physical: false, macro: true, detail: false, maxSize: 2048 },
-  high: { quality: 'high', anisotropy: 8, ormDiv: 2, physical: true, macro: true, detail: true, maxSize: 4096 },
-  ultra: { quality: 'ultra', anisotropy: 16, ormDiv: 2, physical: true, macro: true, detail: true, maxSize: 4096 },
+  low: { quality: 'low', anisotropy: 4, ormDiv: 1, physical: false, macro: false, detail: false, maxSize: 1024, relief: 0 },
+  medium: { quality: 'medium', anisotropy: 8, ormDiv: 2, physical: false, macro: true, detail: false, maxSize: 2048, relief: 0 },
+  high: { quality: 'high', anisotropy: 8, ormDiv: 2, physical: true, macro: true, detail: true, maxSize: 4096, relief: 8 },
+  ultra: { quality: 'ultra', anisotropy: 16, ormDiv: 2, physical: true, macro: true, detail: true, maxSize: 4096, relief: 14 },
 };
 
 let quality: Quality = 'high';
 
-const surfaceTier = (t: Tier): SurfaceTier => ({ variation: t.macro, vary: t.macro, detail: t.detail });
+const surfaceTier = (t: Tier): SurfaceTier => ({ variation: t.macro, vary: t.macro, detail: t.detail, relief: t.relief });
 
 // ───────────────────────────── texture sets ─────────────────────────────
 /** Base (repeat = 1) textures per `${set}@${size}.${image}`. */
@@ -127,6 +134,8 @@ interface MaterialSpec {
   macro?: Omit<MacroParams, 'metresPerUv'>;
   /** The offline texture set and its parameters; everything above is the fallback without it. */
   packed?: { surface: SurfaceSpec; params: (tier: Tier) => THREE.MeshPhysicalMaterialParameters };
+  /** Without the set's files the surface keeps its structure over the mean colour (no procedural maps). */
+  bare?: boolean;
   /** Non-PBR materials (built once, unaffected by tiers apart from their own logic). */
   custom?: () => THREE.Material;
 }
@@ -139,6 +148,12 @@ const PLAIN: THREE.MeshPhysicalMaterialParameters = {
   emissive: new THREE.Color(0, 0, 0), emissiveIntensity: 1,
 };
 
+/** Commercial loop pile in 500 mm tiles laid quarter-turned: the raster shows as light and shade, not as lines. */
+const loopPile = (tone: number): SurfaceSpec => ({
+  set: 'carpet', drift: { albedo: 0.06, rough: 0.03, grime: 0.16 }, pile: [0.10, 0.5],
+  slabs: { size: [0.5, 0.5], quarter: true, tone, joint: { width: 0.001, color: new THREE.Color('#14161a'), bevel: 0.0025, slope: 0.25, rough: 1, dirt: 0.12 } },
+});
+
 const SPECS: Record<MaterialName, MaterialSpec> = {
   carpet: {
     tile: G.CARPET_TILE_M,
@@ -149,10 +164,10 @@ const SPECS: Record<MaterialName, MaterialSpec> = {
     }),
     macro: { albedo: 0.11, rough: 0.04, grime: 0.45 },
     packed: {
-      surface: { set: 'carpet', cells: { mode: 'parity', grid: [4, 4], tone: 0.05 }, drift: { albedo: 0.1, rough: 0.05, grime: 0.35 }, detail: { set: 'felt', metres: 0.15, k: 0.35 } },
+      surface: loopPile(0.07),
       params: (t) => ({
-        ...PLAIN, color: new THREE.Color(1.14, 1.16, 1.2),
-        sheen: t.physical ? 0.35 : 0, sheenRoughness: 0.5, sheenColor: new THREE.Color('#cfd0d2'),
+        ...PLAIN, color: '#737b82',
+        sheen: t.physical ? 0.14 : 0, sheenRoughness: 0.5, sheenColor: new THREE.Color('#9aa3ab'),
       }),
     },
   },
@@ -166,10 +181,10 @@ const SPECS: Record<MaterialName, MaterialSpec> = {
     }),
     macro: { albedo: 0.1, rough: 0.04, grime: 0.35 },
     packed: {
-      surface: { set: 'carpet', cells: { mode: 'parity', grid: [4, 4], tone: 0.06 }, drift: { albedo: 0.1, rough: 0.05, grime: 0.3 }, detail: { set: 'felt', metres: 0.15, k: 0.35 } },
+      surface: loopPile(0.08),
       params: (t) => ({
-        ...PLAIN, color: '#949eae',
-        sheen: t.physical ? 0.3 : 0, sheenRoughness: 0.5, sheenColor: new THREE.Color('#7d8796'),
+        ...PLAIN, color: '#434c5a',
+        sheen: t.physical ? 0.14 : 0, sheenRoughness: 0.5, sheenColor: new THREE.Color('#66707e'),
       }),
     },
   },
@@ -179,7 +194,7 @@ const SPECS: Record<MaterialName, MaterialSpec> = {
     params: () => ({ color: '#efe8dc', roughness: 1, metalness: 0, normalScale: V2(1) }),
     macro: { albedo: 0.045, rough: 0.12 },
     packed: {
-      surface: { set: 'plaster', vary: true, drift: { albedo: 0.045, rough: 0.12, grime: 0.05 }, broad: 0.55, detail: { set: 'rubber', metres: 0.18, k: 0.12 } },
+      surface: FINISHES.plaster.surface(new THREE.Color('#ffffff')),
       params: () => ({ ...PLAIN, color: '#eeebe5' }),
     },
   },
@@ -189,7 +204,7 @@ const SPECS: Record<MaterialName, MaterialSpec> = {
     params: () => ({ color: '#5fa39d', roughness: 1, metalness: 0, normalScale: V2(1) }),
     macro: { albedo: 0.05, rough: 0.12 },
     packed: {
-      surface: { set: 'plaster', vary: true, drift: { albedo: 0.045, rough: 0.12, grime: 0.05 }, broad: 0.55, detail: { set: 'rubber', metres: 0.18, k: 0.12 } },
+      surface: FINISHES.plaster.surface(new THREE.Color('#ffffff')),
       params: () => ({ ...PLAIN, color: '#5fa39d' }),
     },
   },
@@ -205,9 +220,9 @@ const SPECS: Record<MaterialName, MaterialSpec> = {
     }),
     macro: { albedo: 0.035, rough: 0 },
     packed: {
-      surface: { set: 'ceiling', cells: { mode: 'flips', grid: [2, 2], tilt: 0.006, tone: 0.035 }, drift: { albedo: 0.04, rough: 0 }, emit: true },
-      // fine-fissured white board: the maps average 0.79, warm; a new office ceiling reflects 0.87, neutral
-      params: () => ({ ...PLAIN, color: new THREE.Color(1.05, 1.08, 1.13), emissive: new THREE.Color('#fffaf2'), emissiveIntensity: 0.3 }),
+      surface: { ...FINISHES.acousticTile.surface(new THREE.Color('#ffffff')), emit: true },
+      // a new office ceiling reflects 0.87, neutral
+      params: () => ({ ...PLAIN, color: '#f1f0ec', emissive: new THREE.Color('#fffaf2'), emissiveIntensity: 0.27 }),
     },
   },
   concrete: {
@@ -368,6 +383,90 @@ const SPECS: Record<MaterialName, MaterialSpec> = {
   },
 };
 
+// ───────────────────────────── finishes (contract) ─────────────────────────────
+
+/**
+ * Architectural surface of a `Finish` (docs/GRAPHICS.md §10): cached and SHARED (never mutate or dispose it),
+ * follows quality tiers in place, loaded by the level preloader, works with `makeVariant` of src/lighting.
+ *
+ *   geometry   UV = METRES, exactly what applyBoxUVs(geo, size, 1, worldCentre) writes: u = horizontal, v = up on
+ *              walls; u = X, v = −Z on floors. Patterns need no other attribute. World-aligned UVs make neighbours
+ *              continue each other's courses; `turn: 90` rotates the pattern (boards run along v instead of u).
+ *   `vertexColors: true`   multiplies the colour by the `color` attribute (linear), so one draw call can carry many
+ *              tints; the geometry must then have that attribute.
+ *
+ *   finishMaterial('brickWhite')
+ *   finishMaterial({ name: 'zellige', tint: '#2f7d6b' })
+ *   finishMaterial({ name: 'oakPlank', turn: 90 }, { vertexColors: true })
+ */
+export function finishMaterial(finish: Finish, opts: FinishOptions = {}): THREE.Material {
+  const f = typeof finish === 'string' ? { name: finish } : finish;
+  const spec = FINISHES[f.name];
+  if (!spec) return getMaterial('wall');
+  const tint = f.tint ?? spec.color;
+  const scale = f.scale && f.scale > 0 ? f.scale : 1;
+  const turn = f.turn === 90;
+  const key = `finish:${f.name}|${tint.toLowerCase()}|${scale.toFixed(3)}|${turn ? 90 : 0}|${opts.vertexColors ? 'v' : ''}`;
+  const hit = materialCache.get(key);
+  if (hit) return hit.mat;
+  const mat = new SurfaceMaterial({ vertexColors: opts.vertexColors === true });
+  const e: Entry = { spec: finishSpec(f.name, tint), uvScale: undefined, mat, clones: [], stretch: scale, turn };
+  configure(e, TIERS[quality]);
+  mat.name = `finish:${f.name}`;
+  markShared(mat);
+  materialCache.set(key, e);
+  return mat;
+}
+
+/** Everything `configure` needs for a finish in one colour. */
+function finishSpec(name: FinishName, css: string): MaterialSpec {
+  const f = FINISHES[name];
+  const tint = new THREE.Color(css);
+  const surface = f.surface(tint);
+  // material.color × mean of the colour map = mean reflectance: what the light baker sees
+  const color = surface.glaze ? tint.clone().multiplyScalar(1 / Math.max(0.3, setInfo(surface.set).mean[1])) : tint.clone();
+  if (surface.palette) {
+    const n = surface.palette.pick === 'checker' ? 2 : 4;
+    color.setRGB(0, 0, 0);
+    for (let i = 0; i < n; i++) color.add(surface.palette.colors[i].clone().multiplyScalar(1 / n));
+  }
+  if (surface.keep !== undefined) {
+    const [r, g, b] = setInfo(surface.set).mean;
+    color.setRGB(color.r / r, color.g / g, color.b / b);
+  }
+  return { tile: 1, packed: { surface, params: (t) => ({ ...PLAIN, color, ...f.params?.(t.physical, tint) }) }, bare: true };
+}
+
+/** Texture sets a finish needs: for modules that announce them with `addSetProvider`. */
+export function finishTextureSets(finish: Finish): SetId[] {
+  const name = typeof finish === 'string' ? finish : finish.name;
+  const spec = FINISHES[name];
+  return spec ? specSets(spec.surface(new THREE.Color(spec.color))) : [];
+}
+
+export function isFinishName(x: unknown): x is FinishName {
+  return typeof x === 'string' && Object.prototype.hasOwnProperty.call(FINISHES, x);
+}
+
+/** Every finish mentioned anywhere in a piece of level data (solids, arch, …). */
+export function collectFinishes(data: unknown, out = new Set<FinishName>()): Set<FinishName> {
+  if (isFinishName(data)) out.add(data);
+  else if (Array.isArray(data)) for (const x of data) collectFinishes(x, out);
+  else if (data && typeof data === 'object') for (const x of Object.values(data)) collectFinishes(x, out);
+  return out;
+}
+
+export interface FinishOptions {
+  /** Multiply by the geometry's `color` attribute (linear RGB). */
+  vertexColors?: boolean;
+}
+
+/** The finish of one face of a solid, or undefined where its `material` shows. */
+export function faceFinish(finish: Finish | Partial<Record<Face, Finish>> | undefined, face: Face): Finish | undefined {
+  if (!finish || typeof finish === 'string') return finish;
+  return 'name' in finish ? finish as Finish : (finish as Partial<Record<Face, Finish>>)[face];
+}
+
 /** Natural texture density of each material in repeats per metre (what uvScale overrides). */
 export function defaultUvScale(name: MaterialName): number {
   const p = SPECS[name].packed;
@@ -381,11 +480,14 @@ export function materialCastsShadow(name: MaterialName): boolean {
 
 // ───────────────────────────── caches ─────────────────────────────
 interface Entry {
-  name: MaterialName;
+  spec: MaterialSpec;
   uvScale: number | undefined;
   mat: THREE.Material;
   /** Per-material repeat clones of the base textures (share the base's GPU upload). */
   clones: THREE.Texture[];
+  /** Finishes: size relative to life, pattern turned by 90°. */
+  stretch?: number;
+  turn?: boolean;
 }
 
 const materialCache = new Map<string, Entry>();
@@ -394,7 +496,7 @@ const MAP_SLOTS = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 
 
 /** (Re)bind textures and tier-dependent parameters of a cached PBR material. */
 function configure(e: Entry, tier: Tier): void {
-  const spec = SPECS[e.name];
+  const spec = e.spec;
   const m = e.mat as SurfaceMaterial;
   for (const c of e.clones) c.dispose();
   e.clones = [];
@@ -402,6 +504,7 @@ function configure(e: Entry, tier: Tier): void {
     if (!t) return null;
     const c = t.clone();
     c.repeat.set(ru, rv);
+    if (e.turn) c.rotation = Math.PI / 2;
     markShared(c);
     e.clones.push(c);
     return c;
@@ -409,9 +512,15 @@ function configure(e: Entry, tier: Tier): void {
   m.defines = m.defines ?? {};
   delete m.defines.SC_MACRO;
   const state = spec.packed ? setState(spec.packed.surface.set) : 'missing';
-  if (spec.packed && state !== 'missing') {
+  if (spec.packed && (state !== 'missing' || spec.bare)) {
     m.setValues({ ...spec.packed.params(tier) });
-    const perUnit = e.uvScale !== undefined ? 1 / e.uvScale : 1;
+    const perUnit = (e.uvScale !== undefined ? 1 / e.uvScale : 1) / (e.stretch ?? 1);
+    if (spec.bare) {
+      bindSurface(m, spec.packed.surface, surfaceTier(tier), clone, perUnit, 0, true);
+      m.onDraw = state === 'loading' ? () => requestSurface(spec.packed!.surface) : null;
+      m.needsUpdate = true;
+      return;
+    }
     if (!bindSurface(m, spec.packed.surface, surfaceTier(tier), clone, perUnit, e.uvScale !== undefined ? perUnit : 0)) {
       // part of this build, but nobody loaded it yet: mean colour until it arrives, first draw fetches it
       const info = setInfo(spec.packed.surface.set);
@@ -423,7 +532,7 @@ function configure(e: Entry, tier: Tier): void {
     } else {
       m.onDraw = null;
     }
-      m.needsUpdate = true;
+    m.needsUpdate = true;
     return;
   }
   m.onDraw = null;
@@ -454,8 +563,7 @@ function requestSurface(s: SurfaceSpec): void {
 function reconfigure(which?: (spec: MaterialSpec) => boolean): void {
   const tier = TIERS[quality];
   for (const e of materialCache.values()) {
-    const spec = SPECS[e.name];
-    if (!spec.custom && (!which || which(spec))) configure(e, tier);
+    if (!e.spec.custom && (!which || which(e.spec))) configure(e, tier);
   }
 }
 
@@ -464,9 +572,9 @@ onSetChange((id) => reconfigure((spec) => !!spec.packed && specSets(spec.packed.
 function createEntry(name: MaterialName, uvScale: number | undefined): Entry {
   const spec = SPECS[name];
   const tier = TIERS[quality];
-  if (spec.custom) return { name, uvScale, mat: spec.custom(), clones: [] };
+  if (spec.custom) return { spec, uvScale, mat: spec.custom(), clones: [] };
   const mat = new SurfaceMaterial();
-  const e: Entry = { name, uvScale, mat, clones: [] };
+  const e: Entry = { spec, uvScale, mat, clones: [] };
   if (spec.macro) applyMacro(mat, { ...spec.macro, metresPerUv: uvScale !== undefined ? 1 / uvScale : 1 });
   configure(e, tier);
   return e;
@@ -590,12 +698,16 @@ export function levelMaterials(def: Pick<LevelDef, 'solids'>): MaterialName[] {
 
 // ───────────────────────────── level preloader ─────────────────────────────
 
-/** Texture sets of the world materials a level uses (elements bring metal, painted trim, hazard stripes). */
-export function levelTextureSets(def: Pick<LevelDef, 'solids'>): SetId[] {
+/** Texture sets of the materials and finishes a level uses (elements bring metal, painted trim, hazard stripes). */
+export function levelTextureSets(def: Pick<LevelDef, 'solids'> & { visual?: unknown }): SetId[] {
   const names = new Set<MaterialName>(['metal', 'trim', 'hazard', 'wall']);
-  for (const s of def.solids) if (SPECS[s.material]) names.add(s.material);
+  for (const s of def.solids) if (s.visible !== false && SPECS[s.material]) names.add(s.material);
   if (names.has('skyWindow')) names.add('wood'); // window boards
   const out = new Set<SetId>();
+  // whatever names a finish, in solids or in the architecture of `visual`
+  const finishes = collectFinishes(def.solids.filter((s) => s.visible !== false).map((s) => s.finish));
+  collectFinishes(def.visual, finishes);
+  for (const n of finishes) for (const id of finishTextureSets(n)) out.add(id);
   for (const n of names) {
     const p = SPECS[n].packed;
     if (p) for (const id of specSets(p.surface)) if (TIERS[quality].detail || id !== p.surface.detail?.set) out.add(id);
@@ -609,9 +721,26 @@ export function addSetProvider(fn: (def: LevelDef) => SetId[] | Promise<SetId[]>
   setProviders.add(fn);
 }
 
+/** Sets each prepared level needs, for `releaseTextures`. */
+const needs = new Map<string, Set<SetId>>();
+
+/**
+ * Free the GPU memory of texture sets the level does not use (materials are cached for the whole session, so
+ * without this every level played adds to it). Call it when a prepared level has replaced the previous one.
+ */
+export function releaseTextures(levelId: string): number {
+  const keep = needs.get(levelId);
+  return keep ? releaseSets(keep) : 0;
+}
+
 registerPreloader('textures', async (def, q) => {
   if (q !== quality) setMaterialQuality(q);
-  const load = (ids: SetId[]): Promise<unknown> => Promise.all(ids.filter(available).map(requestSet));
+  const keep = new Set<SetId>();
+  needs.set(def.id, keep);
+  const load = (ids: SetId[]): Promise<unknown> => {
+    for (const id of ids) keep.add(id);
+    return Promise.all(ids.filter(available).map(requestSet));
+  };
   await Promise.all([load(levelTextureSets(def)), ...[...setProviders].map(async (fn) => load(await fn(def)))]);
 });
 
@@ -693,33 +822,56 @@ export function applyBoxUVs(geo: THREE.BufferGeometry, size: Vec3, uvScale = 1, 
 
 // ───────────────────────────── glass ─────────────────────────────
 /**
- * Thin architectural glass: a clear, faintly green-blue dielectric (ior 1.5, near-mirror finish).
- * Reflections (sun glint, environment) keep full strength while only the body tint is attenuated by
- * opacity: the shader folds the specular term into a "specular-weighted" alpha, so ordinary alpha
- * blending composites `tint·a + reflection + behind·(1 − a')` — correct with in-shader tone mapping
- * (low tier) and in the linear HDR pipeline alike. Panes get more opaque toward grazing angles
- * (Fresnel) with a faint cool rim, so the player always sees the glass is there. No transmission
- * pass (cheap on every tier).
+ * Thin architectural glass: a faintly green dielectric (ior 1.5, near-mirror finish) that reads as a pane of
+ * several millimetres:
+ *   - the body tint follows the path through the pane, so it deepens towards grazing angles;
+ *   - float glass is never quite flat: reflections swim a little over half a metre;
+ *   - wipe marks and hands (0.9 ‥ 1.6 m up) stay invisible straight on and catch the light at grazing angles.
+ * Reflections (sun glint, environment) keep full strength while only the body is attenuated by opacity: the
+ * shader folds the specular term into a "specular-weighted" alpha, so ordinary alpha blending composites
+ * `tint·a + reflection + behind·(1 − a')` — correct with in-shader tone mapping (low tier) and in the linear HDR
+ * pipeline alike. No transmission pass (cheap on every tier): two fetches of the shared 256² noise.
  */
 function makeGlass(): THREE.Material {
   const m = new THREE.MeshPhysicalMaterial({
-    color: '#d3ecee',
-    roughness: 0.035,
+    color: '#bfe0d8',
+    roughness: 0.03,
     metalness: 0,
     ior: 1.5,
     specularIntensity: 1,
     transparent: true,
-    opacity: 0.12,
+    opacity: 0.1,
     depthWrite: false,
   });
   addPatch(m, 'glass', (shader) => {
+    shader.uniforms.uGlNoise = { value: driftTexture() };
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vGlUv;')
+      .replace('#include <uv_vertex>', '#include <uv_vertex>\n\tvGlUv = uv;');
     shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vGlUv;\nuniform sampler2D uGlNoise;')
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+	vec4 glA = texture2D( uGlNoise, vGlUv * vec2( 0.31, 0.23 ) );
+	vec4 glB = texture2D( uGlNoise, vGlUv * vec2( 2.3, 1.7 ) + glA.ba );
+	float glHand = smoothstep( 0.80, 0.98, vGlUv.y ) * smoothstep( 1.75, 1.45, vGlUv.y );
+	float glSmear = smoothstep( 0.50, 0.86, glA.r * 0.45 + glB.g * 0.62 ) * ( 0.35 + 0.65 * glHand ) + 0.25 * smoothstep( 0.62, 0.9, glB.b );
+	roughnessFactor += 0.16 * glSmear;`,
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+	normal = normalize( normal + ( viewMatrix * vec4( ( glA.rgb - 0.5 ) * 0.022 + ( glB.rga - 0.5 ) * 0.0024, 0.0 ) ).xyz );`,
+      )
       .replace(
         'vec3 outgoingLight = totalDiffuse + totalSpecular + totalEmissiveRadiance;',
         `float scNV = saturate( abs( dot( normalize( vViewPosition ), normal ) ) );
 	float scFres = pow( 1.0 - scNV, 4.0 );
-	float scA = clamp( diffuseColor.a + scFres * 0.5, 0.0, 0.9 );
-	vec3 scSpec = totalSpecular * ( 1.0 + scFres * 1.5 ) + vec3( 0.55, 0.72, 0.78 ) * scFres * 0.16;
+	// path through the pane: 1 / cos of the refracted ray (ior 1.5)
+	float scPath = 1.0 / sqrt( 1.0 - ( 1.0 - scNV * scNV ) / 2.25 );
+	float scA = clamp( 1.0 - pow( 1.0 - diffuseColor.a, scPath * scPath ) + scFres * 0.34 + glSmear * ( 0.018 + 0.16 * scFres ), 0.0, 0.9 );
+	vec3 scSpec = totalSpecular * ( 1.0 + scFres * 1.5 ) + vec3( 0.50, 0.70, 0.66 ) * scFres * 0.12;
 	vec3 scPre = totalDiffuse * scA + scSpec + totalEmissiveRadiance;
 	float scA2 = clamp( max( scA, dot( scSpec, vec3( 0.2126, 0.7152, 0.0722 ) ) ), scA, 0.96 );
 	vec3 outgoingLight = scPre / scA2;`,

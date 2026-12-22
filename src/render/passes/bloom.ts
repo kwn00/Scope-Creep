@@ -109,6 +109,9 @@ export class BloomPass {
   /** Smallest mip: log2 average of the exposed luminance in alpha. */
   get meter(): THREE.Texture { return this.mips[this.mips.length - 1].texture; }
 
+  /** Log-luminance of the surroundings (1/32 of the output): the base of the local contrast. */
+  get base(): THREE.WebGLRenderTarget | null { return this.mips[4] ?? null; }
+
   setSize(w: number, h: number): void {
     for (const rt of this.mips) {
       w = Math.max(1, w >> 1);

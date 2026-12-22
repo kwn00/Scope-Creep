@@ -12,7 +12,7 @@
  */
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import type { LightingPreset, Quality } from '../types';
+import type { GradeDef, LightingPreset, Quality } from '../types';
 import type { ResolvedLighting } from '../lighting/presets';
 import { setSkyMode } from './exterior';
 import { WINDOW_U } from './exterior/window';
@@ -38,6 +38,7 @@ export interface LightSetup {
   /** Level multipliers (def.visual). */
   exposure?: number;
   volumetric?: number;
+  grade?: GradeDef;
   bounds: THREE.Box3;
 }
 
@@ -46,7 +47,7 @@ interface Preset {
   sky: 'day' | 'dusk';
   /** Exposed radiance of a surface of albedo 0.5 in median light (baked levels). */
   key: number;
-  /** Windows and background relative to their own exposure (baked levels). */
+  /** Brightness of the world outside on the screen (baked levels): a stop or two above the room, never plain white. */
   outside: number;
   /** Fill for levels without a bake. */
   fallback: { hemi: { sky: string; ground: string; intensity: number }; ambient: number; env: number; exposure: number; sun: number };
@@ -54,37 +55,40 @@ interface Preset {
 }
 
 const PRESETS: Record<LightingPreset, Preset> = {
-  // late morning: bright, neutral, sun patches well above the room
+  // late morning: bright, clean whites, rich accents, sun patches well above the room
   office: {
-    background: '#dbe6ee', sky: 'day', key: 0.255, outside: 2.2,
+    background: '#dbe6ee', sky: 'day', key: 0.262, outside: 1.5,
     fallback: { hemi: { sky: '#eef4ff', ground: '#bfae96', intensity: 1.5 }, ambient: 0.35, env: 0.5, exposure: 0.95, sun: 0.4 },
     grade: {
       ...DEFAULT_GRADE,
-      autoKey: 0.31, temperature: -0.05, contrast: 0.18, saturation: 1.1, shadowTint: '#f0f4ff', highlightTint: '#fff8ef', vignette: 0.2, grain: 0.02,
+      autoKey: 0.31, autoStrength: 0.5, autoMaxEv: 0.9, adapt: 0.52, contrast: 1.36, pivot: 0.28, clarity: 0.22, saturation: 1.25,
+      shadowTint: '#ecf1ff', highlightTint: '#fffaf3', vignette: 0.2, grain: 0.018,
       bloom: 1, bloomThreshold: 1.8,
       haze: { color: '#dfe8f0', intensity: 0.9, density: 0.004, baseHeight: 0, falloff: 0.16, maxDist: 90 },
-      shafts: 0.6,
+      shafts: 0.9,
     },
   },
   // golden hour: low key, warm light against lavender shadows
   evening: {
-    background: '#4b4066', sky: 'dusk', key: 0.13, outside: 1.25,
+    background: '#4b4066', sky: 'dusk', key: 0.135, outside: 1.6,
     fallback: { hemi: { sky: '#a596e0', ground: '#9c6448', intensity: 1.1 }, ambient: 0.25, env: 0.4, exposure: 1.05, sun: 0.4 },
     grade: {
       ...DEFAULT_GRADE,
-      autoKey: 0.17, temperature: -0.1, lift: [0.018, 0.018, 0.026], gamma: [1.06, 1.06, 1.07], contrast: 0.1, saturation: 1.06, shadowTint: '#e2e4ff', highlightTint: '#fff4e6', vignette: 0.26, grain: 0.017,
+      autoKey: 0.17, autoStrength: 0.45, autoMaxEv: 0.9, adapt: 0.3, contrast: 1.3, pivot: 0.2, clarity: 0.2, saturation: 1.2,
+      lift: [0.02, 0.019, 0.03], shadowTint: '#dfe2ff', highlightTint: '#fff4e4', vignette: 0.26, grain: 0.017,
       bloom: 1.25, bloomThreshold: 1.5, bloomScatter: 0.72,
       haze: { color: '#8a6f86', intensity: 0.8, density: 0.004, baseHeight: 0, falloff: 0.2, maxDist: 80 },
-      shafts: 0.6,
+      shafts: 0.9,
     },
   },
-  // pools of cool light with darkness in between
+  // pools of light with darkness in between
   basement: {
-    background: '#1a2124', sky: 'day', key: 0.15, outside: 1.3,
+    background: '#1a2124', sky: 'day', key: 0.15, outside: 1.6,
     fallback: { hemi: { sky: '#cfe9ee', ground: '#3b3d37', intensity: 0.95 }, ambient: 0.22, env: 0.35, exposure: 1, sun: 0.4 },
     grade: {
       ...DEFAULT_GRADE,
-      autoKey: 0.145, lift: [0.01, 0.013, 0.015], gamma: [1.03, 1.03, 1.03], contrast: 0.17, saturation: 1.05, shadowTint: '#e6f1f4', highlightTint: '#f8fffa', vignette: 0.3, grain: 0.018,
+      autoKey: 0.135, adapt: 0.4, contrast: 1.33, pivot: 0.17, clarity: 0.25, saturation: 1.25,
+      lift: [0.014, 0.018, 0.02], shadowTint: '#e0eef4', highlightTint: '#fdfff8', vignette: 0.3, grain: 0.018,
       bloom: 1.3, bloomThreshold: 1.5, bloomScatter: 0.72,
       haze: { color: '#5a6f77', intensity: 0.8, density: 0.01, baseHeight: 0, falloff: 0.3, maxDist: 60 },
       shafts: 0.9, volumeGlow: 1.25,
@@ -92,17 +96,44 @@ const PRESETS: Record<LightingPreset, Preset> = {
   },
   // big soft daylight, crisp patches, long sightlines
   atrium: {
-    background: '#cde2f2', sky: 'day', key: 0.25, outside: 2.2,
+    background: '#cde2f2', sky: 'day', key: 0.25, outside: 1.5,
     fallback: { hemi: { sky: '#e8f3ff', ground: '#cbb898', intensity: 1.5 }, ambient: 0.35, env: 0.5, exposure: 0.95, sun: 0.4 },
     grade: {
       ...DEFAULT_GRADE,
-      autoKey: 0.28, autoStrength: 0.5, autoMaxEv: 1.1, temperature: 0.06, contrast: 0.18, saturation: 1.08, shadowTint: '#eef4ff', highlightTint: '#fff8ee', vignette: 0.18, grain: 0.018,
+      autoKey: 0.28, autoStrength: 0.5, autoMaxEv: 1.1, temperature: 0.04, adapt: 0.52, contrast: 1.34, pivot: 0.28, clarity: 0.22, saturation: 1.22,
+      shadowTint: '#e9f1ff', highlightTint: '#fffaf0', vignette: 0.18, grain: 0.018,
       bloom: 0.95, bloomThreshold: 1.9,
       haze: { color: '#dbe8f4', intensity: 0.95, density: 0.002, baseHeight: 0, falloff: 0.08, maxDist: 160 },
-      shafts: 0.6,
+      shafts: 0.9,
     },
   },
 };
+
+/** A level's own grade on top of its preset (types.ts GradeDef): multipliers and overrides. */
+export function applyGrade(base: GradeParams, d: GradeDef | undefined): GradeParams {
+  if (!d) return base;
+  const h = d.haze;
+  const g: GradeParams = {
+    ...base,
+    contrast: 1 + (base.contrast - 1) * (d.contrast ?? 1),
+    clarity: base.clarity * (d.contrast ?? 1),
+    saturation: base.saturation * (d.saturation ?? 1),
+    bloom: base.bloom * (d.bloom ?? 1),
+    vignette: Math.min(1, base.vignette * (d.vignette ?? 1)),
+    temperature: base.temperature + (d.warmth ?? 0),
+    tint: base.tint + (d.tint ?? 0),
+    adapt: d.adapt ?? base.adapt,
+    shadowTint: d.shadows ?? base.shadowTint,
+    highlightTint: d.highlights ?? base.highlightTint,
+    dust: base.dust * (d.dust ?? 1),
+  };
+  if (base.haze && h) {
+    g.haze = { ...base.haze, density: base.haze.density * (h.density ?? 1), color: h.color ?? base.haze.color, baseHeight: h.base ?? base.haze.baseHeight, falloff: h.falloff ?? base.haze.falloff };
+  }
+  const m = d.mist;
+  if (m) g.mist = { floor: m.floor ?? 0, height: m.height ?? 0.45, density: m.density ?? 1, color: m.color ?? '#dfeaf2' };
+  return g;
+}
 
 const SUN_DISTANCE = 60;
 
@@ -152,11 +183,12 @@ export function setupEnvironment(
   }
   exposure *= setup.exposure ?? 1;
   const v = setup.volumetric ?? 1;
+  const look = applyGrade(P.grade, setup.grade);
   const grade: GradeParams = {
-    ...P.grade,
+    ...look,
     exposure,
-    shafts: P.grade.shafts * v,
-    haze: P.grade.haze ? { ...P.grade.haze, density: P.grade.haze.density * v, intensity: P.grade.haze.intensity / Math.max(exposure, 0.05) } : null,
+    shafts: look.shafts * v,
+    haze: look.haze ? { ...look.haze, density: look.haze.density * v, intensity: look.haze.intensity / Math.max(exposure, 0.05) } : null,
   };
 
   renderer.toneMappingExposure = exposure;
@@ -202,8 +234,8 @@ export function setupEnvironment(
     grade,
     matchExterior(): void {
       if (!baked) return;
-      WINDOW_U.uWinExposure.value *= P.outside;
-      scene.backgroundIntensity *= P.outside;
+      // a dim level is exposed longer; its windows must not burn out because of that
+      WINDOW_U.uWinExposure.value *= THREE.MathUtils.clamp(P.outside / exposure, 0.35, 2.8);
     },
     captureProbe(at, hide = []): void {
       if (baked || disposed || !profile.envProbe) return;

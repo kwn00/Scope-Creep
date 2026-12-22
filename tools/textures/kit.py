@@ -414,6 +414,17 @@ def mip_albedo(rgb_lin, alpha=None, keep_contrast: float = 0.0):
         c = _half(c)
 
 
+def mip_data(rgb_lin, a):
+    """Like mip_albedo, but the fourth channel is a value of its own (height, glaze mask), not coverage."""
+    c = np.concatenate([rgb_lin, a.astype(F)[..., None]], -1).astype(F)
+    out = []
+    while True:
+        out.append(_u8(np.concatenate([lin2srgb(c[..., :3]), c[..., 3:]], -1)))
+        if c.shape[0] == 1 and c.shape[1] == 1:
+            return out
+        c = _half(c)
+
+
 def mip_normal_orm(n, occ, rough, metal, orm_shift: int = 0, rough_from_variance: float = 1.0):
     """
     Normal and ORM chains together: each level's normal is the renormalised mean, and the lost length widens the

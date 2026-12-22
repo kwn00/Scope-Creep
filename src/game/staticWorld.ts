@@ -2,17 +2,26 @@
  * Static level geometry: SolidDef boxes → merged meshes (one draw call per material) + fixed
  * cuboid colliders.
  *
+ * What a face looks like, first match wins: a patch of the architecture kit (src/game/arch/skin.ts) that covers it,
+ * `SolidDef.finish` (per face), the `material`. Glass, sky windows, light panels, voids and hazard stripes always
+ * keep their material. Paint of the kit (supergraphics, inlays) follows as meshes of its own.
+ *
  * The visible geometry comes from the lightmap layout (src/lighting/layout.ts): box faces split into the
  * parts somebody can see and the parts nobody can, with a second UV set (`uv1`) into the level's
  * lightmap atlas. Tags for the baked lighting: `userData.gi` ('lightmap' | 'none') and, for the ceiling
  * luminaires, `userData.panel` ('on' | 'off': the evening and basement presets switch some of them off).
  */
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { applyBoxUVs, getMaterial } from '../art';
-import { layoutStatic, type LayoutSolid, type StaticLayout } from '../lighting/layout';
+import { getMaterial } from '../art';
+import { faceFinish } from '../art/materials';
+import { layoutStatic, type StaticLayout } from '../lighting/layout';
 import { panelIsOn, resolveLighting } from '../lighting/presets';
-import type { LevelDef, MaterialName } from '../types';
+import type { Face, LevelDef, MaterialName } from '../types';
+import { solveArch } from './arch';
+import { matOf } from './arch/ctx';
+import { bucketMaterial, paintMaterial } from './arch/materials';
+import { keyOf, type MatRef, type V3 } from './arch/mesh';
+import { atlasRects, newSkin, paintFace, skinFace, skinGeometry, type AtlasRect, type Skin, type Skins } from './arch/skin';
 import { RAPIER, GROUPS } from './physics';
 import { DEG } from './util';
 
@@ -28,14 +37,28 @@ export interface StaticWorld {
   dispose(): void;
 }
 
-/** Box geometry of one solid from its atlas layout (relative to the solid's centre, unrotated). */
-function solidGeometry(l: LayoutSolid): THREE.BufferGeometry {
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(l.position.slice(), 3));
-  geo.setAttribute('normal', new THREE.BufferAttribute(l.normal.slice(), 3));
-  geo.setAttribute('uv1', new THREE.BufferAttribute(l.uv1.slice(), 2));
-  geo.setIndex(new THREE.BufferAttribute(l.indices, 1));
-  return geo;
+/** These never take a finish: their look is part of the gameplay. */
+const FIXED_LOOK = new Set<MaterialName>(['glass', 'skyWindow', 'lightPanel', 'void', 'hazard']);
+const FACES: Record<string, Face> = { '0|1': 'px', '0|-1': 'nx', '1|1': 'py', '1|-1': 'ny', '2|1': 'pz', '2|-1': 'nz' };
+
+/** The light baker wants the colours of painted things but no second set of texels under them. */
+const baking = (): boolean => typeof location !== 'undefined' && new URLSearchParams(location.search).has('bake');
+
+function skinsOf(def: LevelDef): Skins | null {
+  try {
+    return solveArch(def)?.skins ?? null;
+  } catch (err) {
+    console.error('[arch] failed', err);
+    return null;
+  }
+}
+
+function transform(s: Skin, from: number, m: THREE.Matrix4): void {
+  const v = new THREE.Vector3();
+  for (let i = from; i < s.pos.length; i += 3) {
+    v.set(s.pos[i], s.pos[i + 1], s.pos[i + 2]).applyMatrix4(m).toArray(s.pos, i);
+    v.set(s.nrm[i], s.nrm[i + 1], s.nrm[i + 2]).transformDirection(m).toArray(s.nrm, i);
+  }
 }
 
 export function buildStaticWorld(world: RAPIER.World, def: LevelDef): StaticWorld {
@@ -47,7 +70,18 @@ export function buildStaticWorld(world: RAPIER.World, def: LevelDef): StaticWorl
   group.name = 'static';
   const colliders: RAPIER.Collider[] = [];
   const bounds = new THREE.Box3();
-  const buckets = new Map<string, { material: MaterialName; uvScale: number | undefined; panel: 'on' | 'off' | undefined; geos: THREE.BufferGeometry[] }>();
+  const buckets = new Map<string, { name: string; material: () => THREE.Material; solid: MaterialName | null; panel: 'on' | 'off' | undefined; skin: Skin }>();
+  const bucket = (key: string, make: () => Omit<NonNullable<ReturnType<typeof buckets.get>>, 'skin'> & { colours: boolean }): Skin => {
+    let b = buckets.get(key);
+    if (!b) {
+      const { colours, ...rest } = make();
+      buckets.set(key, (b = { ...rest, skin: newSkin(colours) }));
+    }
+    return b.skin;
+  };
+  const arch = skinsOf(def);
+  const patches = arch?.patches ?? [];
+  const painted: AtlasRect[] = [];
   const euler = new THREE.Euler();
   const quat = new THREE.Quaternion();
   const mat4 = new THREE.Matrix4();
@@ -80,19 +114,24 @@ export function buildStaticWorld(world: RAPIER.World, def: LevelDef): StaticWorl
     bounds.union(boxes[i]);
 
     const placed = bySolid.get(i);
-    if (s.visible !== false && placed) {
-      const geo = solidGeometry(placed);
-      // Unrotated boxes get world-aligned UVs so adjacent pieces (wall segments around a doorway,
-      // floor strips around a pit) continue each other's pattern without visible seams.
+    if (s.visible !== false && placed && !arch?.hidden.has(i)) {
       const unrotated = !s.rot || (s.rot[0] === 0 && s.rot[1] === 0 && s.rot[2] === 0);
-      // (Luminaires start at their own corner: the lens frame belongs to each fitting.)
-      applyBoxUVs(geo, s.size, s.uvScale, unrotated && s.material !== 'lightPanel' ? s.pos : undefined);
-      geo.applyMatrix4(mat4);
       const panel = s.material === 'lightPanel' ? (panelIsOn(i, panelShare) ? 'on' : 'off') : undefined;
-      const key = `${s.material}|${s.uvScale ?? ''}|${panel ?? ''}`;
-      let b = buckets.get(key);
-      if (!b) buckets.set(key, (b = { material: s.material, uvScale: s.uvScale, panel, geos: [] }));
-      b.geos.push(geo);
+      // Unrotated boxes get world-aligned UVs so adjacent pieces (wall segments around a doorway, floor strips around
+      // a pit) continue each other's pattern. The others, and luminaires (their lens frame), start at a corner.
+      const shift: V3 = unrotated && !panel ? [0, 0, 0] : [sx / 2 - (unrotated ? s.pos[0] : 0), sy / 2 - (unrotated ? s.pos[1] : 0), sz / 2 - (unrotated ? s.pos[2] : 0)];
+      const own = (): Skin => bucket(`${s.material}|${s.uvScale ?? ''}|${panel ?? ''}`, () => ({
+        name: `static:${s.material}`, solid: s.material, panel, colours: false,
+        material: () => getMaterial(s.material, s.uvScale !== undefined ? { uvScale: s.uvScale } : undefined),
+      }));
+      const into = (m: MatRef | null): Skin => (m ? bucket(keyOf(m), () => ({ name: `static:${m.finish ? 'f' : 's'}:${m.name}`, solid: null, panel: undefined, colours: true, material: () => bucketMaterial(keyOf(m)) })) : own());
+      const start = unrotated ? null : new Map([...buckets.values()].map((b) => [b.skin, b.skin.pos.length]));
+      for (const r of atlasRects(placed, unrotated ? s.pos : [0, 0, 0])) {
+        const f = FIXED_LOOK.has(s.material) ? undefined : faceFinish(s.finish, FACES[`${r.axis}|${r.sign}`]);
+        skinFace(r, unrotated && !FIXED_LOOK.has(s.material) ? patches : [], f ? matOf(f) : null, s.uvScale ?? 1, into, shift);
+        if (unrotated && placed.lightmapped && !r.dark) painted.push(r);
+      }
+      if (start) for (const b of buckets.values()) transform(b.skin, start.get(b.skin) ?? 0, mat4);
     }
 
     if (s.collide !== false) {
@@ -106,22 +145,48 @@ export function buildStaticWorld(world: RAPIER.World, def: LevelDef): StaticWorl
   }
 
   const owned: THREE.BufferGeometry[] = [];
+  const mesh = (skin: Skin, material: THREE.Material, name: string): THREE.Mesh => {
+    const g = skinGeometry(skin);
+    g.computeBoundingSphere();
+    g.computeBoundingBox();
+    owned.push(g);
+    const m = new THREE.Mesh(g, material);
+    m.name = name;
+    m.matrixAutoUpdate = false;
+    m.updateMatrix();
+    group.add(m);
+    return m;
+  };
   for (const b of buckets.values()) {
-    const merged = b.geos.length === 1 ? b.geos[0] : mergeGeometries(b.geos, false);
-    if (b.geos.length > 1) for (const g of b.geos) g.dispose();
-    if (!merged) continue;
-    merged.computeBoundingSphere();
-    merged.computeBoundingBox();
-    owned.push(merged);
-    const mesh = new THREE.Mesh(merged, getMaterial(b.material, b.uvScale !== undefined ? { uvScale: b.uvScale } : undefined));
-    mesh.name = `static:${b.material}`;
-    mesh.castShadow = !NO_SHADOW_CAST.has(b.material);
-    mesh.receiveShadow = b.material !== 'lightPanel' && b.material !== 'skyWindow';
-    mesh.userData.gi = !['glass', 'skyWindow', 'lightPanel', 'void'].includes(b.material) ? 'lightmap' : 'none';
-    if (b.panel) mesh.userData.panel = b.panel;
-    mesh.matrixAutoUpdate = false;
-    mesh.updateMatrix();
-    group.add(mesh);
+    if (!b.skin.idx.length) continue;
+    const m = mesh(b.skin, b.material(), b.name);
+    m.castShadow = !b.solid || !NO_SHADOW_CAST.has(b.solid);
+    m.receiveShadow = b.solid !== 'lightPanel' && b.solid !== 'skyWindow';
+    m.userData.gi = !b.solid || !['glass', 'skyWindow', 'lightPanel', 'void'].includes(b.solid) ? 'lightmap' : 'none';
+    if (b.panel) m.userData.panel = b.panel;
+  }
+  if (arch?.overlays.length) {
+    // Paint is drawn after the walls, coat after coat, and writes no depth: coats a tenth of a millimetre apart would
+    // fight. So the order is all that counts, and coats of one material share a mesh unless another one lies between.
+    const coats: Array<{ skin: Skin; key: string; wear: number; low: number }> = [];
+    const flat = baking();
+    for (const o of arch.overlays.slice().sort((p, q) => p.layer - q.layer)) {
+      const key = keyOf(o.mat);
+      const wear = Math.round(o.wear * 10) / 10;
+      let i = coats.length - 1;
+      while (i >= 0 && !(coats[i].key === key && coats[i].wear === wear)) i = coats[i].low < o.layer ? -1 : i - 1;
+      const c = i >= 0 ? coats[i] : { skin: newSkin(true), key, wear, low: o.layer };
+      if (i < 0) coats.push(c);
+      for (const r of painted) paintFace(r, o, patches, c.skin, flat);
+    }
+    coats.forEach((c, i) => {
+      if (!c.skin.idx.length) return;
+      const m = mesh(c.skin, paintMaterial(c.key, c.wear), `static:coat:${c.key}|${c.wear}|${i}`);
+      m.castShadow = false;
+      m.receiveShadow = true;
+      m.renderOrder = i + 1;
+      m.userData.gi = 'lightmap';
+    });
   }
 
   return {

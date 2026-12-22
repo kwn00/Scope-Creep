@@ -2,7 +2,8 @@
  * Thin G-buffer written by the forward pass itself (multiple render targets, no prepass).
  *
  *   location 0  RGBA16F  scene colour (linear HDR)
- *   location 1  RGBA16F  xy = view-space normal (octahedral, signed) · z = roughness (< 0 ⇒ unlit) ·
+ *   location 1  RGBA16F  xy = view-space normal (octahedral, signed) · z = roughness (< 0 ⇒ unlit, −2 ⇒ a
+ *                        picture of the distance: skyWindow panes) ·
  *                        w = linear view depth (m)
  *   location 2  RGBA8    rgb = √(specular reflectance F·G of the probe term) · a = share of the
  *                        pixel's light that is indirect (what ambient occlusion may darken)
