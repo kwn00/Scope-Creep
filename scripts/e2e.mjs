@@ -207,7 +207,7 @@ async function main() {
     page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()); });
 
     const openPage = async () => {
-      await page.goto(`${base}/?test=1${TIER ? `&q=${TIER}` : ''}`, { waitUntil: 'load' });
+      await page.goto(`${base}/?test=1&aa=4${TIER ? `&q=${TIER}` : ''}`, { waitUntil: 'load' });
       await page.waitForFunction(() => window.__scope && window.__scope.ready === true, null, { timeout: 90000 });
       await page.evaluate(installRunner);
     };

@@ -136,3 +136,8 @@ export function jitter(k: Kit, col: Col, amount: number, hueShift = 0): V3 {
 }
 
 export { linear };
+
+/** Fallback of the Blender-only kinds: a plain rounded block that fills the box. */
+export const proxy: Model = (k, o) => {
+  k.add('paint', rbox(k.w, k.h, k.d, Math.min(0.03, k.w / 6, k.h / 6, k.d / 6)), { color: o.color ?? C.warmGrey });
+};

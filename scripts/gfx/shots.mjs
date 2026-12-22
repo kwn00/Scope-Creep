@@ -1,10 +1,14 @@
 #!/usr/bin/env node
 /**
  * Look probe: renders the spawn view plus every view of scripts/gfx/views.json and reports the cost of
- * each frame (draw calls and triangles summed over all passes) and the sampler count of every shader.
+ * each frame (draw calls and triangles; scripts/gfx/cost.mjs is the exact audit) and the sampler count of every shader.
  *
  *   node scripts/gfx/shots.mjs --dist <dir> --out <dir> [--levels sc-101,sc-104] [--only name,name]
- *        [--q high,low] [--views file.json] [--w 1280 --h 720] [--nospawn] [--noshot] [--hud] [--sheet]
+ *        [--q high,low] [--views file.json] [--w 1280 --h 720] [--aa 4] [--nospawn] [--noshot] [--hud] [--sheet]
+ *
+ * About 6 s per view at 1280x720 with --aa 4 (sub-frames), 1.5 s with --w 960 --h 540 --aa 2 (drafts), plus
+ * 20 s per run. Keep a run under a minute with --only, and run it through scripts/gfx/slot.sh when others
+ * are using the machine. The first view of a level includes shader compilation.
  *
  * Build first: `npx vite build --outDir <dir> --emptyOutDir`. A view is { name, pos:[x,y,z], yaw, pitch }
  * (feet position, degrees) or { name, pos, target:[x,y,z] }. Uses SwiftShader: looks are faithful, speed is not.
@@ -27,6 +31,7 @@ const QS = opt('--q', 'high').split(',');
 const ONLY = opt('--only', null);
 const W = Number(opt('--w', '1280'));
 const H = Number(opt('--h', '720'));
+const AA = Math.max(1, Number(opt('--aa', '4')));
 const NOSPAWN = args.includes('--nospawn');
 const NOSHOT = args.includes('--noshot');
 const req = createRequire(import.meta.url);
@@ -51,7 +56,6 @@ fs.mkdirSync(OUT, { recursive: true });
 
 const frameInfo = () => page.evaluate(() => {
   const g = window.__scopeDev.game; const r = g.renderer;
-  window.__scope.render();
   r.info.autoReset = false; r.info.reset();
   window.__scope.render();
   const res = { calls: r.info.render.calls, tris: r.info.render.triangles };
@@ -61,7 +65,7 @@ const frameInfo = () => page.evaluate(() => {
 
 const report = [];
 for (const q of QS) {
-  await page.goto(`${base}/?test=1&q=${q}`, { waitUntil: 'load' });
+  await page.goto(`${base}/?test=1&q=${q}&aa=${AA}`, { waitUntil: 'load' });
   await page.waitForFunction(() => window.__scope && window.__scope.ready === true, null, { timeout: 300000 });
   if (!args.includes('--hud')) await page.addStyleTag({ content: 'body *:not(canvas){visibility:hidden !important} canvas{visibility:visible !important}' });
   for (const id of LEVELS) {

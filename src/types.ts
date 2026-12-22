@@ -119,7 +119,27 @@ export interface SolidDef {
   /** 'world' (default): blocks everything. 'propsOnly': blocks props & held placement, player walks through (rare). */
   layer?: 'world' | 'propsOnly';
   uvScale?: number;      // texture repeat per metre override
+  /** Look only (docs/GRAPHICS.md §10): overrides the surface of all faces or of single faces. */
+  finish?: Finish | Partial<Record<Face, Finish>>;
 }
+
+export type Face = 'px' | 'nx' | 'py' | 'ny' | 'pz' | 'nz';
+
+/** Architectural surfaces. Texture sets: tools/textures; runtime: src/art/materials.ts `finishMaterial()`. */
+export type FinishName =
+  // walls
+  | 'plaster' | 'limewash' | 'brick' | 'brickWhite' | 'glazedBrick' | 'zellige' | 'subway' | 'boardConcrete'
+  | 'woodPanel' | 'woodSlat' | 'flutedPlaster' | 'flutedWood' | 'beadboard' | 'travertine' | 'marbleWhite'
+  | 'marbleGreen' | 'marbleDark' | 'feltPanel' | 'leatherPanel' | 'wallpaper' | 'corrugated' | 'perforated'
+  | 'blackSteel' | 'rivetSteel' | 'plywood'
+  // floors
+  | 'oakPlank' | 'herringbone' | 'terrazzo' | 'limestone' | 'checker' | 'quarry' | 'epoxy' | 'polishedConcrete'
+  | 'carpetPatch' | 'carpetPlush' | 'raisedFloor' | 'grating'
+  // ceilings
+  | 'acousticTile' | 'smoothCeiling' | 'openCell' | 'paintedConcrete';
+
+/** `tint` multiplies (sRGB css); `scale` stretches the pattern (1 = life size); `turn` rotates it. */
+export type Finish = FinishName | { name: FinishName; tint?: string; scale?: number; turn?: 0 | 90 };
 
 export interface PropDef {
   id: string;            // unique within level
@@ -248,7 +268,27 @@ export type DecorKind =
   | 'serverRack' | 'workbench' | 'toolPegboard' | 'pallet' | 'boxStack' | 'trolley' | 'trashBin'
   | 'fireExtinguisher' | 'ductPipe' | 'column' | 'railing' | 'bench' | 'reception'
   // wall / ceiling dressing
-  | 'wallClock' | 'pictureFrame' | 'pendantLamp' | 'floorLamp' | 'exitSign' | 'ventGrille' | 'blinds';
+  | 'wallClock' | 'pictureFrame' | 'pendantLamp' | 'floorLamp' | 'exitSign' | 'ventGrille' | 'blinds'
+  | StoryDecorKind;
+
+/** Kinds that exist only as Blender models (docs/ART_BIBLE.md); without one they draw as a plain block. */
+export type StoryDecorKind =
+  // office and studio
+  | 'coatRack' | 'projector' | 'plotter' | 'easel' | 'paintCans'
+  // goods, plant room
+  | 'handTruck' | 'conveyor' | 'parcelCage' | 'ladder' | 'cableSpool' | 'breakerPanel' | 'boiler' | 'pump'
+  | 'gasCylinders' | 'oilDrum' | 'workLight' | 'floorFan' | 'coolingUnit'
+  // lab, security
+  | 'labBench' | 'warningBeacon' | 'cctvCamera' | 'stanchion' | 'bodyScanner' | 'xrayMachine'
+  // lounge, meeting
+  | 'sideTable' | 'pouf' | 'phoneBooth' | 'magazineRack'
+  // walls, windows, ceilings
+  | 'wallSconce' | 'curtain' | 'banner'
+  // planting
+  | 'tree' | 'greenWall'
+  // story pieces
+  | 'sculpture' | 'mobile' | 'cardCatalog' | 'libraryLadder' | 'globe' | 'typewriter' | 'trophyCase' | 'podium'
+  | 'infoTotem' | 'fountain' | 'mannequin' | 'filmLight' | 'scaffold';
 
 export interface DecorDef {
   type: 'decor';
@@ -260,6 +300,12 @@ export interface DecorDef {
   color?: string;          // optional accent colour (upholstery, cabinet paint…)
   label?: Txt;             // optional text (screens, picture captions, exit signs)
   collide?: boolean;       // default false: add a fixed cuboid collider of `size` (rarely needed)
+  /**
+   * Stops the player, nothing else: props, the held prop and every ray ignore it, so it cannot change a
+   * puzzle. The blocker reaches at least 2.5 m up so that it can never be climbed. For furniture that has no
+   * collider of its own; keep it within reach (3 m) of open floor so no prop can get lost behind it.
+   */
+  blocksPlayer?: boolean;
 }
 
 // ───────────────────────────── solutions (automated playtests) ─────────────────────────────

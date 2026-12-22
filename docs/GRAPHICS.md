@@ -281,3 +281,17 @@ would gain most from decor LODs.
 **Frame time on a real GPU has never been measured.** The estimate for an M1 at `high` (about 5.2 ms of passes plus
 3–4.5 ms of scene at 2.8 MP, see the header of `src/render/pipeline.ts`) is counted from the shaders. Check it on
 hardware before relying on it.
+
+## 10. Finishes and architecture
+
+Design brief: `docs/ART_BIBLE.md`. Contracts:
+
+- `SolidDef.finish?: Finish | Partial<Record<Face, Finish>>` changes how a solid (or one face: `px nx py ny pz nz`)
+  looks without touching `material`, which keeps its gameplay meaning (glass, void, skyWindow and hazard keep their
+  look). `Finish = { name: FinishName, tint?: string, scale?: number, turn?: 0 | 90 }` or just the name.
+- `LevelDef.visual.arch?: ArchDef[]`: cladding, trims, coves, ceilings, light fittings, supergraphics, floor inlays.
+  Pure decoration built by `src/game/arch`, batched, static, lit by the bake; emissive parts light the room.
+- The automatic detail (`src/game/detail`) follows the finishes: T-grid fixtures only in acoustic-tile ceilings.
+- `DecorDef.blocksPlayer`: see `src/types.ts`.
+- Machine-wide job slots: run browsers, bakes and Blender renders through `scripts/gfx/slot.sh <command>`.
+

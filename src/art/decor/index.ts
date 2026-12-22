@@ -22,7 +22,7 @@ import { glbParts, hasGlb, onGlbEvict, preloadGlb } from './glb';
 import { decorBox, decorKey, decorVariant } from './key';
 import { Kit, type Proud, type TemplatePart } from './kit';
 import { slotMaterial, decorTime, preloadDecorMaterials, setDecorBlobStrength, slotTextureSets } from './materials';
-import type { Model, ModelOpts } from './models/common';
+import { proxy, type Model, type ModelOpts } from './models/common';
 import * as W from './models/workspace';
 import * as L from './models/lounge';
 import * as Pl from './models/plants';
@@ -84,6 +84,15 @@ const MODELS: Record<DecorKind, Model> = {
   exitSign: Wa.exitSign,
   ventGrille: Wa.ventGrille,
   blinds: Wa.blinds,
+  // Blender-only kinds: a plain rounded block until (or unless) the GLB template is there
+  coatRack: proxy, projector: proxy, plotter: proxy, easel: proxy, paintCans: proxy, handTruck: proxy,
+  conveyor: proxy, parcelCage: proxy, ladder: proxy, cableSpool: proxy, breakerPanel: proxy, boiler: proxy,
+  pump: proxy, gasCylinders: proxy, oilDrum: proxy, workLight: proxy, floorFan: proxy, coolingUnit: proxy,
+  labBench: proxy, warningBeacon: proxy, cctvCamera: proxy, stanchion: proxy, bodyScanner: proxy, xrayMachine: proxy,
+  sideTable: proxy, pouf: proxy, phoneBooth: proxy, magazineRack: proxy, wallSconce: proxy, curtain: proxy,
+  banner: proxy, tree: proxy, greenWall: proxy, sculpture: proxy, mobile: proxy, cardCatalog: proxy,
+  libraryLadder: proxy, globe: proxy, typewriter: proxy, trophyCase: proxy, podium: proxy, infoTotem: proxy,
+  fountain: proxy, mannequin: proxy, filmLight: proxy, scaffold: proxy,
 };
 
 /** Every decor kind (registry order). */

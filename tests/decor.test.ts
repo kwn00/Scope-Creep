@@ -23,6 +23,13 @@ const ALL: Record<DecorKind, true> = {
   serverRack: true, workbench: true, toolPegboard: true, pallet: true, boxStack: true, trolley: true, trashBin: true,
   fireExtinguisher: true, ductPipe: true, column: true, railing: true, bench: true, reception: true,
   wallClock: true, pictureFrame: true, pendantLamp: true, floorLamp: true, exitSign: true, ventGrille: true, blinds: true,
+  coatRack: true, projector: true, plotter: true, easel: true, paintCans: true, handTruck: true, conveyor: true,
+  parcelCage: true, ladder: true, cableSpool: true, breakerPanel: true, boiler: true, pump: true, gasCylinders: true,
+  oilDrum: true, workLight: true, floorFan: true, coolingUnit: true, labBench: true, warningBeacon: true, cctvCamera: true,
+  stanchion: true, bodyScanner: true, xrayMachine: true, sideTable: true, pouf: true, phoneBooth: true, magazineRack: true,
+  wallSconce: true, curtain: true, banner: true, tree: true, greenWall: true, sculpture: true, mobile: true,
+  cardCatalog: true, libraryLadder: true, globe: true, typewriter: true, trophyCase: true, podium: true, infoTotem: true,
+  fountain: true, mannequin: true, filmLight: true, scaffold: true,
 };
 const KINDS = Object.keys(ALL) as DecorKind[];
 
