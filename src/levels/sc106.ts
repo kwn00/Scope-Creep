@@ -232,8 +232,8 @@ const SET: DecorDef[] = [
   decor('paperStack', [2.6, 1.1, -5.55], { rotY: -6, variant: 1, onFloor: true }),
   onFloor('trashBin', 1.95, -5.35, 0, { variant: 1 }),
   // ── Server hall
-  decor('ductPipe', [-3.1, 5.55, -17.1], { size: [0.55, 0.45, 13.0], variant: 0 }),
-  decor('ductPipe', [-0.5, 5.55, -17.1], { size: [0.55, 0.45, 13.0], variant: 0 }),
+  decor('ductPipe', [-3.1, HS - 0.36, -17.1], { size: [0.5, 0.72, 13.0], variant: 0 }),
+  decor('ductPipe', [-0.5, HS - 0.36, -17.1], { size: [0.5, 0.72, 13.0], variant: 0 }),
   againstWall(S, 'n', 'workbench', 3.6, { variant: 1 }),
   wallDecor(S, 'n', 'toolPegboard', 3.6, 1.6),
   decor('pallet', [5.45, 0, -23.25], { variant: 0 }),
@@ -309,6 +309,7 @@ export const level: LevelDef = {
     boxFromTo([-2.95, 1.65, -6.56], [-2.05, 1.75, -5.64], 'wallAccent'),
     // X-ray monitor on a stand at the west end (clear of the bag, so it reads from the front)
     box([MON_X, 0.6, -5.15], [0.08, 1.2, 0.08], 'metal'),
+    box([MON_X, 1.225, -5.15], [0.16, 0.05, 0.05], 'metal', { collide: false }), // its mounting head
     // security desk with monitors (mug on it), X-ray screen, waiting sofa, coffee table, plants: hidden
     // boxes drawn by decor (LOBBY)
     ...LOBBY.solids,
@@ -320,6 +321,8 @@ export const level: LevelDef = {
     ...room(S),
     boxFromTo([6.2, 0, -10.2], [10.2, HS, -10.0], 'wall'),
     boxFromTo([-6.2, L.height, -10.21], [6.2, HS, -10.0], 'wall'),
+    // the height check is a metre taller than the server hall: close the strip above their common wall
+    boxFromTo([10.0, HS + 0.2, S.z0 - 0.2], [10.2, HV + 0.2, V.z1 + 0.2], 'wall', { collide: false }),
     box([2.0, 4.65, -24.38], [9.6, 1.9, 0.06], 'skyWindow', { collide: false }),
     // rack rows (+ cable trays), cooling units, UPS cabinets (SERVER)
     ...SERVER.solids,

@@ -88,12 +88,14 @@ for (const q of QS) {
     for (const v of views) {
       vi++;
       if (ONLY && !ONLY.split(',').some((o) => v.name.includes(o))) continue;
-      await page.evaluate((v) => { const aim = () => { window.__scope.teleport(v.pos, v.yaw ?? 0, v.pitch ?? 0); if (v.target) window.__scope.lookAt(v.target); }; aim(); window.__scope.step(1); aim(); }, v);
+      // A mesh vertex lying exactly in the camera plane (w = 0, easy to hit with round coordinates) makes
+      // SwiftShader draw its triangles with a wrong depth: nudge every view off the round numbers.
+      await page.evaluate((v) => { v = { ...v, pos: [v.pos[0] + 0.013, v.pos[1], v.pos[2] + 0.017] }; const aim = () => { window.__scope.teleport(v.pos, v.yaw ?? 0, v.pitch ?? 0); if (v.target) window.__scope.lookAt(v.target); }; aim(); window.__scope.step(1); aim(); }, v);
       const iv = await frameInfo();
       maxC = Math.max(maxC, iv.calls); maxT = Math.max(maxT, iv.tris);
       report.push({ q, id, view: v.name, ...iv });
       console.log(`   ${v.name}: calls ${iv.calls} tris ${iv.tris}`);
-      if (!NOSHOT) await page.screenshot({ path: path.join(OUT, `${id}-${q}-${String(vi).padStart(2, '0')}-${v.name}.png`) });
+      if (!NOSHOT) await page.screenshot({ timeout: 240000, path: path.join(OUT, `${id}-${q}-${String(vi).padStart(2, '0')}-${v.name}.png`) });
     }
     report.push({ q, id, view: 'MAX', calls: maxC, tris: maxT, loadMs, decor: meta.decor, lights: meta.lights });
     // Sampler budget: ANGLE/Metal and D3D11 allow 16 texture units per fragment shader.
@@ -122,7 +124,7 @@ if (args.includes('--sheet') && !NOSHOT) {
     const imgs = files.map((f) => `<figure><img src="data:image/png;base64,${fs.readFileSync(path.join(OUT, f)).toString('base64')}"><figcaption>${f.replace('.png', '')}</figcaption></figure>`).join('');
     const sp = await browser.newPage({ viewport: { width: 1600, height: 900 } });
     await sp.setContent(`<style>body{margin:0;background:#111;display:grid;grid-template-columns:1fr 1fr;gap:6px}figure{margin:0;position:relative}img{width:100%;display:block}figcaption{position:absolute;left:6px;bottom:6px;font:600 14px sans-serif;color:#fff;background:#000a;padding:2px 6px}</style>${imgs}`);
-    await sp.screenshot({ path: path.join(OUT, `sheet-${id}-${q}.jpg`), type: 'jpeg', quality: 85, fullPage: true });
+    await sp.screenshot({ timeout: 240000, path: path.join(OUT, `sheet-${id}-${q}.jpg`), type: 'jpeg', quality: 85, fullPage: true });
     await sp.close();
   }
 }

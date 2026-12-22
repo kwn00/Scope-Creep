@@ -19,7 +19,7 @@ light, rich materials, real models, clean edges, considered composition. Not "a 
 **Hard rules**
 
 - Gameplay is frozen: colliding solids, props, plates, doors, beams, fields, exits, illusions, hints, spawn,
-  killY and solutions never change. `scripts/gfx/check-gameplay.mjs` compares them with the baseline.
+  killY and solutions never change. `tests/gameplay-freeze.test.ts` compares them with the baseline.
 - Everything is original work made by scripts in this repo. No third-party art, no imitation of a specific
   existing game's characters, art, levels or look.
 - Every asset has a fallback. A missing or failed download must never break a level: the old procedural
@@ -52,15 +52,17 @@ darkest corners stay readable (never crushed to black where the player must navi
 ```
 public/gfx/basis/                    Basis transcoder (copied from three/examples/jsm/libs/basis)
 public/gfx/tex/<set>.<map>.ktx2      material texture sets (map = albedo | normal | orm | emissive | height)
-public/gfx/decor/<levelId>.glb       that level's decor templates (Blender), meshopt compressed
-public/gfx/props/<name>.glb          hero props (Blender)
+public/gfx/decor/<levelId>.glb.gz    that level's decor templates (Blender), quantised, meshopt, gzip
+public/gfx/props/                    hero props (Blender)
 public/gfx/bake/<levelId>.scb        baked lighting (codec: src/lighting/codec.ts)
+public/gfx/manifest.json             every file with size and hash; what is not listed does not exist
 tools/                               offline tools (Rust light baker, Blender kit, texture generators)
 scripts/gfx/                         node drivers for the tools
 ```
 
 Budgets: common assets ≤ 14 MB, each level ≤ 6 MB on top, everything together ≤ 90 MB. Files are served
 immutable-cached, so names carry a version query (`?v=<hash>` from `public/gfx/manifest.json`).
+§9 has the numbers of the current build.
 
 `src/assets/index.ts` owns loading: `assetUrl()`, shared `KTX2Loader` / `GLTFLoader`, and a **preloader
 registry**. A module that needs files for a level calls `registerPreloader(name, (def, quality) => Promise)`.
@@ -84,7 +86,9 @@ Receivers, tagged by `mesh.userData.gi`:
 
 - `'lightmap'` — static architecture. Second UV set in attribute `uv1`, one lightmap atlas per level.
 - `'vertex'` — static decor, detail, sign boards, door frames… Per-vertex baked light.
-- `'volume'` — anything that moves (props, doors, held prop). Samples the level's light volume.
+- `'volume'` — anything that moves (props, doors, held prop). Samples the level's light volume. Props that join a
+  running level (the reward of a solved illusion) are picked up by `LevelLighting.update()`; anything else that is
+  added to the level root after `bind()` has no baked light and renders black.
 - `'none'` — unlit / emissive / transparent.
 
 **Quantity stored everywhere:** `L0` = irradiance / π for the surface normal (so outgoing diffuse =
@@ -104,9 +108,16 @@ reflections (high / ultra) refine it on glossy surfaces.
 
 **All tiers use the bake**, including `low` (it replaces work, it does not add any).
 
+**Presets.** What changes a bake is in `src/lighting/presets.ts` (sun, sky, panel colour and power, how many
+panels are lit): change it, bake again. What does not is in `src/art/environment.ts` (exposure key, brightness
+of the view outside, grade, haze, shafts). Auto exposure works around `autoKey`; keep the two in step: a
+brighter bake with the same key looks the same, only the sun-to-room ratio and the windows change. The ratio is
+what decides whether a sun patch keeps its texture; a printed sign in the sun must stay readable.
+
 ## 4. Bake pipeline
 
-`node scripts/gfx/bake.mjs [levelId…] [--preview]`
+`node scripts/gfx/bake.mjs [levelId…] [--quality preview|draft|final|ultra]` (no ids: the ten campaign levels; name
+`sc-000` to include the dev level). `final` is the default and what ships; `draft` is for judging a change.
 
 1. Build the app, open it headless with `?test=1&bake=1`, load each level.
 2. `src/lighting/export.ts` → `window.__scopeBake.export()` returns the scene (below).
@@ -147,8 +158,13 @@ Raw baker output, little-endian f32 in `.bake/<levelId>/`: `lm_l0.f32` (w×h×3)
 `vol_l1.f32`, `vol_valid.u8`, `report.json` (timings, mean / percentile luminance).
 Sun **direct** is not in any of them (it is realtime); sun bounce is.
 
-`geomHash` covers positions, uv1 and vertex counts of all receivers. At runtime a mismatch logs one warning
-and the level falls back to dynamic lighting. `npm test` fails when a campaign level's bake is stale.
+`geomHash` is informative. What counts is `layoutHash` (the lightmap layout: visible solids) and, per mesh, vertex
+count and bounds of the `vertex` receivers. A wrong layout hash logs one warning and the level falls back to
+dynamic lighting; a single mesh that does not match falls back to the light volume. `npm test` checks the layout
+hash and `defHash` (everything in the definition that changes light) and fails when a campaign level's bake is
+stale.
+A change of `presets.ts`, of a material's mean colour or of a decor model does **not** make the test fail but does
+make the bake wrong: bake again after any of them.
 
 ## 5. Level visuals
 
@@ -169,7 +185,9 @@ interface VisualDef {
 `tools/blender/` is a parametric model kit: a generator per decor kind receives the exact size, variant and
 detail and builds the mesh at that size (bevelled edges, weighted normals, real thickness, believable
 construction). `node scripts/gfx/decor.mjs [levelId…]` reads the level definitions, builds each unique
-template a level uses and writes `public/gfx/decor/<levelId>.glb`. Runtime key = kind, variant, size (cm).
+template a level uses and writes `public/gfx/decor/<levelId>.glb.gz`. Runtime key = kind, variant, size (cm).
+`--check` only lists what is stale or missing, `--kind <name>` rebuilds one kind; templates are cached by a hash of
+the generator source, so a full run after a small change takes under a minute.
 A template missing from the GLB falls back to the procedural model.
 
 Meshes carry `position, normal, uv, color`; the glTF material name is the runtime **slot** (§7). UVs of tiled
@@ -214,10 +232,52 @@ The older slot names `wood` (= `oak`) and `blob` stay valid for the procedural f
 - No GPU is available where this is built: verify looks with SwiftShader, verify cost by counting (draw
   calls, triangles, samplers, target sizes, shader instruction estimates) and keep adaptive quality working.
 
-Tools for that:
+Tools for that (all take `--dist <dir>`; build with `npx vite build --outDir <dir>`, never two at a time into `dist`):
 
-- `node scripts/gfx/shots.mjs --dist <dir> --out <dir> --levels sc-101 --sheet` renders fixed views of a level,
-  reports draw calls / triangles per view and the sampler count of every shader program.
+- `node scripts/gfx/shots.mjs --dist <dir> --out <dir> --levels sc-101 [--only spawn,desk] [--q high,low] --sheet`
+  renders fixed views of a level (`scripts/gfx/views.json`), reports draw calls / triangles per view and the
+  sampler count of every shader program.
+- `node scripts/gfx/cost.mjs --dist <dir> [--levels …] [--q …] [--top]` GPU memory, download size and load time per level.
+- `node scripts/gfx/check-support.mjs --dist <dir> [--levels …]` casts rays from every decor item: lists what floats
+  or stands on less than half of its feet. Known false positives: pipes in a pit, planters sunk in a trough.
+- `node scripts/e2e.mjs [levelId…] --shots [--q low|medium|high|ultra] --dist <dir> --out <dir>` plays the solutions.
 - `npx vitest run tests/gameplay-freeze.test.ts` proves gameplay data is unchanged. Never update its snapshots.
-- `node scripts/gfx/manifest.mjs` must run after any file under `public/gfx` changes (loaders skip files that
-  are not in the manifest).
+- `node scripts/gfx/manifest.mjs [--root <dir>]` must run after any file under `public/gfx` changes (loaders skip
+  files that are not in the manifest). The bake, decor, props and textures scripts do it themselves.
+
+SwiftShader screenshots at `high` take 5–20 s each; run long jobs in the background and at most two or three
+at once (four cores).
+
+Order after a change: decor / props / textures → `bake.mjs` → `npx vitest run` → build → `shots.mjs --sheet` → `e2e.mjs`.
+
+## 9. Budgets and where the current build stands
+
+Budget at `high`: at most 450 draw calls and 1.6 M triangles in any view (summed over all passes, shadow map
+included), 16 samplers in any fragment shader, 3 MB per bake.
+
+| Level | Draw calls | Triangles | Samplers | GPU memory | Level download | of which bake |
+|---|---|---|---|---|---|---|
+| sc-101 | 238 | 704 k | 11 | 548 MB | 18.7 MB | 1.9 MB |
+| sc-102 | 169 | 406 k | 14 | 452 MB | 14.3 MB | 1.2 MB |
+| sc-103 | 166 | 311 k | 14 | 413 MB | 12.1 MB | 1.0 MB |
+| sc-104 | 114 | 461 k | 12 | 357 MB | 9.7 MB | 1.5 MB |
+| sc-105 | 217 | 604 k | 14 | 484 MB | 16.4 MB | 1.8 MB |
+| sc-106 | 289 | 1302 k | 11 | 576 MB | 18.0 MB | 3.5 MB |
+| sc-107 | 232 | 601 k | 14 | 491 MB | 15.5 MB | 1.9 MB |
+| sc-108 | 313 | 854 k | 14 | 515 MB | 17.6 MB | 1.8 MB |
+| sc-109 | 184 | 320 k | 14 | 444 MB | 14.3 MB | 0.9 MB |
+| sc-110 | 303 | 1258 k | 14 | 652 MB | 20.4 MB | 3.3 MB |
+
+Draw calls and triangles are the worst of the fixed views in `views.json` (1280×720), not of every spot a player can
+reach. GPU memory is every texture, render target and buffer allocated at 1920×1080. Downloads are cold-cache; levels
+share most textures and props, so the whole of `public/gfx` is 48 MB. The app itself adds 2.1 MB. (1 MB = 2^20 bytes.)
+
+Over budget: the bakes of sc-106 (3.5 MB) and sc-110 (3.3 MB).
+
+Tiers, measured on sc-106: `low` 325 MB, `medium` 494 MB, `high` 576 MB, `ultra` 636 MB. The tiers change render
+targets, post passes and texture memory but hardly any geometry: `low` still draws about 1.2 M triangles there, so weak integrated GPUs
+would gain most from decor LODs.
+
+**Frame time on a real GPU has never been measured.** The estimate for an M1 at `high` (about 5.2 ms of passes plus
+3–4.5 ms of scene at 2.8 MP, see the header of `src/render/pipeline.ts`) is counted from the shaders. Check it on
+hardware before relying on it.

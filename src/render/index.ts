@@ -1,7 +1,10 @@
 /**
- * Render module: HDR post pipeline, quality tiers / GPU auto-detect, dynamic resolution.
- * Lighting presets, shadows and the per-level environment probe live in src/art/environment.ts.
+ * Render module: temporal HDR pipeline, quality tiers / GPU auto-detect, adaptive quality governor.
+ * Lighting presets, shadows and reflection probes live in src/art/environment.ts.
  */
-export { RenderPipeline, DEFAULT_GRADE, supportsHdr, type GradeParams, type PipelineStats } from './pipeline';
+export { RenderPipeline, supportsHdr, renderDirect, type FrameInfo, type PipelineStats, type DynamicSun } from './pipeline';
+export { DEFAULT_GRADE, type GradeParams } from './grade';
+export { installGBuffer } from './gbuffer';
+export type { LightVolume } from './passes/volumetric';
 export { QUALITY_PROFILES, qualityProfile, detectQuality, classifyGpu, isQuality, type QualityProfile } from './quality';
-export { DynamicResolution } from './dynres';
+export { QualityGovernor, DynamicResolution, MAX_FEATURE_LEVEL, type GovernorState } from './governor';

@@ -1,23 +1,27 @@
 /**
  * Graphics tiers: what each Quality turns on, and a first-boot guess of the right tier for this GPU.
  *
- *   low     today's look: direct render to the canvas, no post FX, 1× pixels, 1024 shadow map.
- *   medium  integrated GPUs: HDR pipeline, half-res GTAO (8 samples), bloom, FXAA, 1024 shadows.
- *   high    mid-range laptop GPU @1080p/60: 4× MSAA HDR, half-res GTAO (16), bloom, grain, 2048 shadows,
- *           per-level captured environment probe (reflections + bounce light).
- *   ultra   strong GPUs: full-res GTAO (24), 4096 shadows, edge chromatic aberration, up to 2× pixels and a
- *           baked irradiance probe grid (position-dependent diffuse GI) on top of the environment probe.
+ *   low     direct render to the canvas (same tone curve), 1× pixels, 1024 shadow map.
+ *   medium  integrated GPUs: temporal pipeline (TAA, half-res AO, bloom, auto exposure), ≤ 2.1 MP.
+ *   high    Apple silicon / mid-range GPUs: + screen-space reflections, ray-marched light, ≤ 2.8 MP.
+ *   ultra   strong GPUs: more samples everywhere, 4096 shadows, up to 4.2 MP.
+ *
+ * Anti-aliasing is temporal on every pipeline tier (see passes/taa.ts); dynamic resolution lowers the
+ * internal resolution and the temporal resolve upsamples it.
  */
 import type { Quality } from '../types';
 
 export interface QualityProfile {
   /** HDR post pipeline on (false = render straight to the canvas). */
   post: boolean;
-  /** MSAA samples of the HDR target (0 = FXAA instead). */
-  msaa: number;
-  /** AO resolution relative to the internal render size (0 = AO off). */
-  aoScale: number;
-  aoSamples: number;
+  /** Ambient occlusion, half resolution: slices × steps (0 = off). Each step fetches both directions. */
+  aoSlices: number;
+  aoSteps: number;
+  /** Screen-space reflections, half resolution: march steps (0 = off) and bisection steps. */
+  ssrSteps: number;
+  ssrRefine: number;
+  /** Ray-marched haze and sun shafts, half resolution: steps (0 = off). */
+  volumetricSteps: number;
   /** Bloom mip levels (0 = off). */
   bloomLevels: number;
   grain: boolean;
@@ -47,19 +51,19 @@ export interface QualityProfile {
 
 export const QUALITY_PROFILES: Record<Quality, QualityProfile> = {
   low: {
-    post: false, msaa: 0, aoScale: 0, aoSamples: 0, bloomLevels: 0, grain: false, chroma: false,
+    post: false, aoSlices: 0, aoSteps: 0, ssrSteps: 0, ssrRefine: 0, volumetricSteps: 0, bloomLevels: 0, grain: false, chroma: false,
     maxPixelRatio: 1, maxPixels: 2.1e6, shadowMapSize: 1024, shadowRadius: 1.6, shadowHalf: 18, envProbe: false, giSpacing: 0, giMaxProbes: 0, giBounces: 0, dynamicRes: true,
   },
   medium: {
-    post: true, msaa: 0, aoScale: 0.5, aoSamples: 8, bloomLevels: 5, grain: false, chroma: false,
+    post: true, aoSlices: 1, aoSteps: 4, ssrSteps: 0, ssrRefine: 0, volumetricSteps: 0, bloomLevels: 6, grain: false, chroma: false,
     maxPixelRatio: 1, maxPixels: 2.1e6, shadowMapSize: 1024, shadowRadius: 2.0, shadowHalf: 16, envProbe: true, giSpacing: 0, giMaxProbes: 0, giBounces: 0, dynamicRes: true,
   },
   high: {
-    post: true, msaa: 4, aoScale: 0.5, aoSamples: 16, bloomLevels: 6, grain: true, chroma: false,
+    post: true, aoSlices: 2, aoSteps: 4, ssrSteps: 28, ssrRefine: 5, volumetricSteps: 14, bloomLevels: 7, grain: true, chroma: false,
     maxPixelRatio: 1.5, maxPixels: 2.8e6, shadowMapSize: 2048, shadowRadius: 2.4, shadowHalf: 18, envProbe: true, giSpacing: 0, giMaxProbes: 0, giBounces: 0, dynamicRes: true,
   },
   ultra: {
-    post: true, msaa: 4, aoScale: 1, aoSamples: 24, bloomLevels: 6, grain: true, chroma: true,
+    post: true, aoSlices: 3, aoSteps: 5, ssrSteps: 48, ssrRefine: 6, volumetricSteps: 24, bloomLevels: 7, grain: true, chroma: true,
     maxPixelRatio: 2, maxPixels: 4.2e6, shadowMapSize: 4096, shadowRadius: 2.6, shadowHalf: 20, envProbe: true, giSpacing: 2.6, giMaxProbes: 260, giBounces: 0, dynamicRes: true,
   },
 };

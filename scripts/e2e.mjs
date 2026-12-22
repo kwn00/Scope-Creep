@@ -37,6 +37,9 @@ function takeOpt(name) {
 const DIST = takeOpt('--dist') ?? path.join(ROOT, 'dist');
 const OUT = takeOpt('--out') ?? path.join(ROOT, 'e2e-artifacts');
 const SHOTS = args.includes('--shots');
+// --q low|medium|high|ultra: graphics tier (default: what the game picks).
+const qi = args.indexOf('--q');
+const TIER = qi >= 0 ? args.splice(qi, 2)[1] : null;
 const HEADED = args.includes('--headed');
 const LIST = args.includes('--list');
 const onlyIds = args.filter((a) => !a.startsWith('--'));
@@ -204,7 +207,7 @@ async function main() {
     page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()); });
 
     const openPage = async () => {
-      await page.goto(`${base}/?test=1`, { waitUntil: 'load' });
+      await page.goto(`${base}/?test=1${TIER ? `&q=${TIER}` : ''}`, { waitUntil: 'load' });
       await page.waitForFunction(() => window.__scope && window.__scope.ready === true, null, { timeout: 90000 });
       await page.evaluate(installRunner);
     };
@@ -231,7 +234,7 @@ async function main() {
         await page.waitForTimeout(400);
         await page.evaluate(() => window.__scope.render());
         const file = path.join(shotDir, `${name}.png`);
-        await page.screenshot({ path: file });
+        await page.screenshot({ path: file, timeout: 240000 });
         entry.shots.push(path.relative(ROOT, file));
       };
       try {

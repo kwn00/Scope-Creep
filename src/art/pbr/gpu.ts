@@ -30,8 +30,10 @@ export function dataTexture(im: Img, opts: DataTexOpts): THREE.DataTexture {
   return t;
 }
 
-/** Approximate GPU bytes of a texture (RGBA8, full mip chain). */
+/** Approximate GPU bytes of a texture (compressed blocks, or RGBA8 with a full mip chain). */
 export function textureBytes(t: THREE.Texture): number {
+  const c = t as THREE.CompressedTexture;
+  if (c.isCompressedTexture) return ((c.mipmaps ?? []) as Array<{ data: ArrayBufferView }>).reduce((n, m) => n + m.data.byteLength, 0);
   const im = t.image as { width?: number; height?: number } | undefined;
   if (!im?.width || !im.height) return 0;
   return im.width * im.height * 4 * (t.generateMipmaps ? 4 / 3 : 1);
@@ -75,20 +77,45 @@ interface Patch {
 }
 
 const PATCHES = Symbol('scPatches');
-type Patched = THREE.Material & { [PATCHES]?: Patch[] };
+const HOOK = Symbol('scHook');
+type Hook = THREE.Material['onBeforeCompile'];
+type Patched = THREE.Material & { [PATCHES]?: Patch[]; [HOOK]?: Hook };
+
+function install(m: Patched, list: Patch[]): void {
+  // keep a hook somebody else put on this very material (class default: a no-op)
+  const own = Object.prototype.hasOwnProperty.call(m, 'onBeforeCompile') && m.onBeforeCompile !== m[HOOK];
+  const prev = own ? m.onBeforeCompile : null;
+  const prevKey = own ? m.customProgramCacheKey : null;
+  m[PATCHES] = list;
+  m[HOOK] = m.onBeforeCompile = (shader, renderer) => {
+    prev?.call(m, shader, renderer);
+    for (const p of list) p.apply(shader);
+  };
+  m.customProgramCacheKey = () => `${prevKey ? `${prevKey.call(m)}|` : ''}${list.map((p) => p.key).join('|')}`;
+}
 
 /** Add a named onBeforeCompile patch; patches compose and contribute to the program cache key. */
 export function addPatch(mat: THREE.Material, key: string, apply: (shader: Shader) => void): void {
   const m = mat as Patched;
-  if (!m[PATCHES]) {
-    const list: Patch[] = [];
-    m[PATCHES] = list;
-    m.onBeforeCompile = (shader) => {
-      for (const p of list) p.apply(shader);
-    };
-    m.customProgramCacheKey = () => list.map((p) => p.key).join('|');
-  }
+  if (!m[PATCHES]) install(m, []);
   m[PATCHES]!.push({ key, apply });
+}
+
+/** Give `to` the patches of `from` (Material.copy drops onBeforeCompile). */
+export function copyPatches(from: THREE.Material, to: THREE.Material): void {
+  const a = from as Patched;
+  const b = to as Patched;
+  if (a[HOOK] && a.onBeforeCompile === a[HOOK]) {
+    b.onBeforeCompile = THREE.Material.prototype.onBeforeCompile;
+    b[HOOK] = b.onBeforeCompile;
+    install(b, [...(a[PATCHES] ?? [])]);
+  } else {
+    // wrapped by another module: take the outermost hook as it is
+    b.onBeforeCompile = a.onBeforeCompile;
+    b.customProgramCacheKey = a.customProgramCacheKey;
+    delete b[PATCHES];
+    delete b[HOOK];
+  }
 }
 
 export interface MacroParams {

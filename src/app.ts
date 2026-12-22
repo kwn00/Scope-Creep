@@ -20,6 +20,7 @@ import { createDebugAPI } from './game/debug';
 import { loadSave, writeSave, recordCompletion, sanitizeSettings, sanitizeName, type SaveData } from './storage';
 import { detectQuality, isQuality } from './render';
 import { warmArt } from './art';
+import { loadManifest } from './assets';
 import type {
   AudioEngine, EndingSummary, LeaderboardClient, LevelMeta, LevelModule, ScopeDebugAPI, Settings, SolveStep,
   Txt, UIController, UIEvents,
@@ -32,7 +33,7 @@ declare global {
   }
 }
 
-type AppState = 'boot' | 'title' | 'intro' | 'playing' | 'paused' | 'complete' | 'ending' | 'test';
+type AppState = 'boot' | 'title' | 'loading' | 'intro' | 'playing' | 'paused' | 'complete' | 'ending' | 'test';
 
 const MSG_CAPTURE: Txt = {
   en: 'Click anywhere to capture the mouse and look around.',
@@ -46,6 +47,17 @@ const SILENT_AUDIO: AudioEngine = {
 function metaOf(m: LevelModule): LevelMeta {
   const l = m.level;
   return { id: l.id, order: l.order, ticket: l.ticket, title: l.title, objective: l.objective, parSeconds: l.parSeconds };
+}
+
+/** Resolves after the browser had a chance to paint (or soon, in a hidden tab). */
+function nextPaint(): Promise<void> {
+  return new Promise((res) => {
+    const t = window.setTimeout(res, 120);
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      clearTimeout(t);
+      res();
+    }));
+  });
 }
 
 class App implements UIEvents {
@@ -67,6 +79,14 @@ class App implements UIEvents {
    * under (a later rename re-submits so the board shows the new name).
    */
   private pending: { levelId: string; timeMs: number; busy: boolean; sentName: string | null; rank?: number } | null = null;
+
+  /**
+   * Level loads. Every request gets a ticket; one that is no longer the newest when its files arrive
+   * gives up, so clicking through levels quickly always ends in the last one.
+   */
+  private ticket = 0;
+  /** Levels whose files are in memory or on their way. */
+  private readonly prepared = new Map<string, Promise<void>>();
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -90,15 +110,17 @@ class App implements UIEvents {
     this.audio.setMasterVolume(this.save.settings.masterVolume);
 
     try {
+      const manifest = loadManifest();
       await initPhysics();
-      this.ui.setLoading(0.55);
+      this.ui.setLoading(0.3);
       // Test mode renders the tier from ?q= (default 'high' so e2e screenshots show the full pipeline).
       const q = this.params.get('q');
       const settings = this.testMode ? { ...this.save.settings, quality: isQuality(q) ? q : 'high' as const } : this.save.settings;
       this.game = new Game(stage, { settings, ui: this.ui, audio: this.audio, testMode: this.testMode });
+      await manifest;
       // One-time art generation (texture sets on workers, canvases on the main thread) behind the
       // loading bar, so level loads don't pay for it.
-      await warmArt((f) => this.ui.setLoading(0.55 + 0.35 * f));
+      await warmArt((f) => this.ui.setLoading(0.3 + 0.35 * f));
     } catch (err) {
       console.error(err);
       this.ui.setLoading(null);
@@ -113,7 +135,7 @@ class App implements UIEvents {
     };
     this.installDebug();
     this.game.start();
-    this.ui.setLoading(0.9);
+    this.ui.setLoading(0.65);
 
     const requested = this.params.get('level');
     const reqMod = requested ? this.find(requested) : undefined;
@@ -129,9 +151,12 @@ class App implements UIEvents {
       return;
     }
 
+    // the level the player will most likely start is ready before the first screen shows
+    const first = reqMod ?? this.continueLevel() ?? LEVELS[0] ?? DEV_LEVELS[0];
+    if (first) await this.loadLevel(first, 0.65);
     this.ui.setLoading(null);
     this.api.ready = true;
-    if (reqMod) this.openIntro(reqMod);
+    if (reqMod) void this.openIntro(reqMod);
     else this.showTitle();
   }
 
@@ -167,34 +192,83 @@ class App implements UIEvents {
     return LEVELS.find((x) => x.level.order === m.level.order + 1) ?? null;
   }
 
-  private ensureLoaded(m: LevelModule): void {
-    if (this.current !== m || this.game.level?.id !== m.level.id || this.game.steps > 0 || this.game.complete) {
-      this.current = m;
-      this.game.load(m.level);
+  /** Is `m` loaded and untouched? */
+  private isFresh(m: LevelModule): boolean {
+    return this.current === m && this.game.level?.id === m.level.id && this.game.steps === 0 && !this.game.complete;
+  }
+
+  /** Download a level's files (once; what fails falls back inside the modules). */
+  private prepare(m: LevelModule, onProgress?: (f: number) => void): Promise<void> {
+    const id = m.level.id;
+    const key = `${id}|${this.save.settings.quality}`;
+    let p = this.prepared.get(key);
+    if (!p) {
+      p = this.game.prepare(m.level, onProgress);
+      this.prepared.set(key, p);
+      // finished ones are asked again next time: modules keep only the last few levels in memory
+      void p.finally(() => this.prepared.delete(key));
     }
+    return p;
+  }
+
+  /**
+   * Load a level behind the loading bar. False when a newer request took over meanwhile. A level that is
+   * already there and untouched returns at once.
+   */
+  private async loadLevel(m: LevelModule, from = 0): Promise<boolean> {
+    const ticket = ++this.ticket;
+    if (this.isFresh(m)) return true;
+    const bar = (f: number): void => { if (ticket === this.ticket) this.ui.setLoading(from + (1 - from) * f); };
+    bar(0.05);
+    await this.prepare(m, (f) => bar(0.05 + 0.65 * f));
+    if (ticket !== this.ticket) return false;
+    bar(0.75);
+    await nextPaint(); // building blocks the main thread: let the bar show first
+    if (ticket !== this.ticket) return false;
+    this.current = m;
+    const done = await this.game.loadAsync(m.level);
+    if (!done || ticket !== this.ticket) return false;
+    this.game.attract();
+    this.game.renderFrame(); // compiles what is left while the bar still covers the screen
+    bar(1);
+    return true;
+  }
+
+  /** Fetch the files of a level in the background so that opening it is quick. */
+  private prefetch(m: LevelModule | null): void {
+    if (m) void this.prepare(m);
   }
 
   // ───────────────────────────── screens ─────────────────────────────
 
   private showTitle(): void {
     this.state = 'title';
+    this.ticket++; // whatever is still loading is no longer wanted
+    this.ui.setLoading(null);
     this.game.suspended = true; // the title (and level select reached from it) is opaque
-    const backdrop = this.continueLevel() ?? LEVELS[0] ?? DEV_LEVELS[0];
-    if (backdrop) {
-      this.ensureLoaded(backdrop);
-      this.game.attract();
-    }
+    this.game.attract();
     const cont = this.continueLevel();
+    this.prefetch(cont ?? LEVELS[0] ?? DEV_LEVELS[0] ?? null);
     this.ui.showTitle({ continueLevel: cont ? metaOf(cont) : null, levels: LEVELS.map(metaOf), progress: this.save.progress });
   }
 
-  private openIntro(m: LevelModule): void {
+  private async openIntro(m: LevelModule): Promise<void> {
+    this.state = 'loading';
+    this.pending = null;
+    let ok = false;
+    try {
+      ok = await this.loadLevel(m);
+    } catch (err) {
+      console.error(err);
+      if (this.state === 'loading') this.showTitle();
+      return;
+    }
+    if (!ok || this.state !== 'loading') return;
     this.state = 'intro';
     this.game.suspended = false;
-    this.pending = null;
-    this.ensureLoaded(m);
     this.game.attract();
     this.ui.showLevelIntro(metaOf(m));
+    this.ui.setLoading(null);
   }
 
   private async beginPlay(): Promise<void> {
@@ -220,7 +294,7 @@ class App implements UIEvents {
     this.ui.showPause(metaOf(m));
   }
 
-  /** R while playing: fresh level, keep pointer lock, timer re-armed. */
+  /** R while playing: fresh level, keep pointer lock, timer re-armed. Its files are in memory. */
   private restartInPlace(): void {
     const m = this.current;
     if (!m || this.state !== 'playing') return;
@@ -238,6 +312,7 @@ class App implements UIEvents {
     if (!m || this.state === 'test') return;
     this.state = 'complete';
     this.game.input.exitLock();
+    this.prefetch(this.nextOf(m));
     const isDev = m.level.order < 1;
     let prevBest: number | null = null;
     let isNewBest = false;
@@ -330,7 +405,7 @@ class App implements UIEvents {
   onStart(): void {
     this.audio.unlock();
     const m = this.continueLevel() ?? LEVELS[0] ?? DEV_LEVELS[0];
-    if (m) this.openIntro(m);
+    if (m) void this.openIntro(m);
   }
 
   onSelectLevel(levelId: string): void {
@@ -339,7 +414,7 @@ class App implements UIEvents {
     if (!m) return;
     const locked = m.level.order > this.save.progress.unlocked && m.level.order >= 1;
     if (locked) return;
-    this.openIntro(m);
+    void this.openIntro(m);
   }
 
   onIntroDismissed(): void {
@@ -374,7 +449,7 @@ class App implements UIEvents {
     const m = this.current;
     const next = m ? this.nextOf(m) : null;
     if (next) {
-      this.openIntro(next);
+      void this.openIntro(next);
       return;
     }
     if (m && m.level.order < 1) {
@@ -423,9 +498,12 @@ class App implements UIEvents {
       load: async (id: string) => {
         const m = this.find(id);
         if (!m) throw new Error(`Unknown level "${id}"`);
+        const ticket = ++this.ticket;
+        await this.prepare(m);
+        if (ticket !== this.ticket) return;
         this.current = m;
         this.game.suspended = false;
-        this.game.load(m.level);
+        if (!(await this.game.loadAsync(m.level))) return;
         this.game.play(false);
         this.game.input.enabled = false; // driven exclusively by the API
         this.game.timerRunning = true;

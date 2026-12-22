@@ -1,0 +1,14 @@
+Scope Creep: third-party software. All art, models, textures, baked light and audio are original and made by the
+scripts in this repository.
+
+Shipped with the game
+  three.js                       MIT          https://github.com/mrdoob/three.js
+  Rapier (rapier3d-compat)       Apache-2.0   https://github.com/dimforge/rapier.js
+  meshoptimizer decoder          MIT          https://github.com/zeux/meshoptimizer (as bundled with three.js)
+  Basis Universal transcoder     Apache-2.0   https://github.com/BinomialLLC/basis_universal
+                                              public/gfx/basis, unmodified copy from three.js examples
+
+Used to build assets, not shipped
+  Basis Universal encoder        Apache-2.0   fetched by tools/textures/ktxenc/build.sh (crate basisu_c_sys)
+  meshoptimizer                  MIT          scripts/gfx/decor.mjs, props.mjs
+  Blender (bpy)                  GPL          tools/blender; its output is not covered by its licence

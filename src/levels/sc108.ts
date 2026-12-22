@@ -224,6 +224,9 @@ function gapFloor(): SolidDef[] {
   }
   out.push(boxFromTo([GAP.x0 - W, -D, GAP.z0], [GAP.x0, -T, GAP.z1], 'concrete'));
   out.push(boxFromTo([GAP.x1, -D, GAP.z0], [GAP.x1 + W, -T, GAP.z1], 'concrete'));
+  // edge of the floor slab under the side walls (closes the slits between wall and shaft)
+  out.push(boxFromTo([GAP.x0 - W, -T, GAP.z0], [GAP.x0, 0, GAP.z1], 'concrete', NC));
+  out.push(boxFromTo([GAP.x1, -T, GAP.z0], [GAP.x1 + W, 0, GAP.z1], 'concrete', NC));
   out.push(boxFromTo([GAP.x0, -D - 0.2, GAP.z0], [GAP.x1, -D, GAP.z1], 'void', NC));
   // hazard edges (not across the slots)
   const tw = 0.14, ty = 0.008;

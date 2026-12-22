@@ -107,6 +107,16 @@ export function sr(name: ScreenCell): Rect {
   return norm(S[name], SW, SH);
 }
 
+/** Every named cell: atlas, normalised rect (top-left origin) and aspect. Used by the Blender decor kit (`atlas:<name>`). */
+export function atlasCell(name: string): { atlas: 'print' | 'screen'; rect: Rect; aspect: number } | null {
+  const p = P[name];
+  if (p) return { atlas: 'print', rect: pr(name), aspect: p[2] / p[3] };
+  const s = S[name];
+  return s ? { atlas: 'screen', rect: sr(name), aspect: s[2] / s[3] } : null;
+}
+
+export const ATLAS_CELLS: readonly string[] = [...Object.keys(P), ...Object.keys(S)];
+
 /** Flat white texel (UV space) in the print atlas. */
 export const PRINT_WHITE: readonly [number, number] = [64 / PS, 1 - 64 / PS];
 /** Flat bright texel in the screen atlas. */

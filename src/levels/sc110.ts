@@ -297,6 +297,9 @@ const solids: SolidDef[] = [
   // but nothing narrower than the strip can come to rest on L3 itself (it tips back into the chasm
   // and respawns) — so the ruler can never get stranded out of reach on the far side.
   boxFromTo([-AX, L3, CHASM.z0 - BACKSTOP - 0.05], [AX, DECK_SOFFIT, CHASM.z0 - BACKSTOP], 'glass', { visible: false, layer: 'propsOnly' }),
+  // luminaires under the deck: no daylight gets this far in
+  ...[[-7.6, -42.6], [-2.4, -44.4], [2.6, -44.4], [6.6, -42.4], [6.3, -47], [9.3, -47]]
+    .map(([x, z]) => box([x, DECK_SOFFIT - 0.02, z], [1.6, 0.04, 0.5], 'lightPanel', { collide: false })),
   ...desk(1.5, -45.1, L3, 1.8, 0.9, 180, 2),
   ...planter(-10.2, -42.2, L3, 1.2, 1.2, true),
 
@@ -411,7 +414,7 @@ DECOR.push(
   againstWall(L1R, 'n', 'trashBin', 8.25, { size: [0.34, 0.56, 0.34], variant: 1 }),
 
   // ── L2: a duct run under the deck, tool wall + storage at both ends (the ruler's table stays bare).
-  decor('ductPipe', [0, DECK_SOFFIT - 0.3, -34.3], { size: [2 * AX, 0.5, 0.5], variant: 0 }),
+  decor('ductPipe', [0, DECK_SOFFIT - 0.35, -34.3], { size: [2 * AX, 0.7, 0.5], variant: 0 }),
   againstWall(L2R, 'w', 'workbench', -34.6, { size: [1.8, 0.9, 0.75], variant: 1 }),
   wallDecor(L2R, 'w', 'toolPegboard', -34.6, L2 + 1.55, { size: [1.4, 0.9, 0.06], variant: 0 }),
   againstWall(L2R, 'e', 'shelfUnit', -34.0, { size: [1.4, 1.8, 0.5], variant: 1 }),

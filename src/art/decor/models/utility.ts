@@ -359,6 +359,16 @@ export function fireExtinguisher(k: Kit, o: ModelOpts): void {
     k.add('plastic', rbox(Math.min(w, r * 3), standH, Math.min(d, r * 3), 0.01), { at: [0, y0 + standH / 2, 0], color: C.charcoal });
   }
   const red = accent(o, ['#c62f25', '#b8261e']);
+  if (standH === 0) {
+    // wall bracket: back plate, two straps and a foot under the cylinder
+    const zb = -d / 2;
+    k.add('paint', rbox(0.07, bodyH * 0.86, 0.006, 0.002), { at: [0, by + bodyH * 0.47, zb + 0.003], color: C.charcoal });
+    for (const f of [0.22, 0.74]) {
+      k.add('metal', rbox(0.045, 0.028, Math.max(0.004, d / 2 - r + 0.004), 0.002), { at: [0, by + bodyH * f, zb + (d / 2 - r + 0.004) / 2], color: C.steel });
+      k.add('metal', new THREE.CylinderGeometry(r * 1.012, r * 1.012, 0.022, seg, 1, true), { at: [0, by + bodyH * f, 0], color: C.steel, uv: 'cyl' });
+    }
+    k.add('metal', rbox(0.06, 0.006, d / 2 + r * 0.3, 0.002), { at: [0, by - 0.004, zb + (d / 2 + r * 0.3) / 2], color: C.steel });
+  }
   k.add('paint', lathe([[0, 0], [r * 0.95, 0], [r, 0.02], [r, bodyH * 0.86], [r * 0.85, bodyH * 0.95], [r * 0.4, bodyH], [r * 0.3, bodyH + 0.01], [0, bodyH + 0.01]], seg), { at: [0, by, 0], color: red, uv: 'cyl' });
   k.add('plastic', cyl(r * 1.01, r * 1.01, 0.03, seg), { at: [0, by + 0.015, 0], color: C.black });
   // wrap-around label (front arc)

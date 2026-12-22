@@ -1,7 +1,11 @@
 /**
- * Hero-quality procedural prop meshes. Every mesh is built so that at scale 1 its bounds match the
- * collider in src/catalog.ts with the origin at the collider centre (the mug handle, the duck's
- * beak / tail tip and a few millimetres of tape / ribbon / bow may poke out a little).
+ * Prop meshes. The shipped look comes from Blender-built models (src/art/heroProps.ts loads them,
+ * src/art/heroPrint.ts prints their labels); the procedural meshes below are the fallback for a prop whose
+ * files are missing. Either way every mesh is built so that at scale 1 its bounds match the collider in
+ * src/catalog.ts with the origin at the collider centre (the mug handle, the duck's beak / tail tip and
+ * a few millimetres of tape / ribbon / bow may poke out a little).
+ *
+ * Procedural fallback:
  *
  * Detail comes from per-prop canvas atlases (colour + normal + roughness[/metalness]) painted once
  * and cached, bevelled geometry, and physically based materials (clearcoat glaze / resin / varnish,
@@ -15,6 +19,8 @@
 import * as THREE from 'three';
 import { getLang, tx } from '../i18n';
 import type { PropKind } from '../types';
+import { heroAsset, heroMaterial, heroPlanned, type HeroAsset } from './heroProps';
+import { heroPrint, printLocalised } from './heroPrint';
 import {
   atlasBox,
   brushedMaps,
@@ -59,11 +65,13 @@ let T = 2;
 export function buildPropMesh(kind: PropKind, label?: string): THREE.Object3D {
   const lbl = label?.trim() ? label.trim() : undefined;
   const tier = qualityLevel();
-  const key = `${kind}|${lbl ?? ''}${LOCALISED.has(kind) ? `|${getLang()}` : ''}|q${tier}`;
+  const hero = heroAsset(kind);
+  const localised = hero ? printLocalised(kind) : LOCALISED.has(kind);
+  const key = `${hero ? 'hero|' : ''}${kind}|${lbl ?? ''}${localised ? `|${getLang()}` : ''}|q${tier}`;
   let tpl = templates.get(key);
   if (!tpl) {
     T = tier;
-    tpl = buildTemplate(kind, lbl);
+    tpl = hero ? buildHero(hero, lbl, tier) : buildTemplate(kind, lbl);
     tpl.traverse((o) => {
       const m = o as THREE.Mesh;
       if (m.isMesh) {
@@ -86,12 +94,26 @@ export function buildPropMesh(kind: PropKind, label?: string): THREE.Object3D {
   return obj;
 }
 
+/** The Blender model of a prop: one mesh per shading slot, all sharing its maps and print. */
+function buildHero(a: HeroAsset, label: string | undefined, tier: number): THREE.Object3D {
+  const g = new THREE.Group();
+  g.name = `prop:${a.kind}`;
+  const print = heroPrint(a, label, tier);
+  for (const p of a.parts) {
+    const m = shadowMesh(p.geometry, heroMaterial(a, p.slot, tier, p.geometry.getAttribute('inkUv') ? print : null), `${a.kind}-${p.slot}`);
+    m.userData.gi = 'volume';
+    g.add(m);
+  }
+  return g;
+}
+
 /**
  * Optional warm-up (e.g. behind the boot loading bar): builds the default-label templates of every
- * kind for the current tier so the first level load doesn't pay for texture generation.
+ * kind for the current tier so the first level load doesn't pay for texture generation. Kinds that come
+ * from a model file are skipped: their preloader runs per level.
  */
 export function warmPropTemplates(kinds: PropKind[] = ['crate', 'mvp', 'mug', 'ball', 'duck', 'plank', 'cabinet', 'binder', 'die', 'cone']): void {
-  for (const k of kinds) buildPropMesh(k);
+  for (const k of kinds) if (!heroPlanned(k)) buildPropMesh(k);
 }
 
 function buildTemplate(kind: PropKind, label: string | undefined): THREE.Object3D {

@@ -3,10 +3,10 @@
  *
  * Batching: every DecorElement of a level registers its template (shared geometry per material slot)
  * plus its world transform with ONE DecorBatch per level root. The batch is built lazily (on prime /
- * first render) and draws the whole level's decor in a handful of calls:
- *  - template parts used many times with many vertices → one InstancedMesh per part,
- *  - everything else → baked into one merged geometry per (material, 48 m cell); the merged mesh casts
- *    shadows when most of its vertices come from shadow-casting parts (decals ride along).
+ * first render) and draws the whole level's decor in a handful of calls: everything is merged into one
+ * geometry per (material, 48 m cell); the merged mesh casts shadows when most of its vertices come from
+ * shadow-casting parts (decals ride along). Never instanced: baked light is stored per vertex, so every
+ * placement needs its own vertices.
  * Animated bits use shared shader uniforms (LED blinking via `decorTime`) or tiny per-instance
  * objects (clock hands).
  */
@@ -17,10 +17,6 @@ import { RAPIER, GROUPS } from '../physics';
 import { DEG } from '../util';
 import { Phase, type ElementCtx, type GameElement } from './types';
 
-/** Instance a template part when it repeats at least this often … */
-const INSTANCE_MIN_COUNT = 4;
-/** … and merging would duplicate at least this many vertices. */
-const INSTANCE_MIN_VERTS = 12000;
 /** Merge cells (m): keeps frustum culling useful in big levels without exploding draw calls. */
 const CELL = 48;
 
@@ -31,14 +27,13 @@ interface Instance {
 
 export interface DecorBatchStats {
   items: number;
-  /** CPU ms of the last batch rebuild (merge + instancing). */
+  /** CPU ms of the last batch rebuild. */
   buildMs: number;
   /** Cumulative template builds / ms (all levels so far) and templates cached. */
   templates: { templates: number; ms: number; cached: number };
   /** Decor textures created so far (shared across levels). */
   textures: { count: number; mb: number };
   drawCalls: number;
-  instanced: number;
   merged: number;
   triangles: number;
   vertices: number;
@@ -50,7 +45,7 @@ export class DecorBatch {
   private readonly items = new Set<Instance>();
   private dirty = false;
   private owned: THREE.BufferGeometry[] = [];
-  stats: DecorBatchStats = { items: 0, buildMs: 0, templates: { templates: 0, ms: 0, cached: 0 }, textures: { count: 0, mb: 0 }, drawCalls: 0, instanced: 0, merged: 0, triangles: 0, vertices: 0 };
+  stats: DecorBatchStats = { items: 0, buildMs: 0, templates: { templates: 0, ms: 0, cached: 0 }, textures: { count: 0, mb: 0 }, drawCalls: 0, merged: 0, triangles: 0, vertices: 0 };
 
   constructor() {
     this.group.name = 'decor:batch';
@@ -76,10 +71,6 @@ export class DecorBatch {
   }
 
   private clear(): void {
-    for (const c of this.group.children) {
-      const m = c as THREE.InstancedMesh;
-      if (m.isInstancedMesh) m.dispose();
-    }
     this.group.clear();
     for (const g of this.owned) g.dispose();
     this.owned = [];
@@ -89,7 +80,7 @@ export class DecorBatch {
     this.dirty = false;
     const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     this.clear();
-    const stats: DecorBatchStats = { items: this.items.size, buildMs: 0, templates: decorBuildStats(), textures: decorTextureStats(), drawCalls: 0, instanced: 0, merged: 0, triangles: 0, vertices: 0 };
+    const stats: DecorBatchStats = { items: this.items.size, buildMs: 0, templates: decorBuildStats(), textures: decorTextureStats(), drawCalls: 0, merged: 0, triangles: 0, vertices: 0 };
     // gather placements per template part
     const byPart = new Map<TemplatePart, THREE.Matrix4[]>();
     for (const it of this.items) {
@@ -112,26 +103,6 @@ export class DecorBatch {
     for (const [part, mats] of byPart) {
       const material = partMaterial(part);
       const verts = part.geometry.getAttribute('position').count;
-      const tris = (part.geometry.index?.count ?? verts) / 3;
-      if (mats.length >= INSTANCE_MIN_COUNT && verts * mats.length >= INSTANCE_MIN_VERTS) {
-        const im = new THREE.InstancedMesh(part.geometry, material, mats.length);
-        for (let i = 0; i < mats.length; i++) im.setMatrixAt(i, mats[i]);
-        im.instanceMatrix.needsUpdate = true;
-        im.computeBoundingSphere();
-        im.computeBoundingBox();
-        im.castShadow = part.cast;
-        im.receiveShadow = part.receive;
-        im.renderOrder = renderOrderOf(part);
-        im.name = `decor:inst:${part.slot}`;
-        im.matrixAutoUpdate = false;
-        im.updateMatrix();
-        this.group.add(im);
-        stats.drawCalls++;
-        stats.instanced++;
-        stats.triangles += tris * mats.length;
-        stats.vertices += verts;
-        continue;
-      }
       for (const m of mats) {
         tmp.setFromMatrixPosition(m);
         const key = `${material.uuid}|${part.strict ? `s${part.cast ? 1 : 0}` : ''}|${Math.floor((tmp.x - minX) / CELL)},${Math.floor((tmp.z - minZ) / CELL)}`;

@@ -398,6 +398,9 @@ export class Kit {
   /** Small parts (cast: 'auto') skip the shadow map on low detail. */
   smallNoCast: boolean;
 
+  /** Allowed to stand out of the box (see DECOR_PROUD). */
+  proud: Proud = {};
+
   constructor(w: number, h: number, d: number, q: number, seed: number) {
     this.w = w;
     this.h = h;
@@ -526,7 +529,7 @@ export class Kit {
       if (indexed.length > 1) for (const g of indexed) g.dispose();
       parts.push({ slot: b.slot, material: b.material, geometry: merged, cast: b.cast, receive: b.receive });
     }
-    fitParts(parts, this.w, this.h, this.d);
+    fitParts(parts, this.w, this.h, this.d, this.proud);
     for (const p of parts) {
       p.geometry.computeBoundingBox();
       p.geometry.computeBoundingSphere();
@@ -535,24 +538,39 @@ export class Kit {
   }
 }
 
-/** Scale parts (about the origin) on any axis where they exceed the box by more than 0.5 %. */
-export function fitParts(parts: TemplatePart[], w: number, h: number, d: number): void {
+/** How far a kind may stand out of its box above and in front (m): things that lie on it, not the piece itself. */
+export interface Proud {
+  top?: number;
+  front?: number;
+  /** Stretch upwards to the top of the box: other things stand on it. */
+  fill?: boolean;
+}
+
+/**
+ * Squeeze parts into the box on any side where they exceed it by more than 0.5 %. A side that fits stays where it
+ * is: a table with something standing on it keeps its feet on the floor and a cabinet its back at the wall.
+ * Painted contact shadows do not count.
+ */
+export function fitParts(parts: TemplatePart[], w: number, h: number, d: number, proud: Proud = {}): void {
   _bb.makeEmpty();
   for (const p of parts) {
+    if (p.slot === 'blob') continue;
     p.geometry.computeBoundingBox();
     _bb.union(p.geometry.boundingBox!);
   }
   if (_bb.isEmpty()) return;
-  const half = [w / 2, h / 2, d / 2];
-  const ext = [
-    Math.max(-_bb.min.x, _bb.max.x),
-    Math.max(-_bb.min.y, _bb.max.y),
-    Math.max(-_bb.min.z, _bb.max.z),
-  ];
-  const k = ext.map((e, i) => (e > half[i] * 1.005 ? half[i] / e : 1));
+  const lo = [-w / 2, -h / 2, -d / 2];
+  const hi = [w / 2, h / 2 + (proud.top ?? 0), d / 2 + (proud.front ?? 0)];
+  const slack = [w * 0.0025, h * 0.0025, d * 0.0025];
+  const min = _bb.min.toArray().map((v, i) => (v < lo[i] - slack[i] ? v : lo[i]));
+  const max = _bb.max.toArray().map((v, i) => (v > hi[i] + slack[i] ? v : hi[i]));
+  if (proud.fill && _bb.max.y > lo[1] + h * 0.5) max[1] = _bb.max.y;
+  const k = [0, 1, 2].map((i) => (hi[i] - lo[i]) / (max[i] - min[i]));
   if (k[0] === 1 && k[1] === 1 && k[2] === 1) return;
   for (const p of parts) {
+    p.geometry.translate(-min[0], -min[1], -min[2]);
     p.geometry.scale(k[0], k[1], k[2]);
+    p.geometry.translate(lo[0], lo[1], lo[2]);
   }
 }
 

@@ -8,7 +8,8 @@
  */
 import * as THREE from 'three';
 import { CONFIG } from '../config';
-import { setArtTier, setupEnvironment, type EnvironmentHandle } from '../art';
+import { setArtQuality, setArtTier, setDecorQuality, setTextureLodBias, setupEnvironment, type EnvironmentHandle } from '../art';
+import { initLoaders, prepareLevelAssets } from '../assets';
 import type { AudioEngine, CrosshairState, LevelDef, Quality, Settings, Txt, UIController, Vec3 } from '../types';
 import { RAPIER } from './physics';
 import { Input, type Actions, type MoveInput } from './input';
@@ -20,7 +21,8 @@ import { createElement, DoorElement, Phase, SignalBus, type ElementCtx, type Gam
 import { DEG, DisposeBin, clamp, forwardFromYawPitch } from './util';
 import { buildExterior, type ExteriorHandle } from '../art/exterior';
 import { buildDetail, type DetailHandle } from './detail';
-import { DynamicResolution, RenderPipeline, qualityProfile, supportsHdr, type GradeParams, type PipelineStats } from '../render';
+import { LevelLighting } from '../lighting/level';
+import { QualityGovernor, RenderPipeline, installGBuffer, qualityProfile, renderDirect, supportsHdr, type FrameInfo, type GradeParams, type PipelineStats } from '../render';
 
 export type GameMode = 'idle' | 'attract' | 'playing' | 'paused' | 'complete';
 
@@ -44,6 +46,16 @@ export interface GameOptions {
 
 const MSG_RESPAWN: Txt = { en: 'HR walked you back to the start. Mind the gap.', ko: '인사팀이 처음 자리로 데려다줬어요. 발밑 조심하세요.' };
 
+/**
+ * World materials follow the tier; the shape of everything in a level does not (always 'high'): the baked
+ * light is stored per vertex and per surface, so every tier shows the same geometry.
+ */
+function selectTier(q: Quality): void {
+  setArtTier(q);
+  setArtQuality('high');
+  setDecorQuality('high');
+}
+
 interface LevelRuntime {
   def: LevelDef;
   world: RAPIER.World;
@@ -59,6 +71,7 @@ interface LevelRuntime {
   env: EnvironmentHandle;
   exterior: ExteriorHandle;
   detail: DetailHandle;
+  lighting: LevelLighting;
   killY: number;
 }
 
@@ -103,7 +116,14 @@ export class Game {
   private resizeObs: ResizeObserver | null = null;
   /** HDR post pipeline (null on 'low' or without half-float render targets). */
   private pipeline: RenderPipeline | null = null;
-  private readonly dynres = new DynamicResolution(0.6);
+  private readonly dynres = new QualityGovernor(0.6);
+  /** What the pipeline needs to know about a frame (reused every frame). */
+  private readonly frameInfo: FrameInfo = {};
+  private readonly dynamic: THREE.Object3D[] = [];
+  /** Door panels of the runtime they were collected from. */
+  private movers: { rt: LevelRuntime; list: THREE.Object3D[] } | null = null;
+  private readonly toSun = new THREE.Vector3();
+  private frameSun: FrameInfo['sun'] = null;
   /** devicePixelRatio cap of the current tier (dynamic resolution scales below it on 'low'). */
   private basePixelRatio = 1;
   private cssW = 1;
@@ -129,8 +149,9 @@ export class Game {
 
     this.camera = new THREE.PerspectiveCamera(opts.settings.fov, 16 / 9, 0.03, 400);
     this.camera.rotation.order = 'YXZ';
-    setArtTier(opts.settings.quality);
+    selectTier(opts.settings.quality);
     this.renderer = this.createRenderer(opts.settings.quality);
+    initLoaders(this.renderer);
     container.appendChild(this.renderer.domElement);
     this.buildPipeline();
 
@@ -203,6 +224,7 @@ export class Game {
     this.pipeline = null;
     const q = this.settings.quality;
     const profile = qualityProfile(q);
+    installGBuffer(this.renderer); // every tier, before the first shader compiles: programs survive tier switches
     if (profile.post && supportsHdr(this.renderer)) {
       try {
         this.pipeline = new RenderPipeline(this.renderer, q);
@@ -212,6 +234,8 @@ export class Game {
         this.pipeline = null;
       }
     }
+    // the temporal resolve sees every texel over a few frames: sample sharper mips than a single frame could
+    setTextureLodBias(this.pipeline ? -0.5 : 0);
     this.dynres.reset();
   }
 
@@ -242,6 +266,7 @@ export class Game {
   private applyRenderScale(scale: number): void {
     if (this.pipeline) {
       this.pipeline.setScale(scale);
+      this.pipeline.setFeatureLevel(this.dynres.featureLevel);
     } else {
       const pr = this.basePixelRatio * scale;
       if (Math.abs(this.renderer.getPixelRatio() - pr) > 1e-3) {
@@ -284,22 +309,57 @@ export class Game {
     this.dirty = true;
   }
 
-  /** Capture the per-level environment probe (eye height at spawn; dynamic props hidden). */
-  private captureEnvironment(): void {
+  /** Lights, exterior, shadow map and reflection probes for the current level and tier. */
+  private lightLevel(): void {
     const rt = this.rt;
     if (!rt) return;
-    const s = rt.def.spawn.pos;
-    const at = new THREE.Vector3(s[0], s[1] + CONFIG.EYE_HEIGHT, s[2]);
-    const props = rt.props.list.map((p) => p.mesh);
-    // GI grid bake sees the architecture only (static world + lights); everything else — set
-    // dressing, elements, the exterior skyline — is hidden for it (cube faces stay ~20 draw calls).
-    const gridHide = [
-      ...rt.root.children.filter((c) => c !== rt.stat.group),
-      ...this.scene.children.filter((c) => c !== rt.root && !(c as THREE.Light).isLight && !c.name.startsWith('env:')),
-      ...props,
-    ];
-    rt.env.captureProbe?.(at, props, rt.stat.bounds, gridHide);
+    const q = this.settings.quality;
+    const { def, lighting, stat } = rt;
+    const preset = def.lighting ?? 'office';
+    rt.env = setupEnvironment(this.scene, this.renderer, preset, q, {
+      lighting: lighting.lighting,
+      bakeStats: lighting.header?.stats ?? null,
+      exposure: def.visual?.exposure,
+      volumetric: def.visual?.volumetric,
+      bounds: stat.bounds,
+    });
+    rt.exterior = buildExterior(this.scene, this.renderer, preset, stat.bounds, q);
+    rt.env.matchExterior();
+    lighting.start(rt.env.sun, rt.props.list);
     this.pipeline?.setGrade(rt.env.grade);
+  }
+
+  /** Pictures of the finished level for its reflections (and, without a bake, for its fill light). */
+  private captureLevel(): void {
+    const rt = this.rt;
+    if (!rt) return;
+    rt.lighting.capture();
+    const s = rt.def.spawn.pos;
+    rt.env.captureProbe(new THREE.Vector3(s[0], s[1] + CONFIG.EYE_HEIGHT, s[2]), rt.props.list.map((p) => p.mesh));
+  }
+
+  /** Compile the level's shaders in parallel where the browser can; resolves when they are ready. */
+  private async precompile(): Promise<void> {
+    const r = this.renderer;
+    if (!r.extensions.has('KHR_parallel_shader_compile')) return; // compiling ahead would only block here
+    const jobs: Promise<unknown>[] = [];
+    const target = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, depthBuffer: false });
+    try {
+      // programs differ between render targets (linear) and the canvas (tone-mapped, 'low' only)
+      r.setRenderTarget(target);
+      jobs.push(r.compileAsync(this.scene, this.camera));
+      r.setRenderTarget(null);
+      if (!this.pipeline) {
+        r.toneMapping = THREE.CustomToneMapping;
+        jobs.push(r.compileAsync(this.scene, this.camera));
+      }
+      await Promise.race([Promise.all(jobs), new Promise((res) => setTimeout(res, 30000))]);
+    } catch (err) {
+      console.warn('[render] shader warm-up failed', err);
+    } finally {
+      r.setRenderTarget(null);
+      target.dispose();
+    }
   }
 
   // ───────────────────────────── lifecycle ─────────────────────────────
@@ -329,11 +389,42 @@ export class Game {
     return this.rt;
   }
 
-  /** Build a level from its definition. Leaves the game in 'attract' mode (not yet playing). */
+  /** Download and decode what a level needs (textures, models, baked light). Never rejects. */
+  prepare(def: LevelDef, onProgress?: (f: number) => void): Promise<void> {
+    return prepareLevelAssets(def, this.settings.quality, onProgress);
+  }
+
+  /**
+   * Build a level from its definition. Leaves the game in 'attract' mode (not yet playing). Call
+   * `await prepare(def)` first: whatever is not in memory by now falls back to its procedural version.
+   * Synchronous: right for a restart. The first load of a level is smoother with loadAsync().
+   */
   load(def: LevelDef): void {
+    this.build(def);
+    this.captureLevel();
+  }
+
+  /** Like load(), but shaders compile in the background before anything is drawn. False: superseded. */
+  async loadAsync(def: LevelDef): Promise<boolean> {
+    this.build(def);
+    const rt = this.rt;
+    this.warming++;
+    try {
+      await this.precompile();
+    } finally {
+      this.warming--;
+    }
+    if (this.rt !== rt) return false;
+    this.captureLevel();
+    return true;
+  }
+
+  /** > 0 while shaders compile: nothing is drawn. */
+  private warming = 0;
+
+  private build(def: LevelDef): void {
     this.unload();
-    // Every art module builds this level at the current tier (materials, props, elements, decor).
-    setArtTier(this.settings.quality);
+    selectTier(this.settings.quality);
     const world = new RAPIER.World({ x: 0, y: CONFIG.GRAVITY, z: 0 });
     world.timestep = CONFIG.FIXED_DT;
     world.numSolverIterations = 8;
@@ -341,7 +432,7 @@ export class Game {
     root.name = `level:${def.id}`;
     this.scene.add(root);
     const bin = new DisposeBin();
-    const stat = buildStaticWorld(world, def.solids);
+    const stat = buildStaticWorld(world, def);
     root.add(stat.group);
     const props = new PropSystem(world, root, this.audio);
     const player = new Player(world, props, this.audio);
@@ -362,18 +453,15 @@ export class Game {
     const elements = def.elements.map((e) => createElement(ctx, e, def));
     // Stable sort by phase: producers → consumers → triggers → static.
     const ordered = elements.map((e, i) => ({ e, i })).sort((a, b) => a.e.phase - b.e.phase || a.i - b.i).map((x) => x.e);
-    const env = setupEnvironment(this.scene, this.renderer, def.lighting ?? 'office', this.settings.quality);
-    // Visual-only layers: automatic architectural detail and the world outside the windows.
-    const detail = buildDetail(def, this.settings.quality);
+    // Visual-only layer: automatic architectural detail.
+    const detail = buildDetail(def, 'high');
     root.add(detail.group);
-    const exterior = buildExterior(this.scene, this.renderer, def.lighting ?? 'office', stat.bounds, this.settings.quality);
 
     this.rt = Object.assign(rtPartial, {
       elements: ordered,
       doors: ordered.filter((e): e is DoorElement => e instanceof DoorElement),
-      env,
-      exterior,
       detail,
+      lighting: new LevelLighting(def, root, stat.layout, this.renderer, this.scene, this.settings.quality),
       killY: def.killY ?? -20,
     });
 
@@ -395,21 +483,18 @@ export class Game {
     // Prime signals silently: producers evaluate once, then consumers (doors) snap to their state.
     for (const el of ordered) if (el.phase === Phase.Produce) el.update?.(CONFIG.FIXED_DT);
     for (const el of ordered) el.prime?.();
+    this.rt.lighting.bind();
     this.mode = 'attract';
     this.dirty = true;
     this.updateCamera(1);
-    this.captureEnvironment();
-    try {
-      this.renderer.compile(this.scene, this.camera);
-    } catch {
-      /* compile is an optimisation only */
-    }
+    this.lightLevel();
   }
 
   unload(): void {
     const rt = this.rt;
     if (!rt) return;
     this.rt = null;
+    rt.lighting.dispose(); // first: gives every mesh its own material and geometry back
     for (const el of rt.elements) el.dispose?.();
     rt.grab.clear();
     rt.props.dispose();
@@ -461,29 +546,22 @@ export class Game {
   }
 
   /**
-   * Live quality switch (no new GL context): pixel ratio, post pipeline, shadow map / lighting look,
-   * the quality-dependent visual layers (detail, exterior) and the environment probe are rebuilt.
+   * Live quality switch (no new GL context): pixel ratio, post pipeline, material tier, shadow map,
+   * reflection probes and the view outside. The level's geometry is the same on every tier.
    */
   private applyQuality(): void {
     const q = this.settings.quality;
-    // World materials switch in place (same objects, new textures / lobes); props, elements and decor
-    // templates pick the new tier up on the next level load (rebuilding them would reset the puzzle).
-    setArtTier(q);
+    selectTier(q);
     this.basePixelRatio = this.pixelRatioFor(q);
     this.renderer.setPixelRatio(this.basePixelRatio);
     this.buildPipeline();
     const rt = this.rt;
     if (rt) {
-      const preset = rt.def.lighting ?? 'office';
       rt.exterior.dispose();
-      rt.detail.dispose();
-      rt.root.remove(rt.detail.group);
       rt.env.dispose();
-      rt.env = setupEnvironment(this.scene, this.renderer, preset, q);
-      rt.detail = buildDetail(rt.def, q);
-      rt.root.add(rt.detail.group);
-      rt.exterior = buildExterior(this.scene, this.renderer, preset, rt.stat.bounds, q);
-      this.captureEnvironment();
+      rt.lighting.setQuality(q);
+      this.lightLevel();
+      this.captureLevel();
     }
     this.resize();
   }
@@ -491,7 +569,11 @@ export class Game {
   /** Rebuild language-dependent in-world text (signs). */
   refreshText(): void {
     if (!this.rt) return;
-    for (const el of this.rt.elements) el.refreshText?.();
+    for (const el of this.rt.elements) {
+      el.refreshText?.();
+      if (el.phase === Phase.Static) el.prime?.(); // merged batches rebuild now, so the new meshes get their light
+    }
+    this.rt.lighting.bind();
     this.dirty = true;
   }
 
@@ -572,7 +654,7 @@ export class Game {
     const rawMs = now - this.last;
     const frameDt = clamp(rawMs / 1000, 0, 0.1);
     this.last = now;
-    if (this.suspended) return;
+    if (this.suspended || this.warming > 0) return;
     this.renderClock += frameDt;
     this.frameCount++;
     const rt = this.rt;
@@ -629,7 +711,7 @@ export class Game {
     rt.props.render(alpha);
     rt.grab.render(eye, dir, yaw, alpha);
     for (const el of rt.elements) el.render?.(frameDt, this.renderClock);
-    rt.env.update(rt.player.feet, dir);
+    rt.lighting.update(this.camera);
     rt.exterior.update(this.camera, frameDt);
     if (this.mode === 'playing') {
       this.updateCrosshair(eye, dir);
@@ -638,13 +720,52 @@ export class Game {
     this.draw(frameDt);
   }
 
+  /** Moving objects and the sun, for motion vectors and light shafts (no allocation per frame). */
+  private describeFrame(): FrameInfo {
+    const f = this.frameInfo;
+    const rt = this.rt;
+    const dyn = this.dynamic;
+    dyn.length = 0;
+    f.dynamic = dyn;
+    f.testMode = this.testMode;
+    f.sun = null;
+    f.volume = null;
+    if (!rt) {
+      this.movers = null;
+      this.frameSun = null;
+      return f;
+    }
+    if (this.movers?.rt !== rt) {
+      const list: THREE.Object3D[] = [];
+      rt.root.traverse((o) => { if (o.name === 'door-panel') list.push(o); });
+      this.movers = { rt, list };
+    }
+    for (const p of rt.props.list) dyn.push(p.mesh);
+    for (const o of this.movers.list) dyn.push(o);
+    const sun = rt.env.sun;
+    if (sun.visible) {
+      this.toSun.subVectors(sun.position, sun.target.position).normalize();
+      if (this.frameSun?.light !== sun) this.frameSun = { light: sun, toSun: this.toSun };
+      f.sun = this.frameSun;
+    }
+    f.volume = rt.lighting.haze;
+    return f;
+  }
+
   /** Final draw: through the HDR pipeline when the tier has one, else straight to the canvas. */
   private draw(frameDt: number): void {
     if (this.pipeline) {
       this.camera.updateMatrixWorld();
-      this.pipeline.render(this.scene, this.camera, frameDt);
+      const f = this.describeFrame();
+      this.pipeline.render(this.scene, this.camera, frameDt, f);
+      if (this.pipeline.broken) {
+        console.warn('[render] pipeline failed on this GPU, rendering directly from now on');
+        this.pipeline.dispose();
+        this.pipeline = null;
+        renderDirect(this.renderer, this.scene, this.camera);
+      }
     } else {
-      this.renderer.render(this.scene, this.camera);
+      renderDirect(this.renderer, this.scene, this.camera);
     }
   }
 

@@ -1,11 +1,15 @@
 #!/usr/bin/env node
-/** Writes public/gfx/manifest.json: `path → short content hash` for every file under public/gfx. */
+/**
+ * Writes public/gfx/manifest.json: `path → short content hash` for every file under public/gfx.
+ * `--root DIR` does the same for the gfx folder of a private build.
+ */
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../public/gfx');
+const rootArg = process.argv.indexOf('--root');
+const ROOT = rootArg > 0 ? path.resolve(process.argv[rootArg + 1]) : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../public/gfx');
 const out = {};
 let bytes = 0;
 const walk = (dir) => {

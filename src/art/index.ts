@@ -12,9 +12,10 @@ import { warmPropTemplates } from './props';
 import { preloadDecorMaterials, setDecorQuality } from './decor';
 
 export {
-  applyBoxUVs, defaultUvScale, getMaterial, getMaterialQuality, levelMaterials, materialCastsShadow, materialStats,
+  applyBoxUVs, defaultUvScale, getMaterial, getMaterialQuality, levelMaterials, levelTextureSets, materialCastsShadow, materialStats,
   preloadMaterials, preloadMaterialsAsync, setMaterialQuality,
 } from './materials';
+export { setTextureLodBias } from './pbr/surface';
 export { buildPropMesh, warmPropTemplates } from './props';
 export { makeSign } from './signs';
 export { setupEnvironment } from './environment';

@@ -149,7 +149,7 @@ export class PlateElement implements GameElement {
           blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, fog: false,
           polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
         }));
-        const sp = new THREE.Mesh(bin.add(new THREE.PlaneGeometry(sx + 1, sz + 1)), this.spillMat);
+        const sp = new THREE.Mesh(bin.add(frameGeometry(sx + 1, sz + 1, sx - 0.04, sz - 0.04)), this.spillMat);
         sp.rotation.x = -Math.PI / 2;
         sp.position.y = 0.004;
         sp.renderOrder = 3;
@@ -434,6 +434,29 @@ function rectGlowTexture(sx: number, sz: number, m: number): THREE.CanvasTexture
   const t = new THREE.CanvasTexture(c.canvas);
   t.colorSpace = THREE.NoColorSpace;
   return t;
+}
+
+/** Flat w × h quad (uv 0‥1, facing +z) without its w0 × h0 middle: nothing to shine through the plate. */
+function frameGeometry(w: number, h: number, w0: number, h0: number): THREE.BufferGeometry {
+  const pos: number[] = [];
+  const uv: number[] = [];
+  for (const [a, b] of [[w, h], [w0, h0]]) {
+    for (const [x, y] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+      pos.push((x * a) / 2, (y * b) / 2, 0);
+      uv.push(0.5 + (x * a) / (2 * w), 0.5 + (y * b) / (2 * h));
+    }
+  }
+  const index: number[] = [];
+  for (let i = 0; i < 4; i++) {
+    const j = (i + 1) % 4;
+    index.push(i, j, 4 + j, i, 4 + j, 4 + i);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(new Array(8).fill([0, 0, 1]).flat(), 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(index);
+  return g;
 }
 
 const SEGMENTS: Record<string, string> = {

@@ -36,6 +36,7 @@ export class IllusionElement implements GameElement {
   private readonly tolCos: number;
   private readonly fragments: Fragment[] = [];
   private readonly root = new THREE.Group();
+  private whole: THREE.Object3D | null = null;
   private readonly decal: THREE.Mesh;
   private readonly decalMat: THREE.MeshBasicMaterial;
   private lookTimer = 0;
@@ -176,6 +177,12 @@ export class IllusionElement implements GameElement {
         this.fragments.push(this.makeFragment(source, planes, factor, rand));
       }
     }
+    // Never drawn: the whole prop waits here so that its shaders are compiled with the rest of the level
+    // and not in the middle of the reveal.
+    source.visible = false;
+    source.traverse((o) => { o.castShadow = false; });
+    this.root.add(source);
+    this.whole = source;
   }
 
   private makeFragment(source: THREE.Object3D, planes: THREE.Plane[], factor: number, rand: () => number): Fragment {
@@ -279,6 +286,7 @@ export class IllusionElement implements GameElement {
     this.ctx.props.add(this.def.reward);
     for (const f of this.fragments) this.root.remove(f.group);
     this.fragments.length = 0;
+    if (this.whole) this.root.remove(this.whole);
     if (this.def.signal) this.ctx.signals.set(this.def.signal, true);
   }
 

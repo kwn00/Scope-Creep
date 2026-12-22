@@ -194,6 +194,11 @@ export function makeSign(opts: { text: string; style: SignStyle; size: Vec2 }): 
         transparent: true,
         depthWrite: false,
         toneMapped: false,
+        // the board's face is pulled forward by its slope: more than 1.6 cm when seen from the side at a
+        // distance, which put the tubes behind it. Pull them by more.
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -4,
       }));
       tubes.name = 'sign-tubes';
       tubes.renderOrder = 5;
@@ -242,7 +247,7 @@ function makeFlatSign(c: Canvas2D, p: Parsed, style: SignStyle, seed: number, w:
     });
   } else {
     const opaque = style === 'poster' || style === 'label';
-    mat = new THREE.MeshStandardMaterial({
+    mat = printed(new THREE.MeshStandardMaterial({
       map: tex,
       emissiveMap: tex,
       emissive: new THREE.Color('#ffffff'),
@@ -254,7 +259,7 @@ function makeFlatSign(c: Canvas2D, p: Parsed, style: SignStyle, seed: number, w:
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -2,
-    });
+    }));
   }
   const face = new THREE.Mesh(plane, mat);
   face.name = 'sign-face';
@@ -282,6 +287,25 @@ function makeFlatSign(c: Canvas2D, p: Parsed, style: SignStyle, seed: number, w:
 }
 
 // ───────────────────────────── 3D sign helpers ─────────────────────────────
+/**
+ * Print must stay readable in a sun patch, where paper and ink both clip: direct light on a sign is
+ * compressed towards the light the sign gets from the room (it ends up about one stop above it).
+ */
+function printed<T extends THREE.MeshStandardMaterial>(m: T): T {
+  m.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace('#include <lights_fragment_end>', /* glsl */ `#include <lights_fragment_end>
+      {
+        const vec3 signLum = vec3( 0.2126, 0.7152, 0.0722 );
+        float signRoom = 1.1 * dot( reflectedLight.indirectDiffuse, signLum ) + 1e-4;
+        float signSun = signRoom / ( signRoom + dot( reflectedLight.directDiffuse, signLum ) );
+        reflectedLight.directDiffuse *= signSun;
+        reflectedLight.directSpecular *= signSun;
+      }`);
+  };
+  m.customProgramCacheKey = () => 'sign-print';
+  return m;
+}
+
 /** Canvas-faced material: lit (so it sits in the scene) with a self-lit floor so text stays readable. */
 function faceMaterial(
   tex: THREE.Texture,
@@ -306,10 +330,10 @@ function faceMaterial(
     params.normalScale = new THREE.Vector2(0.6, 0.6);
   }
   if (o.clearcoat && qualityLevel() >= 2) {
-    return new THREE.MeshPhysicalMaterial({ ...params, clearcoat: o.clearcoat, clearcoatRoughness: 0.12 });
+    return printed(new THREE.MeshPhysicalMaterial({ ...params, clearcoat: o.clearcoat, clearcoatRoughness: 0.12 }));
   }
   if (o.clearcoat) params.roughness = Math.max(0.15, o.roughness * 0.8);
-  return new THREE.MeshStandardMaterial(params);
+  return printed(new THREE.MeshStandardMaterial(params));
 }
 
 /** Paper-fibre normal map tiled ≈ every 25 cm (a clone of the shared texture: one GPU upload). */

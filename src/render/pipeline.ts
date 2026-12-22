@@ -1,93 +1,101 @@
 /**
- * HDR post-processing pipeline (tiers medium / high / ultra; 'low' renders straight to the canvas).
+ * Temporal HDR renderer (tiers medium / high / ultra; 'low' draws straight to the canvas with the same
+ * tone curve, see renderDirect()).
  *
- *   scene ──▶ HDR target (HalfFloat, 4× MSAA on high/ultra, + depth texture)
- *         ├─▶ GTAO from that depth (half res on medium/high, full on ultra) + depth-aware blur
- *         ├─▶ dual-filter bloom (soft-knee threshold ≈ 1.7–2.2 linear per preset: only emissive glows)
- *         └─▶ composite: AO · height haze · bloom · exposure · filmic tone map · grade · vignette ·
- *             grain · edge CA (ultra) · sRGB  ──▶ canvas   (or ▶ LDR ▶ FXAA ▶ canvas without MSAA)
+ *   opaque objects ──▶ G-buffer (4 targets, jittered, internal resolution)          gbuffer.ts
+ *        │  half-res depth / normals ─▶ ambient occlusion ─▶ reflections            passes/half, ao, ssr
+ *        ▼
+ *   lit = colour · AO(indirect) + reflections                                       passes/lighting
+ *        │  transparent objects blend onto it (same scene.render(), other target)
+ *        │  reflections on clear glass                                              passes/glass
+ *        │  motion vectors of moving objects                                        passes/velocity
+ *        │  ray-marched haze and sun shafts                                         passes/volumetric
+ *        ▼
+ *   temporal resolve + upsample to the output resolution                            passes/taa
+ *        ├─▶ bloom + log-average luminance ─▶ exposure (on the GPU)                 passes/bloom
+ *        ▼
+ *   sharpen · bloom · exposure · tone curve · grade · grain ──▶ canvas              passes/output
  *
- * Transparent surfaces (glass, scope fields, laser glow, decals) are drawn with depthWrite off, so
- * they never occlude in the AO depth; the composite also spares very bright pixels (panels, lasers,
- * neon) from AO, and fades AO out into the fog.
+ * The switch between opaque and transparent happens inside one renderer.render(): a dummy object that
+ * sorts first in the transparent list runs the screen-space passes from its onBeforeRender and leaves
+ * the lit target (sharing the depth buffer) bound. Transparent objects therefore never write the
+ * G-buffer, are never occluded by AO, and see a finished background behind them.
  *
- * Dynamic resolution: `setScale(s)` renders every internal target at s × the canvas size; the
- * composite upsamples to the full canvas (HUD/UI is DOM and stays crisp).
+ * Estimated GPU cost, Apple M1 (2.6 TFLOPS, tile-based), 'high' at 2.8 MP (≈ 2230×1255), passes only:
+ *
+ *   pass                    size     fetches/px   ≈ ms    samplers
+ *   half depth/normal/col.  ½        3 + 4         0.15    3 / 1  (+ mip generation 0.1)
+ *   AO 2×4 + blur           ½        18 + 20       0.6     3
+ *   reflections             ½        ≤ 40 (glossy px only) + ≤ 55   0.9   5 / 6
+ *   lighting composite      1        16            0.6     8
+ *   volumetric 14 + blur    ½        15 + 28       0.8     3–4
+ *     apply                 1        9             0.25    3
+ *   glass reflections       panes    ≤ 26          0–0.4   2
+ *   motion vectors          1        –             0–0.1   0
+ *   temporal resolve        1        24–28         1.0     5
+ *   bloom 7 levels          ½ …      13 + 9        0.35    1
+ *   exposure                1×1      55            0.01    2
+ *   output                  1        9             0.45    4
+ *                                                  ≈ 5.2 ms, + scene pass with 4 targets ≈ 3–4.5 ms
  */
 import * as THREE from 'three';
-import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
-import { AOPass } from './ao';
-import { FXAAShader } from 'three/examples/jsm/shaders/FXAAShader.js';
 import type { Quality } from '../types';
+import { FullScreen, makeTarget, projInfo, targetBytes } from './fullscreen';
+import { hasGBuffer, installGBuffer } from './gbuffer';
+import { DEFAULT_GRADE, type GradeParams } from './grade';
+import { noisePhase } from './noise';
+import { AOPass } from './passes/ao';
+import { BloomPass, ExposurePass } from './passes/bloom';
+import { GlassPass } from './passes/glass';
+import { HalfPass } from './passes/half';
+import { LightingPass } from './passes/lighting';
+import { OutputPass } from './passes/output';
+import { SSRPass } from './passes/ssr';
+import { TAAPass, jitterAt, jitterPhases } from './passes/taa';
+import { VelocityPass } from './passes/velocity';
+import { VolumetricPass, type LightVolume } from './passes/volumetric';
 import { qualityProfile, type QualityProfile } from './quality';
-import { BLOOM_DOWN_FRAG, BLOOM_UP_FRAG, COMPOSITE_FRAG, FULLSCREEN_VERT } from './shaders';
+import './tonemap';
 
-/** Per-lighting-preset look of the pipeline (see PRESETS in src/art/environment.ts). */
-export interface GradeParams {
-  /** Linear multiplier before tone mapping (pipeline tiers; 'low' uses renderer.toneMappingExposure). */
-  exposure: number;
-  toneMap: 'aces' | 'agx' | 'neutral';
-  /** 0 = linear, 1 = full smoothstep S-curve (applied in sRGB). */
-  contrast: number;
-  /** 1 = unchanged. */
-  saturation: number;
-  /** Multipliers for shadows / highlights (split tone). '#ffffff' = neutral. */
-  shadowTint: string;
-  highlightTint: string;
-  vignette: number;
-  grain: number;
-  /** Edge chromatic aberration strength (ultra only). */
-  chroma: number;
-  bloom: number;
-  /** Linear HDR brightness where bloom starts (soft knee below it). */
-  bloomThreshold: number;
-  bloomKnee: number;
-  bloomRadius: number;
-  /** AO blend strength 0…1, world radius (m), depth thickness (m). */
-  ao: number;
-  aoRadius: number;
-  aoThickness: number;
-  /** Exponent applied to the raw AO term (>1 = darker, tighter contact). */
-  aoPower: number;
-  /** Each larger bloom mip contributes this much less (0.5 tight … 1 wide haze). */
-  bloomFalloff: number;
-  /** Exponential height haze (post, uses depth): linear HDR colour, density at baseHeight, falloff per metre. */
-  haze: { color: string; intensity: number; density: number; baseHeight: number; falloff: number; maxDist: number } | null;
+export { DEFAULT_GRADE, type GradeParams } from './grade';
+
+export interface DynamicSun {
+  light: THREE.DirectionalLight;
+  /** Unit vector from the scene towards the sun. */
+  toSun: THREE.Vector3;
 }
 
-export const DEFAULT_GRADE: GradeParams = {
-  exposure: 1,
-  toneMap: 'aces',
-  contrast: 0.12,
-  saturation: 1.05,
-  shadowTint: '#ffffff',
-  highlightTint: '#ffffff',
-  vignette: 0.22,
-  grain: 0.03,
-  chroma: 0.6,
-  bloom: 0.6,
-  bloomThreshold: 1.6,
-  bloomKnee: 0.8,
-  bloomRadius: 1,
-  ao: 1,
-  aoRadius: 1.1,
-  aoThickness: 1.0,
-  aoPower: 2.0,
-  bloomFalloff: 0.55,
-  haze: null,
-};
+/** What the game knows about this frame. Everything is optional. */
+export interface FrameInfo {
+  /** Objects that may move on their own (props, held prop, door panels): they get motion vectors. */
+  dynamic?: readonly THREE.Object3D[];
+  /** Sun for the light shafts (its shadow map must cover what is on screen). */
+  sun?: DynamicSun | null;
+  /** Baked light volume: lights the haze (pools under lamps). */
+  volume?: LightVolume | null;
+  /** The camera jumped (teleport, respawn, level load): drop all history. Large jumps are detected anyway. */
+  cut?: boolean;
+  /** Return a fully converged frame: accumulates `?aa=N` (default 8) jittered sub-frames. */
+  testMode?: boolean;
+}
 
 export interface PipelineStats {
   /** Estimated GPU memory of the pipeline's render targets (MB). */
   targetsMB: number;
   quality: Quality;
   scale: number;
+  /** Internal resolution (temporally upsampled to `output`). */
   width: number;
   height: number;
-  msaa: number;
-  aoSize: [number, number] | null;
+  output: [number, number];
+  /** Governor level: 0 all on · 1 no SSR · 2 + no volumetric light · 3 + cheap AO. */
+  featureLevel: number;
+  ao: number;
+  ssr: boolean;
+  volumetric: boolean;
   bloomLevels: number;
-  fxaa: boolean;
+  /** Passes switched off because their shader failed on this GPU. */
+  failed: string[];
 }
 
 /** Can this renderer render to half-float targets (needed for HDR)? */
@@ -96,265 +104,218 @@ export function supportsHdr(renderer: THREE.WebGLRenderer): boolean {
   return ext.has('EXT_color_buffer_half_float') || ext.has('EXT_color_buffer_float');
 }
 
-class Bloom {
-  readonly mips: THREE.WebGLRenderTarget[] = [];
-  private readonly down: THREE.ShaderMaterial;
-  private readonly prefilter: THREE.ShaderMaterial;
-  private readonly up: THREE.ShaderMaterial;
-  private readonly quad = new FullScreenQuad();
-
-  constructor(levels: number) {
-    for (let i = 0; i < levels; i++) {
-      const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false, stencilBuffer: false });
-      rt.texture.name = `bloom${i}`;
-      rt.texture.generateMipmaps = false;
-      this.mips.push(rt);
-    }
-    const downUniforms = () => ({
-      tSrc: { value: null as THREE.Texture | null },
-      uTexel: { value: new THREE.Vector2() },
-      uThreshold: { value: new THREE.Vector4(1.6, 0.8, 1.6, 0.3125) },
-      uClampMax: { value: 10 },
-    });
-    this.down = new THREE.ShaderMaterial({ name: 'sc:bloomDown', uniforms: downUniforms(), vertexShader: FULLSCREEN_VERT, fragmentShader: BLOOM_DOWN_FRAG, depthTest: false, depthWrite: false });
-    this.prefilter = new THREE.ShaderMaterial({ name: 'sc:bloomPrefilter', defines: { PREFILTER: 1 }, uniforms: downUniforms(), vertexShader: FULLSCREEN_VERT, fragmentShader: BLOOM_DOWN_FRAG, depthTest: false, depthWrite: false });
-    this.up = new THREE.ShaderMaterial({
-      name: 'sc:bloomUp',
-      uniforms: { tSrc: { value: null }, uTexel: { value: new THREE.Vector2() }, uRadius: { value: 1 }, uWeight: { value: 1 } },
-      vertexShader: FULLSCREEN_VERT,
-      fragmentShader: BLOOM_UP_FRAG,
-      depthTest: false,
-      depthWrite: false,
-      blending: THREE.CustomBlending,
-      blendEquation: THREE.AddEquation,
-      blendSrc: THREE.OneFactor,
-      blendDst: THREE.OneFactor,
-      transparent: true,
-    });
-  }
-
-  get texture(): THREE.Texture {
-    return this.mips[0].texture;
-  }
-
-  setSize(w: number, h: number): void {
-    let mw = w;
-    let mh = h;
-    for (const rt of this.mips) {
-      mw = Math.max(1, Math.floor(mw / 2));
-      mh = Math.max(1, Math.floor(mh / 2));
-      rt.setSize(mw, mh);
-    }
-  }
-
-  setThreshold(threshold: number, knee: number): void {
-    const k = Math.max(1e-3, knee);
-    this.prefilter.uniforms.uThreshold.value.set(threshold, k, 2 * k, 0.25 / k);
-  }
-
-  render(renderer: THREE.WebGLRenderer, src: THREE.WebGLRenderTarget, radius: number, falloff: number): void {
-    // downsample chain
-    let prev: THREE.WebGLRenderTarget = src;
-    for (let i = 0; i < this.mips.length; i++) {
-      const mat = i === 0 ? this.prefilter : this.down;
-      mat.uniforms.tSrc.value = prev.texture;
-      mat.uniforms.uTexel.value.set(1 / prev.width, 1 / prev.height);
-      this.quad.material = mat;
-      renderer.setRenderTarget(this.mips[i]);
-      this.quad.render(renderer);
-      prev = this.mips[i];
-    }
-    // upsample chain, accumulating into the larger mip (additive blend)
-    const up = this.up;
-    up.uniforms.uRadius.value = radius;
-    this.quad.material = up;
-    for (let i = this.mips.length - 1; i > 0; i--) {
-      const s = this.mips[i];
-      up.uniforms.tSrc.value = s.texture;
-      up.uniforms.uTexel.value.set(1 / s.width, 1 / s.height);
-      up.uniforms.uWeight.value = falloff;
-      renderer.setRenderTarget(this.mips[i - 1]);
-      this.quad.render(renderer);
-    }
-  }
-
-  dispose(): void {
-    for (const rt of this.mips) rt.dispose();
-    this.down.dispose();
-    this.prefilter.dispose();
-    this.up.dispose();
-    this.quad.dispose();
-  }
+/** Tier 'low' and the last-resort fallback: one pass, the game's own tone curve. */
+export function renderDirect(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera): void {
+  renderer.toneMapping = THREE.CustomToneMapping;
+  renderer.setRenderTarget(null);
+  renderer.render(scene, camera);
 }
+
+/** Sub-frames of a test-mode render. */
+function testSamples(): number {
+  try {
+    const n = Number(new URLSearchParams(window.location.search).get('aa'));
+    if (Number.isFinite(n) && n >= 1) return Math.min(64, Math.round(n));
+  } catch {
+    /* no window: unit tests */
+  }
+  return 8;
+}
+
+const PASS_OF: Record<string, 'ssr' | 'glass' | 'volumetric' | 'ao' | 'velocity' | 'bloom' | 'fatal'> = {
+  'sc:ssrTrace': 'ssr', 'sc:ssrResolve': 'ssr', 'sc:halfColor': 'ssr', 'sc:glass': 'glass',
+  'sc:volumetric': 'volumetric', 'sc:volumetricBlur': 'volumetric', 'sc:volumetricApply': 'volumetric',
+  'sc:ao': 'ao', 'sc:aoBlur': 'ao', 'sc:velocity': 'velocity',
+  'sc:bloomDown': 'bloom', 'sc:bloomPrefilter': 'bloom', 'sc:bloomUp': 'bloom',
+  'sc:half': 'fatal', 'sc:lighting': 'fatal', 'sc:taa': 'fatal', 'sc:output': 'fatal', 'sc:exposure': 'fatal',
+};
 
 export class RenderPipeline {
   readonly quality: Quality;
   readonly profile: QualityProfile;
+  /** Set when a pass that cannot be skipped failed: the caller should fall back to renderDirect(). */
+  broken = false;
   private readonly renderer: THREE.WebGLRenderer;
+  private readonly fs = new FullScreen();
+  private readonly depth: THREE.DepthTexture;
   private readonly main: THREE.WebGLRenderTarget;
-  private readonly ldr: THREE.WebGLRenderTarget | null;
-  private readonly gtao: AOPass | null;
-  private readonly bloom: Bloom | null;
-  private readonly composite: THREE.ShaderMaterial;
-  private readonly fxaa: THREE.ShaderMaterial | null;
-  private readonly quad = new FullScreenQuad();
+  private readonly lit: THREE.WebGLRenderTarget;
+  private readonly half: HalfPass;
+  private readonly ao: AOPass | null;
+  private readonly ssr: SSRPass | null;
+  private readonly vol: VolumetricPass | null;
+  private readonly glass: GlassPass | null;
+  private readonly lighting = new LightingPass();
+  private readonly velocity: VelocityPass;
+  private readonly taa = new TAAPass();
+  private readonly bloom: BloomPass | null;
+  private readonly exposure = new ExposurePass();
+  private readonly output: OutputPass;
+  private readonly failed = new Set<string>();
+  /** Sorts first among the transparent objects; its onBeforeRender runs the screen-space passes. */
+  private readonly hook: THREE.Mesh;
   private grade: GradeParams = { ...DEFAULT_GRADE };
+  private debugView = 0;
   private outW = 1;
   private outH = 1;
   private scale = 1;
-  private time = 0;
-  private readonly msaa: number;
-  private readonly aoSize: [number, number] = [1, 1];
+  private featureLevel = 0;
+  private frame = 0;
+  private jitterIndex = 0;
+  private readonly samples = testSamples();
+  /** No usable history (first frame, resize, cut). */
+  private reset = true;
+  /** The level's glass panes have to be looked up again. */
+  private newLevel = true;
+  /** Exposure must converge at once (level load), not ease. */
+  private snapExposure = true;
+  private checked = false;
+
+  // per-frame state (preallocated)
+  private cur: { camera: THREE.PerspectiveCamera; info: FrameInfo; blend: number; ran: boolean; useHaze: boolean } | null = null;
+  private readonly jitter = new THREE.Vector2();
+  private readonly phase = new THREE.Vector2();
+  private readonly proj = new THREE.Vector4();
+  private readonly halfMap = new THREE.Vector4();
+  private readonly prevHalfMap = new THREE.Vector4();
+  private readonly vp = new THREE.Matrix4();
+  private readonly vpInv = new THREE.Matrix4();
+  private readonly prevVP = new THREE.Matrix4();
+  private readonly reproject = new THREE.Matrix4();
+  private readonly viewToPrev = new THREE.Matrix4();
+  private readonly savedProj = new THREE.Matrix4();
+  private readonly savedProjInv = new THREE.Matrix4();
+  private readonly camPos = new THREE.Vector3();
+  private readonly prevPos = new THREE.Vector3();
+  private readonly camDir = new THREE.Vector3();
+  private readonly prevDir = new THREE.Vector3();
+  private readonly aoFade = new THREE.Vector2(45, 90);
+  private prevInW = 1;
+  private prevInH = 1;
 
   constructor(renderer: THREE.WebGLRenderer, quality: Quality) {
     this.renderer = renderer;
     this.quality = quality;
     const P = (this.profile = qualityProfile(quality));
-    const maxSamples = renderer.capabilities.maxSamples ?? 0;
-    this.msaa = P.msaa > 0 && maxSamples >= 2 ? Math.min(P.msaa, maxSamples) : 0;
+    installGBuffer(renderer);
+    if (!hasGBuffer(renderer)) throw new Error('fewer than 4 draw buffers');
+    const float32 = renderer.extensions.has('EXT_color_buffer_float');
 
-    const depthTexture = new THREE.DepthTexture(1, 1);
-    depthTexture.type = THREE.UnsignedIntType;
-    depthTexture.format = THREE.DepthFormat;
+    this.depth = new THREE.DepthTexture(1, 1, THREE.UnsignedIntType);
+    this.depth.format = THREE.DepthFormat;
+    const wantSsr = P.ssrSteps > 0;
     this.main = new THREE.WebGLRenderTarget(1, 1, {
-      type: THREE.HalfFloatType,
-      samples: this.msaa,
-      depthBuffer: true,
-      stencilBuffer: false,
-      depthTexture,
-      // the multisampled depth is only needed until it is resolved into depthTexture
-      storeMultisampledDepthBuffer: false,
-      minFilter: THREE.LinearFilter,
-      magFilter: THREE.LinearFilter,
-      generateMipmaps: false,
+      type: THREE.HalfFloatType, depthBuffer: true, stencilBuffer: false, depthTexture: this.depth,
+      minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false, count: wantSsr ? 4 : 3,
     });
-    this.main.texture.name = 'sc:hdr';
-
-    if (P.aoScale > 0) {
-      this.gtao = new AOPass(depthTexture, P.aoSamples);
-    } else {
-      this.gtao = null;
+    const [color, normal, spec, radiance] = this.main.textures;
+    color.name = 'sc:color';
+    normal.name = 'sc:normal';
+    normal.minFilter = normal.magFilter = THREE.NearestFilter;
+    spec.name = 'sc:spec';
+    spec.type = THREE.UnsignedByteType;
+    spec.minFilter = spec.magFilter = THREE.NearestFilter;
+    if (radiance) {
+      radiance.name = 'sc:radiance';
+      radiance.minFilter = radiance.magFilter = THREE.NearestFilter;
+      if (float32) {
+        radiance.format = THREE.RGBFormat;
+        radiance.type = THREE.UnsignedInt101111Type;
+      }
     }
-
-    this.bloom = P.bloomLevels > 0 ? new Bloom(P.bloomLevels) : null;
-
-    const useFxaa = this.msaa === 0;
-    this.ldr = useFxaa ? new THREE.WebGLRenderTarget(1, 1, { type: THREE.UnsignedByteType, depthBuffer: false, stencilBuffer: false, generateMipmaps: false }) : null;
-    this.fxaa = useFxaa
-      ? new THREE.ShaderMaterial({
-          name: 'sc:fxaa',
-          uniforms: THREE.UniformsUtils.clone(FXAAShader.uniforms),
-          vertexShader: FXAAShader.vertexShader,
-          fragmentShader: FXAAShader.fragmentShader,
-          depthTest: false,
-          depthWrite: false,
-        })
-      : null;
-
-    this.composite = new THREE.ShaderMaterial({
-      name: 'sc:composite',
-      defines: this.compositeDefines(),
-      uniforms: {
-        tColor: { value: this.main.texture },
-        tDepth: { value: depthTexture },
-        tAO: { value: this.gtao ? this.gtao.texture : null },
-        tBloom: { value: this.bloom ? this.bloom.texture : null },
-        uResolution: { value: new THREE.Vector2(1, 1) },
-        uCameraNear: { value: 0.03 },
-        uCameraFar: { value: 400 },
-        uProjInv: { value: new THREE.Matrix4() },
-        uCamWorld: { value: new THREE.Matrix4() },
-        uAO: { value: 1 },
-        uAOFade: { value: new THREE.Vector2(30, 90) },
-        uBloom: { value: 0.6 },
-        uExposure: { value: 1 },
-        uContrast: { value: 0.1 },
-        uSaturation: { value: 1 },
-        uShadowTint: { value: new THREE.Color(1, 1, 1) },
-        uHighTint: { value: new THREE.Color(1, 1, 1) },
-        uVignette: { value: 0.2 },
-        uGrain: { value: 0.03 },
-        uChroma: { value: 0.5 },
-        uTime: { value: 0 },
-        uHazeColor: { value: new THREE.Color(1, 1, 1) },
-        uHaze: { value: new THREE.Vector4(0, 0, 0.1, 80) },
-      },
-      vertexShader: FULLSCREEN_VERT,
-      fragmentShader: COMPOSITE_FRAG,
-      depthTest: false,
-      depthWrite: false,
+    this.lit = new THREE.WebGLRenderTarget(1, 1, {
+      type: THREE.HalfFloatType, depthBuffer: true, stencilBuffer: false, depthTexture: this.depth,
+      minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false,
     });
+    this.lit.texture.name = 'sc:lit';
+
+    this.half = new HalfPass(float32, wantSsr);
+    this.ao = P.aoSlices > 0 ? new AOPass(P.aoSlices, P.aoSteps) : null;
+    this.ssr = wantSsr ? new SSRPass(P.ssrSteps, P.ssrRefine) : null;
+    this.vol = P.volumetricSteps > 0 ? new VolumetricPass(P.volumetricSteps) : null;
+    this.glass = wantSsr ? new GlassPass(Math.min(24, P.ssrSteps)) : null;
+    this.velocity = new VelocityPass(this.depth);
+    this.bloom = P.bloomLevels > 0 ? new BloomPass(P.bloomLevels) : null;
+    this.output = new OutputPass({ bloom: !!this.bloom, grain: P.grain, chroma: P.chroma });
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(9), 3));
+    const hookMat = new THREE.MeshBasicMaterial({ transparent: true, depthTest: false, depthWrite: false, colorWrite: false, fog: false });
+    hookMat.name = 'sc:hook';
+    this.hook = new THREE.Mesh(geo, hookMat);
+    this.hook.name = 'sc:hook';
+    this.hook.frustumCulled = false;
+    this.hook.renderOrder = -1e9;
+    this.hook.matrixAutoUpdate = false;
+    this.hook.onBeforeRender = () => this.afterOpaque();
+
+    this.watchShaderErrors();
+    this.applySize();
     this.setGrade(DEFAULT_GRADE);
+    this.verifyTargets();
   }
 
-  /** Debug output: 0 final, 1 AO buffer, 2 bloom buffer. */
-  private debugView = 0;
+  /** Every framebuffer must be complete on this GPU, else the caller falls back to direct rendering. */
+  private verifyTargets(): void {
+    const r = this.renderer;
+    const gl = r.getContext() as WebGL2RenderingContext;
+    const prev = r.getRenderTarget();
+    try {
+      for (const rt of [this.main, this.lit, this.velocity.target, this.taa.output]) {
+        r.setRenderTarget(rt);
+        const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+        if (status !== gl.FRAMEBUFFER_COMPLETE && !gl.isContextLost()) throw new Error(`render target ${rt.texture.name} incomplete (0x${status.toString(16)})`);
+      }
+    } finally {
+      r.setRenderTarget(prev);
+    }
+  }
 
+  /** A pass whose shader does not compile here is skipped from then on instead of blackening the frame. */
+  private watchShaderErrors(): void {
+    this.renderer.debug.onShaderError = (gl, program, vs, fsh) => {
+      const src = gl.getShaderSource(fsh) ?? '';
+      const name = /#define SHADER_NAME (\S+)/.exec(src)?.[1] ?? 'unknown';
+      const log = [gl.getProgramInfoLog(program), gl.getShaderInfoLog(vs), gl.getShaderInfoLog(fsh)].filter(Boolean).join('\n').trim();
+      console.error(`[render] shader ${name} failed to compile\n${log}`);
+      const what = PASS_OF[name];
+      if (what === 'fatal') this.broken = true;
+      else if (what) this.failed.add(what);
+    };
+  }
+
+  // ───────────────────────────── configuration ─────────────────────────────
+
+  /** Debug output: 0 final · 1 AO · 2 bloom · 3 normals · 4 SSR · 5 light shafts · 6 motion · 7 roughness · 8 indirect share. */
   setDebugView(view: number): void {
     this.debugView = view | 0;
-    this.setGrade(this.grade);
   }
 
-  private compositeDefines(): Record<string, number> {
-    const d: Record<string, number> = { TONEMAP: 0, DEBUG_VIEW: this.debugView };
-    if (this.gtao) d.USE_AO = 1;
-    if (this.bloom) d.USE_BLOOM = 1;
-    if (this.profile.grain) d.USE_GRAIN = 1;
-    if (this.profile.chroma) d.USE_CHROMA = 1;
-    return d;
-  }
-
-  /** Apply a preset's look (exposure, tone map, grade, AO/bloom tuning, haze). */
+  /** Apply a preset's look. Called on every level load: history and exposure start fresh. */
   setGrade(g: GradeParams): void {
-    this.grade = { ...g };
-    const u = this.composite.uniforms;
-    const defs = this.compositeDefines();
-    defs.TONEMAP = g.toneMap === 'agx' ? 1 : g.toneMap === 'neutral' ? 2 : 0;
-    if (g.haze && g.haze.density > 0) defs.USE_HAZE = 1;
-    const prev = this.composite.defines as Record<string, number>;
-    const changed = Object.keys(defs).length !== Object.keys(prev).length || Object.keys(defs).some((k) => prev[k] !== defs[k]);
-    if (changed) {
-      this.composite.defines = defs;
-      this.composite.needsUpdate = true;
-    }
-    u.uExposure.value = g.exposure;
-    u.uContrast.value = g.contrast;
-    u.uSaturation.value = g.saturation;
-    (u.uShadowTint.value as THREE.Color).set(g.shadowTint);
-    (u.uHighTint.value as THREE.Color).set(g.highlightTint);
-    u.uVignette.value = g.vignette;
-    u.uGrain.value = g.grain;
-    u.uChroma.value = g.chroma;
-    u.uBloom.value = g.bloom;
-    u.uAO.value = g.ao;
-    if (g.haze) {
-      (u.uHazeColor.value as THREE.Color).set(g.haze.color).multiplyScalar(g.haze.intensity);
-      (u.uHaze.value as THREE.Vector4).set(g.haze.density, g.haze.baseHeight, Math.max(1e-3, g.haze.falloff), g.haze.maxDist);
-    }
-    this.bloom?.setThreshold(g.bloomThreshold, g.bloomKnee);
-    this.gtao?.configure({ radius: g.aoRadius, thickness: g.aoThickness, power: g.aoPower });
-  }
-
-  /** Fade AO out with the scene fog (AO must not show through haze). */
-  private syncFog(scene: THREE.Scene): void {
-    const f = scene.fog;
-    const fade = this.composite.uniforms.uAOFade.value as THREE.Vector2;
-    if (f && (f as THREE.Fog).isFog) {
-      const fog = f as THREE.Fog;
-      fade.set(fog.near + (fog.far - fog.near) * 0.05, fog.near + (fog.far - fog.near) * 0.45);
-    } else {
-      fade.set(60, 200);
-    }
+    this.grade = { ...DEFAULT_GRADE, ...g };
+    const G = this.grade;
+    this.output.configure(G, 0);
+    this.bloom?.configure(G.bloomThreshold, G.bloomKnee, G.bloomScatter, G.halation, G.exposure);
+    this.exposure.configure({ key: G.autoKey, maxEv: G.autoMaxEv, strength: G.autoStrength });
+    this.ssr?.configure({ roughFade: [G.ssrRoughness[0], G.ssrRoughness[1]], maxDist: G.ssrDistance, thickness: 0.1, exposure: G.exposure });
+    this.reset = true;
+    this.newLevel = true;
+    this.snapExposure = true;
   }
 
   /** Output (canvas drawing-buffer) size in device pixels. */
   setSize(width: number, height: number): void {
-    this.outW = Math.max(1, Math.floor(width));
-    this.outH = Math.max(1, Math.floor(height));
+    const w = Math.max(1, Math.floor(width));
+    const h = Math.max(1, Math.floor(height));
+    if (w === this.outW && h === this.outH) return;
+    this.outW = w;
+    this.outH = h;
+    this.reset = true;
     this.applySize();
   }
 
-  /** Internal render scale (dynamic resolution), clamped to [0.5, 1]. */
+  /** Internal render scale (dynamic resolution), clamped to [0.5, 1]. History survives the change. */
   setScale(scale: number): void {
     const s = THREE.MathUtils.clamp(scale, 0.5, 1);
     if (Math.abs(s - this.scale) < 1e-3) return;
@@ -366,107 +327,339 @@ export class RenderPipeline {
     return this.scale;
   }
 
-  private applySize(): void {
-    const w = Math.max(1, Math.round(this.outW * this.scale));
-    const h = Math.max(1, Math.round(this.outH * this.scale));
-    this.main.setSize(w, h);
-    if (this.gtao) {
-      const aw = Math.max(1, Math.round(w * this.profile.aoScale));
-      const ah = Math.max(1, Math.round(h * this.profile.aoScale));
-      this.gtao.setSize(aw, ah);
-      this.aoSize[0] = aw;
-      this.aoSize[1] = ah;
-    }
-    this.bloom?.setSize(w, h);
-    this.ldr?.setSize(this.outW, this.outH);
-    (this.composite.uniforms.uResolution.value as THREE.Vector2).set(this.outW, this.outH);
-    if (this.fxaa) (this.fxaa.uniforms.resolution.value as THREE.Vector2).set(1 / this.outW, 1 / this.outH);
+  /** Governor level: 0 all on · 1 no SSR · 2 + no volumetric light · 3 + cheap AO. */
+  setFeatureLevel(level: number): void {
+    if (level === this.featureLevel) return;
+    this.featureLevel = level;
+    this.ao?.setQuality(level >= 3 ? 1 : this.profile.aoSlices, level >= 3 ? 3 : this.profile.aoSteps);
   }
 
-  render(scene: THREE.Scene, camera: THREE.PerspectiveCamera, dt = 0): void {
+  private get useAO(): boolean { return !!this.ao && this.grade.ao > 0 && !this.failed.has('ao'); }
+  private get useSSR(): boolean { return !!this.ssr && this.grade.ssr > 0 && this.featureLevel < 1 && !this.failed.has('ssr'); }
+  private get useVolumetric(): boolean { return !!this.vol && !!this.grade.haze && this.featureLevel < 2 && !this.failed.has('volumetric'); }
+
+  private applySize(): void {
+    const w = Math.max(2, Math.round(this.outW * this.scale));
+    const h = Math.max(2, Math.round(this.outH * this.scale));
+    this.main.setSize(w, h);
+    this.lit.setSize(w, h);
+    this.velocity.setSize(w, h);
+    this.half.setSize(w, h);
+    this.ao?.setSize(this.half.width, this.half.height);
+    this.ssr?.setSize(this.half.width, this.half.height);
+    this.vol?.setSize(this.half.width, this.half.height);
+    this.taa.setSize(this.outW, this.outH);
+    this.bloom?.setSize(this.outW, this.outH);
+    this.halfHistory = false;
+  }
+  /** Do the half-res history buffers belong to the current size? */
+  private halfHistory = false;
+
+  // ───────────────────────────── frame ─────────────────────────────
+
+  render(scene: THREE.Scene, camera: THREE.PerspectiveCamera, dt = 0, info: FrameInfo = {}): void {
     const r = this.renderer;
     const prevTarget = r.getRenderTarget();
-    this.time += dt;
-
-    // count every pass of the frame in renderer.info (three resets it per render() call otherwise)
     r.info.autoReset = false;
-    r.info.reset();
-    r.setRenderTarget(this.main);
-    r.render(scene, camera);
+    if (camera.parent === null) camera.updateMatrixWorld();
+    this.detectCut(camera, dt, !!info.cut);
 
-    this.gtao?.render(r, camera);
-    if (this.bloom) this.bloom.render(r, this.main, this.grade.bloomRadius, this.grade.bloomFalloff);
-
-    const u = this.composite.uniforms;
-    u.uCameraNear.value = camera.near;
-    u.uCameraFar.value = camera.far;
-    (u.uProjInv.value as THREE.Matrix4).copy(camera.projectionMatrixInverse);
-    (u.uCamWorld.value as THREE.Matrix4).copy(camera.matrixWorld);
-    u.uTime.value = this.time;
-    this.syncFog(scene);
-
-    this.quad.material = this.composite;
-    if (this.ldr && this.fxaa) {
-      r.setRenderTarget(this.ldr);
-      this.quad.render(r);
-      this.fxaa.uniforms.tDiffuse.value = this.ldr.texture;
-      this.quad.material = this.fxaa;
-      r.setRenderTarget(null);
-      this.quad.render(r);
+    if (info.testMode) {
+      const shadows = r.shadowMap.autoUpdate;
+      for (let i = 0; i < this.samples; i++) {
+        r.info.reset(); // counters describe one sub-frame
+        this.reset = i === 0;
+        this.frame = i; // same noise for every call: screenshots are reproducible
+        jitterAt(i, this.samples, this.jitter);
+        this.renderScene(scene, camera, info, true);
+        r.shadowMap.autoUpdate = false; // nothing moves between sub-frames
+      }
+      r.shadowMap.autoUpdate = shadows;
+      this.snapExposure = true;
     } else {
-      r.setRenderTarget(null);
-      this.quad.render(r);
+      r.info.reset();
+      const n = jitterPhases(this.scale);
+      jitterAt(this.jitterIndex++ % n, n, this.jitter);
+      this.renderScene(scene, camera, info, false);
     }
+    this.finish(dt);
+    this.reset = false;
     r.setRenderTarget(prevTarget);
+
+    if (!this.checked) {
+      // one synchronous check of the very first frame: an unexpected GL error means "do not trust this path"
+      this.checked = true;
+      const gl = r.getContext();
+      const err = gl.getError();
+      if (err !== gl.NO_ERROR && err !== gl.CONTEXT_LOST_WEBGL) {
+        console.warn(`[render] GL error 0x${err.toString(16)} in the first frame`);
+        if (err === gl.INVALID_FRAMEBUFFER_OPERATION) this.broken = true;
+      }
+    }
+  }
+
+  private detectCut(camera: THREE.PerspectiveCamera, dt: number, cut: boolean): void {
+    this.camPos.setFromMatrixPosition(camera.matrixWorld);
+    camera.getWorldDirection(this.camDir);
+    // faster than anything the player can do: falling tops out below 60 m/s
+    const far = Math.max(1.2, 70 * Math.max(dt, 1 / 60));
+    if (cut || this.camPos.distanceTo(this.prevPos) > far) {
+      this.reset = true;
+      this.snapExposure = true;
+    } else if (this.camDir.dot(this.prevDir) < 0.2) {
+      this.reset = true;
+    }
+    this.prevPos.copy(this.camPos);
+    this.prevDir.copy(this.camDir);
+  }
+
+  /** One jittered frame up to and including the temporal resolve. */
+  private renderScene(scene: THREE.Scene, camera: THREE.PerspectiveCamera, info: FrameInfo, accumulate: boolean): void {
+    const r = this.renderer;
+    const w = this.main.width;
+    const h = this.main.height;
+    this.frame++;
+    noisePhase(this.frame, this.phase);
+
+    this.vp.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    if (this.reset) this.prevVP.copy(this.vp);
+    this.vpInv.copy(this.vp).invert();
+    this.reproject.multiplyMatrices(this.prevVP, this.vpInv);
+    this.viewToPrev.multiplyMatrices(this.prevVP, camera.matrixWorld);
+
+    // sub-pixel offset: texel i of this frame shows the scene at i + jitter
+    this.savedProj.copy(camera.projectionMatrix);
+    this.savedProjInv.copy(camera.projectionMatrixInverse);
+    camera.projectionMatrix.elements[8] += (2 * this.jitter.x) / w;
+    camera.projectionMatrix.elements[9] += (2 * this.jitter.y) / h;
+    camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+    projInfo(camera.projectionMatrix, this.proj);
+
+    const useVol = this.useVolumetric;
+    const cur = (this.cur = { camera, info, blend: accumulate || this.reset || !this.halfHistory ? 1 : 0.09, ran: false, useHaze: !useVol });
+    this.syncFog(scene);
+    const auto = r.autoClear;
+    r.autoClear = true;
+    scene.add(this.hook);
+    try {
+      r.setRenderTarget(this.main);
+      r.render(scene, camera);
+      if (!cur.ran) this.afterOpaque(); // nothing transparent was drawn (override material, empty scene)
+    } finally {
+      scene.remove(this.hook);
+      this.cur = null;
+      r.autoClear = auto;
+    }
+
+    if (this.glass && this.useSSR && this.half.color && !this.failed.has('glass')) {
+      if (this.newLevel || accumulate) this.glass.collect(scene);
+      this.newLevel = false;
+      this.glass.render(r, camera, this.lit, {
+        z: this.half.z, color: this.main.textures[0], halfW: this.half.width, halfH: this.half.height, fullW: w, fullH: h,
+        near: camera.near, exposure: this.grade.exposure, strength: Math.min(1, this.grade.ssr), maxDist: this.grade.ssrDistance,
+      });
+    }
+
+    // motion of things that move on their own; uses the jittered camera for its depth test
+    if (!accumulate && info.dynamic && !this.failed.has('velocity')) {
+      this.velocity.render(r, camera, info.dynamic, this.vp, this.prevVP, this.reset);
+    } else {
+      this.velocity.active = false;
+    }
+
+    if (useVol && this.vol && this.grade.haze) {
+      this.vol.render(r, this.fs, this.lit, {
+        z: this.half.z, gNormal: this.main.textures[1], proj: this.proj, halfMap: this.halfMap, camWorld: camera.matrixWorld, phase: this.phase,
+        haze: this.grade.haze, settings: { sun: this.grade.shafts, anisotropy: this.grade.shaftAnisotropy, ambient: this.grade.volumeGlow },
+        sun: info.sun ?? null, volume: info.volume ?? null,
+      });
+    }
+
+    camera.projectionMatrix.copy(this.savedProj);
+    camera.projectionMatrixInverse.copy(this.savedProjInv);
+
+    this.taa.render(r, this.fs, {
+      current: this.lit, depth: this.depth,
+      velocity: this.velocity.active ? this.velocity.target.texture : null,
+      prevZ: this.halfHistory && !this.reset ? this.half.prevZ : null,
+      prevInW: this.prevInW, prevInH: this.prevInH,
+      reproject: this.reproject, jitter: this.jitter, exposure: this.grade.exposure,
+      reset: this.reset, accumulate,
+    });
+
+    this.prevVP.copy(this.vp);
+    this.prevHalfMap.copy(this.halfMap);
+    this.prevInW = w;
+    this.prevInH = h;
+    this.halfHistory = this.useAO || this.useSSR || useVol; // nobody drew the half-res depth otherwise
+  }
+
+  /** Runs between the opaque and the transparent objects of renderer.render(). */
+  private afterOpaque(): void {
+    const cur = this.cur;
+    if (!cur || cur.ran) return;
+    cur.ran = true;
+    const r = this.renderer;
+    const { camera } = cur;
+    const w = this.main.width;
+    const h = this.main.height;
+    const useAO = this.useAO;
+    const useSSR = this.useSSR;
+    const needHalf = useAO || useSSR || this.useVolumetric;
+    if (needHalf) {
+      this.half.render(r, this.fs, this.main, camera.near, camera.far, this.frame, useSSR);
+      this.half.uvMap(w, h, this.halfMap);
+    }
+    if (useAO && this.ao) {
+      this.ao.configure({ radius: this.grade.aoRadius, power: this.grade.aoPower, thin: this.grade.aoThin }, this.aoFade);
+      this.ao.render(r, this.fs, this.half.z, this.half.n, this.proj, this.halfMap, camera.projectionMatrix.elements[5], this.phase);
+    }
+    if (useSSR && this.ssr && this.half.color) {
+      this.ssr.render(r, this.fs, {
+        z: this.half.z, n: this.half.n, prevZ: this.half.prevZ, halfColor: this.half.color.texture, color: this.main.textures[0],
+        proj: this.proj, halfMap: this.halfMap, prevHalfMap: this.prevHalfMap, projection: camera.projectionMatrix, viewToPrev: this.viewToPrev,
+        near: camera.near, far: camera.far, phase: this.phase, blend: cur.blend, fullW: w, fullH: h,
+      });
+    }
+    this.lighting.render(r, this.fs, this.lit, {
+      main: this.main, z: needHalf ? this.half.z : null, n: needHalf ? this.half.n : null,
+      ao: useAO && this.ao ? this.ao.texture : null, ssr: useSSR && this.ssr ? this.ssr.texture : null,
+      proj: this.proj, halfMap: this.halfMap, halfW: this.half.width, halfH: this.half.height, camWorld: camera.matrixWorld,
+      haze: cur.useHaze ? this.grade.haze : null, aoStrength: this.grade.ao, ssrStrength: Math.min(1, this.grade.ssr),
+    });
+    // the lit target stays bound: the transparent objects that follow blend onto it
+  }
+
+  /** Everything after the temporal resolve. */
+  private finish(dt: number): void {
+    const r = this.renderer;
+    const frame = this.taa.output;
+    const bloomOn = this.bloom && !this.failed.has('bloom');
+    if (bloomOn && this.bloom) {
+      this.bloom.render(r, this.fs, frame);
+      // eyes adapt in about a second; snap on cuts and in test mode
+      this.exposure.render(r, this.fs, this.bloom.meter, this.snapExposure ? 1 : 1 - Math.exp(-Math.min(dt, 0.1) * 2.2));
+      this.snapExposure = false;
+    }
+    this.output.render(r, this.fs, { frame: frame.texture, bloom: this.bloom ? this.bloom.texture : null, exposure: this.exposure.texture, width: this.outW, height: this.outH, phase: this.phase });
+    if (this.debugView > 0) this.drawDebug();
+  }
+
+  /** AO must not show through the scene's distance fog. */
+  private syncFog(scene: THREE.Scene): void {
+    const f = scene.fog as THREE.Fog | null;
+    if (f && f.isFog) this.aoFade.set(f.near + (f.far - f.near) * 0.1, f.near + (f.far - f.near) * 0.5);
+    else this.aoFade.set(45, 90);
+  }
+
+  // ───────────────────────────── debug ─────────────────────────────
+
+  private debugMat: THREE.ShaderMaterial | null = null;
+
+  private drawDebug(): void {
+    this.debugMat ??= debugMaterial();
+    const m = this.debugMat;
+    const v = this.debugView;
+    const tex = v === 1 ? this.ao?.texture : v === 2 ? this.bloom?.texture : v === 3 || v === 7 ? this.main.textures[1]
+      : v === 4 ? this.ssr?.texture : v === 5 ? this.vol?.texture : v === 6 ? this.velocity.target.texture : this.main.textures[2];
+    if (!tex) return;
+    m.uniforms.tSrc.value = tex;
+    m.uniforms.uView.value = v;
+    this.fs.draw(this.renderer, m, null);
   }
 
   /** Debug: linear HDR colour of the last frame at canvas pixel (x, y from top-left). */
   readHdr(x: number, y: number): [number, number, number] {
+    const rt = this.taa.output;
     const buf = new Uint16Array(4);
-    const px = Math.floor((x / this.outW) * this.main.width);
-    const py = this.main.height - 1 - Math.floor((y / this.outH) * this.main.height);
-    this.renderer.readRenderTargetPixels(this.main, px, py, 1, 1, buf);
+    this.renderer.readRenderTargetPixels(rt, Math.floor(x), rt.height - 1 - Math.floor(y), 1, 1, buf);
     const f = THREE.DataUtils.fromHalfFloat;
     return [f(buf[0]), f(buf[1]), f(buf[2])].map((v) => Math.round(v * 1000) / 1000) as [number, number, number];
   }
 
-  /** Estimated bytes held by the pipeline's targets (MSAA renderbuffers included). */
-  private targetBytes(): number {
-    const m = this.main;
-    const px = m.width * m.height;
-    const samples = Math.max(1, this.msaa);
-    let b = px * 8 + px * 4; // resolved HDR colour (RGBA16F) + depth texture
-    if (this.msaa > 0) b += px * samples * (8 + 4); // multisampled colour + depth renderbuffers
-    if (this.gtao) b += this.aoSize[0] * this.aoSize[1] * 4 * 2;
-    if (this.bloom) for (const rt of this.bloom.mips) b += rt.width * rt.height * 8;
-    if (this.ldr) b += this.ldr.width * this.ldr.height * 4;
-    return b;
+  /** Debug: the whole resolved HDR frame as half floats (RGBA, bottom row first) — look development. */
+  readFrame(): { width: number; height: number; data: Uint16Array } {
+    const rt = this.taa.output;
+    const data = new Uint16Array(rt.width * rt.height * 4);
+    this.renderer.readRenderTargetPixels(rt, 0, 0, rt.width, rt.height, data);
+    return { width: rt.width, height: rt.height, data };
+  }
+
+  /** Debug: current automatic exposure correction in stops (a readback: never call this per frame). */
+  readExposure(): number {
+    const buf = new Uint16Array(4);
+    this.renderer.readRenderTargetPixels(this.exposure.target, 0, 0, 1, 1, buf);
+    return THREE.DataUtils.fromHalfFloat(buf[0]);
   }
 
   stats(): PipelineStats {
+    const depthB = this.main.width * this.main.height * 4;
+    const bytes = targetBytes(this.main) + depthB + targetBytes(this.lit) + targetBytes(this.velocity.target) + this.half.bytes()
+      + (this.ao?.bytes() ?? 0) + (this.ssr?.bytes() ?? 0) + (this.vol?.bytes() ?? 0) + this.taa.bytes() + (this.bloom?.bytes() ?? 0);
     return {
-      targetsMB: Math.round((this.targetBytes() / (1024 * 1024)) * 10) / 10,
+      targetsMB: Math.round((bytes / (1024 * 1024)) * 10) / 10,
       quality: this.quality,
       scale: this.scale,
       width: this.main.width,
       height: this.main.height,
-      msaa: this.msaa,
-      aoSize: this.gtao ? [this.aoSize[0], this.aoSize[1]] : null,
+      output: [this.outW, this.outH],
+      featureLevel: this.featureLevel,
+      ao: this.useAO && this.ao ? this.ao.samples : 0,
+      ssr: this.useSSR,
+      volumetric: this.useVolumetric,
       bloomLevels: this.bloom ? this.bloom.mips.length : 0,
-      fxaa: !!this.fxaa,
+      failed: [...this.failed],
     };
   }
 
   dispose(): void {
     this.renderer.info.autoReset = true;
-    this.main.depthTexture?.dispose();
+    this.renderer.debug.onShaderError = null;
+    this.depth.dispose();
     this.main.dispose();
-    this.ldr?.dispose();
-    this.gtao?.dispose();
+    this.lit.dispose();
+    this.half.dispose();
+    this.ao?.dispose();
+    this.ssr?.dispose();
+    this.vol?.dispose();
+    this.glass?.dispose();
+    this.lighting.dispose();
+    this.velocity.dispose();
+    this.taa.dispose();
     this.bloom?.dispose();
-    this.composite.dispose();
-    this.fxaa?.dispose();
-    this.quad.dispose();
+    this.exposure.dispose();
+    this.output.dispose();
+    this.debugMat?.dispose();
+    this.hook.geometry.dispose();
+    (this.hook.material as THREE.Material).dispose();
+    this.fs.dispose();
   }
 }
 
+function debugMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    name: 'sc:debug',
+    glslVersion: THREE.GLSL3,
+    uniforms: { tSrc: { value: null }, uView: { value: 0 } },
+    vertexShader: 'out vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+    fragmentShader: /* glsl */ `
+      layout(location = 0) out highp vec4 oColor;
+      in vec2 vUv;
+      uniform highp sampler2D tSrc;
+      uniform int uView;
+      void main() {
+        vec4 c = textureLod(tSrc, vUv, 0.0);
+        vec3 o = c.rgb;
+        if (uView == 1) o = c.rrr;
+        else if (uView == 3) o = c.z < 0.0 ? vec3(0.0) : vec3(c.xy * 0.5 + 0.5, 1.0 - abs(c.x) - abs(c.y) > 0.0 ? 1.0 : 0.3);
+        else if (uView == 4) o = pow(c.rgb, vec3(1.0 / 2.2));
+        else if (uView == 5) o = pow(c.rgb * 4.0, vec3(1.0 / 2.2));
+        else if (uView == 6) o = c.x > 4.0 ? vec3(0.1) : vec3(0.5 + c.xy * 20.0, 0.5);
+        else if (uView == 7) o = c.z < 0.0 ? vec3(0.4, 0.0, 0.4) : vec3(c.z);
+        else if (uView == 8) o = c.aaa;
+        else if (uView == 9) o = c.rgb;
+        oColor = vec4(o, 1.0);
+      }`,
+    blending: THREE.NoBlending, depthTest: false, depthWrite: false, toneMapped: false,
+  });
+}

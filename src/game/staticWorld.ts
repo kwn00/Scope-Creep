@@ -1,62 +1,53 @@
 /**
  * Static level geometry: SolidDef boxes → merged meshes (one draw call per material) + fixed
  * cuboid colliders.
+ *
+ * The visible geometry comes from the lightmap layout (src/lighting/layout.ts): box faces split into the
+ * parts somebody can see and the parts nobody can, with a second UV set (`uv1`) into the level's
+ * lightmap atlas. Tags for the baked lighting: `userData.gi` ('lightmap' | 'none') and, for the ceiling
+ * luminaires, `userData.panel` ('on' | 'off': the evening and basement presets switch some of them off).
  */
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { applyBoxUVs, getMaterial, materialCastsShadow } from '../art';
-import type { MaterialName, SolidDef } from '../types';
+import { applyBoxUVs, getMaterial } from '../art';
+import { layoutStatic, type LayoutSolid, type StaticLayout } from '../lighting/layout';
+import { panelIsOn, resolveLighting } from '../lighting/presets';
+import type { LevelDef, MaterialName } from '../types';
 import { RAPIER, GROUPS } from './physics';
 import { DEG } from './util';
 
-/** Materials that should never cast shadows (emissive / transparent / backdrop surfaces). */
-const NO_SHADOW_CAST = new Set<MaterialName>(['glass', 'skyWindow', 'lightPanel', 'void', 'ceiling']);
-
-/** A roof slab higher than this (bottom face, m) with nothing above it never casts shadows. */
-const ROOF_MIN_BOTTOM = 2.1;
-
-/**
- * Indoor levels are lit by a directional "sun": any roof that casts would put whole rooms in shadow.
- * The art module keeps the `ceiling` material out of the shadow map; this catches roofs built from
- * other materials (concrete basements, wood lofts…): horizontal slabs high up with no other solid
- * above them. A balcony under an atrium roof still casts (the roof is above it).
- */
-function roofFlags(solids: readonly SolidDef[], boxes: readonly THREE.Box3[]): boolean[] {
-  const flags = solids.map(() => false);
-  for (let i = 0; i < solids.length; i++) {
-    const b = boxes[i];
-    if (solids[i].visible === false || b.isEmpty()) continue;
-    const h = b.max.y - b.min.y;
-    const w = b.max.x - b.min.x;
-    const d = b.max.z - b.min.z;
-    if (b.min.y < ROOF_MIN_BOTTOM || h > 0.6 || w < 1 || d < 1 || h > 0.5 * Math.min(w, d)) continue;
-    let covered = false;
-    for (let j = 0; j < solids.length && !covered; j++) {
-      if (j === i || solids[j].visible === false) continue;
-      const o = boxes[j];
-      if (o.min.y >= b.max.y - 0.01 && o.max.x > b.min.x + 0.05 && o.min.x < b.max.x - 0.05 && o.max.z > b.min.z + 0.05 && o.min.z < b.max.z - 0.05) {
-        // Only something substantial counts as "above" (not trims / light panels on top).
-        covered = (o.max.x - o.min.x) * (o.max.z - o.min.z) > 0.25 * w * d;
-      }
-    }
-    flags[i] = !covered;
-  }
-  return flags;
-}
+/** Sunlight passes through these; everything else casts shadows, roofs included. */
+const NO_SHADOW_CAST = new Set<MaterialName>(['glass', 'skyWindow']);
 
 export interface StaticWorld {
   group: THREE.Group;
   colliders: RAPIER.Collider[];
   bounds: THREE.Box3;
+  /** Lightmap atlas the geometry was built for. */
+  layout: StaticLayout;
   dispose(): void;
 }
 
-export function buildStaticWorld(world: RAPIER.World, solids: SolidDef[]): StaticWorld {
+/** Box geometry of one solid from its atlas layout (relative to the solid's centre, unrotated). */
+function solidGeometry(l: LayoutSolid): THREE.BufferGeometry {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(l.position.slice(), 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(l.normal.slice(), 3));
+  geo.setAttribute('uv1', new THREE.BufferAttribute(l.uv1.slice(), 2));
+  geo.setIndex(new THREE.BufferAttribute(l.indices, 1));
+  return geo;
+}
+
+export function buildStaticWorld(world: RAPIER.World, def: LevelDef): StaticWorld {
+  const solids = def.solids;
+  const layout = layoutStatic(def);
+  const bySolid = new Map(layout.solids.map((l) => [l.index, l]));
+  const panelShare = resolveLighting(def).panelShare;
   const group = new THREE.Group();
   group.name = 'static';
   const colliders: RAPIER.Collider[] = [];
   const bounds = new THREE.Box3();
-  const buckets = new Map<string, { material: MaterialName; uvScale: number | undefined; cast: boolean; geos: THREE.BufferGeometry[] }>();
+  const buckets = new Map<string, { material: MaterialName; uvScale: number | undefined; panel: 'on' | 'off' | undefined; geos: THREE.BufferGeometry[] }>();
   const euler = new THREE.Euler();
   const quat = new THREE.Quaternion();
   const mat4 = new THREE.Matrix4();
@@ -76,7 +67,6 @@ export function buildStaticWorld(world: RAPIER.World, solids: SolidDef[]): Stati
     box.max.set(sx / 2, sy / 2, sz / 2);
     return box.applyMatrix4(mat4);
   });
-  const roof = roofFlags(solids, boxes);
 
   for (let i = 0; i < solids.length; i++) {
     const s = solids[i];
@@ -89,17 +79,19 @@ export function buildStaticWorld(world: RAPIER.World, solids: SolidDef[]): Stati
     mat4.compose(pos, quat, one);
     bounds.union(boxes[i]);
 
-    if (s.visible !== false) {
-      const geo = new THREE.BoxGeometry(sx, sy, sz);
+    const placed = bySolid.get(i);
+    if (s.visible !== false && placed) {
+      const geo = solidGeometry(placed);
       // Unrotated boxes get world-aligned UVs so adjacent pieces (wall segments around a doorway,
       // floor strips around a pit) continue each other's pattern without visible seams.
       const unrotated = !s.rot || (s.rot[0] === 0 && s.rot[1] === 0 && s.rot[2] === 0);
-      applyBoxUVs(geo, s.size, s.uvScale, unrotated ? s.pos : undefined);
+      // (Luminaires start at their own corner: the lens frame belongs to each fitting.)
+      applyBoxUVs(geo, s.size, s.uvScale, unrotated && s.material !== 'lightPanel' ? s.pos : undefined);
       geo.applyMatrix4(mat4);
-      const cast = !roof[i] && !NO_SHADOW_CAST.has(s.material) && materialCastsShadow(s.material);
-      const key = `${s.material}|${s.uvScale ?? ''}|${cast ? 1 : 0}`;
+      const panel = s.material === 'lightPanel' ? (panelIsOn(i, panelShare) ? 'on' : 'off') : undefined;
+      const key = `${s.material}|${s.uvScale ?? ''}|${panel ?? ''}`;
       let b = buckets.get(key);
-      if (!b) buckets.set(key, (b = { material: s.material, uvScale: s.uvScale, cast, geos: [] }));
+      if (!b) buckets.set(key, (b = { material: s.material, uvScale: s.uvScale, panel, geos: [] }));
       b.geos.push(geo);
     }
 
@@ -123,8 +115,10 @@ export function buildStaticWorld(world: RAPIER.World, solids: SolidDef[]): Stati
     owned.push(merged);
     const mesh = new THREE.Mesh(merged, getMaterial(b.material, b.uvScale !== undefined ? { uvScale: b.uvScale } : undefined));
     mesh.name = `static:${b.material}`;
-    mesh.castShadow = b.cast;
+    mesh.castShadow = !NO_SHADOW_CAST.has(b.material);
     mesh.receiveShadow = b.material !== 'lightPanel' && b.material !== 'skyWindow';
+    mesh.userData.gi = !['glass', 'skyWindow', 'lightPanel', 'void'].includes(b.material) ? 'lightmap' : 'none';
+    if (b.panel) mesh.userData.panel = b.panel;
     mesh.matrixAutoUpdate = false;
     mesh.updateMatrix();
     group.add(mesh);
@@ -134,6 +128,7 @@ export function buildStaticWorld(world: RAPIER.World, solids: SolidDef[]): Stati
     group,
     colliders,
     bounds,
+    layout,
     dispose() {
       for (const g of owned) g.dispose();
       group.clear();

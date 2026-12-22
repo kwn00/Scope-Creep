@@ -6,7 +6,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
-import { DECOR_KINDS, buildDecor, buildDecorParts, decorTemplate, setDecorQuality } from '../src/art/decor';
+import { DECOR_KINDS, DECOR_PROUD, buildDecor, buildDecorParts, decorTemplate, setDecorQuality } from '../src/art/decor';
 import { DecorBatch, DecorElement, decorBatchOf } from '../src/game/elements/decor';
 import { DECOR_SIZE, decor, dress, onFloor, box } from '../src/levels/builders';
 import type { DecorDef, DecorKind, Vec3 } from '../src/types';
@@ -28,13 +28,15 @@ const KINDS = Object.keys(ALL) as DecorKind[];
 
 function bounds(o: THREE.Object3D): THREE.Box3 {
   o.updateMatrixWorld(true);
-  return new THREE.Box3().setFromObject(o);
+  const b = new THREE.Box3();
+  o.traverse((c) => { if (!/:blob$/.test(c.name) && (c as THREE.Mesh).isMesh) b.expandByObject(c); }); // painted shadows spread
+  return b;
 }
 
-function within(b: THREE.Box3, size: Vec3, tol = 0.03): boolean {
+function within(b: THREE.Box3, size: Vec3, tol = 0.03, proud: { top?: number; front?: number } = {}): boolean {
   const half = size.map((s) => s / 2);
-  const ext = [Math.max(-b.min.x, b.max.x), Math.max(-b.min.y, b.max.y), Math.max(-b.min.z, b.max.z)];
-  return ext.every((e, i) => e <= half[i] * (1 + tol) + 0.002);
+  const over = [0, proud.top ?? 0, proud.front ?? 0];
+  return [b.min, b.max].every((c, side) => c.toArray().every((v, i) => (side ? v - over[i] : -v) <= half[i] * (1 + tol) + 0.002));
 }
 
 describe('decor library', () => {
@@ -58,7 +60,7 @@ describe('decor library', () => {
           expect(meshes, `${kind} v${variant}`).toBeGreaterThan(0);
           const b = bounds(o);
           expect(b.isEmpty(), kind).toBe(false);
-          expect(within(b, size), `${kind} v${variant} size ${size.map((s) => s.toFixed(2))} bounds ${b.min.toArray().map((v) => v.toFixed(3))} ${b.max.toArray().map((v) => v.toFixed(3))}`).toBe(true);
+          expect(within(b, size, 0.03, DECOR_PROUD[kind]), `${kind} v${variant} size ${size.map((s) => s.toFixed(2))} bounds ${b.min.toArray().map((v) => v.toFixed(3))} ${b.max.toArray().map((v) => v.toFixed(3))}`).toBe(true);
         }
       }
     }
@@ -74,7 +76,7 @@ describe('decor library', () => {
         const b = bounds(o);
         const finite = [b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z].every(Number.isFinite);
         expect(finite, `${kind} ${size}`).toBe(true);
-        expect(within(b, size, 0.03), `${kind} ${size.map((v) => v.toFixed(2))}`).toBe(true);
+        expect(within(b, size, 0.03, DECOR_PROUD[kind]), `${kind} ${size.map((v) => v.toFixed(2))}`).toBe(true);
       }
     }
   }, 120_000);

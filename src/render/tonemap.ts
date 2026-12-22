@@ -1,0 +1,167 @@
+/**
+ * Tone curves. `filmic` is this game's own curve and the default; chosen on real HDR frames of all four
+ * presets plus a hue × exposure chart, every curve matched at mid grey:
+ *
+ *  - ACES (fitted): good roll-off, but hues drift with exposure (blue → purple, green → yellow, orange →
+ *    yellow) and coral / teal accents bleach in sunlight.
+ *  - AgX "punchy": very stable, but sunlit rooms turn grey and flat at the contrast this art needs.
+ *  - Khronos neutral: keeps colour, clips lamps and sunlit floors to a flat white, tints them yellow.
+ *  - filmic: toe + linear section + long rational shoulder per channel after a little channel mixing (gives
+ *    film's natural walk towards white), then the SCENE's hue is put back at the saturation the film
+ *    response produced. Accents keep their colour at any exposure, sunlit creams go to a warm white,
+ *    grey in = grey out, and lamps still differ from paper: 1.5 → 231, 3 → 243, 8 → 252 of 255.
+ *
+ * The others stay available for comparison (`debugGrade({ curve: 'aces' })`). The same GLSL is installed as
+ * three's CustomToneMapping, so the direct 'low' tier matches.
+ */
+import * as THREE from 'three';
+
+export type ToneMapName = 'filmic' | 'aces' | 'agx' | 'neutral';
+
+export const TONEMAP_ID: Record<ToneMapName, number> = { filmic: 0, aces: 1, agx: 2, neutral: 3 };
+
+/** Curve constants, shared by the GLSL and the CPU reference used in tests. */
+export const FILMIC = {
+  /** Slope of the linear section, where it starts and how long it is. */
+  slope: 1.2,
+  start: 0.2,
+  length: 0.18,
+  /** Toe exponent (> 1 = deeper blacks). */
+  toe: 1.42,
+  /** Scene value that reaches paper white. */
+  white: 14,
+  /** Channel mixing before the curve (path to white). */
+  mix: 0.17,
+  /** How much of the scene's own hue / saturation is restored afterwards. */
+  hue: 0.75,
+  saturation: 0.6,
+};
+const F = (() => {
+  const { slope: a, start: m, length: l, white } = FILMIC;
+  const x0 = m + ((1 - m) * l) / a; // shoulder start
+  const y0 = m + a * (x0 - m);
+  const c = a / (1 - y0); // same slope on both sides
+  const zw = c * (white - x0);
+  return { x0, y0, c, w2: 1 / (zw * zw) };
+})();
+const f = (v: number): string => v.toFixed(6);
+
+export const FILMIC_GLSL = /* glsl */ `
+vec3 scFilmicCurve(vec3 x) {
+  vec3 z = ${f(F.c)} * max(x - ${f(F.x0)}, vec3(0.0));
+  vec3 S = ${f(F.y0)} + ${f(1 - F.y0)} * z * (1.0 + z * ${f(F.w2)}) / (1.0 + z);
+  vec3 L = ${f(FILMIC.start)} + ${f(FILMIC.slope)} * (x - ${f(FILMIC.start)});
+  vec3 T = ${f(FILMIC.start)} * pow(max(x, vec3(1e-6)) * ${f(1 / FILMIC.start)}, vec3(${f(FILMIC.toe)}));
+  return clamp(mix(mix(T, L, smoothstep(0.0, ${f(FILMIC.start)}, x)), S, step(${f(F.x0)}, x)), 0.0, 1.0);
+}
+vec3 scFilmic(vec3 c) {
+  const vec3 W = vec3(0.2126, 0.7152, 0.0722);
+  c = max(c, vec3(0.0));
+  float y = dot(c, W);
+  vec3 t = scFilmicCurve(mix(c, vec3(y), ${f(FILMIC.mix)}));
+  float ty = dot(t, W);
+  float hi = smoothstep(0.35, 0.95, ty);
+  float rc = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+  float rt = max(t.r, max(t.g, t.b)) - min(t.r, min(t.g, t.b));
+  vec3 dt = (t - ty) / max(rt, 1e-5);
+  rt *= mix(${f(1 / (1 - FILMIC.mix))}, 1.0, hi);
+  float r = rt + (min(rc * ty / max(y, 1e-5), 1.6 * rt) - rt) * ${f(FILMIC.saturation)} * (1.0 - hi);
+  vec3 q = mix(dt, (c - y) / max(rc, 1e-5), ${f(FILMIC.hue)}) * r;
+  // back into gamut along the line to grey: luminance and hue stay
+  float hiC = max(q.r, max(q.g, q.b)), loC = -min(q.r, min(q.g, q.b));
+  q *= min(1.0, min((1.0 - ty) / max(hiC, 1e-4), ty / max(loC, 1e-4)));
+  return clamp(ty + q, 0.0, 1.0);
+}`;
+
+export const TONEMAP_GLSL = /* glsl */ `
+${FILMIC_GLSL}
+vec3 scAces(vec3 color) {
+  const mat3 A = mat3(vec3(0.59719, 0.07600, 0.02840), vec3(0.35458, 0.90834, 0.13383), vec3(0.04823, 0.01566, 0.83777));
+  const mat3 B = mat3(vec3(1.60475, -0.10208, -0.00327), vec3(-0.53108, 1.10813, -0.07276), vec3(-0.07367, -0.00605, 1.07602));
+  color = A * (color / 0.6);
+  vec3 a = color * (color + 0.0245786) - 0.000090537;
+  vec3 b = color * (0.983729 * color + 0.4329510) + 0.238081;
+  return clamp(B * (a / b), 0.0, 1.0);
+}
+vec3 scAgx(vec3 color) {
+  const mat3 T = mat3(vec3(0.6274, 0.0691, 0.0164), vec3(0.3293, 0.9195, 0.0880), vec3(0.0433, 0.0113, 0.8956));
+  const mat3 F = mat3(vec3(1.6605, -0.1246, -0.0182), vec3(-0.5876, 1.1329, -0.1006), vec3(-0.0728, -0.0083, 1.1187));
+  const mat3 I = mat3(vec3(0.856627153, 0.137318973, 0.111898213), vec3(0.0951212405, 0.761241991, 0.0767994186), vec3(0.0482516061, 0.101439036, 0.811302368));
+  const mat3 O = mat3(vec3(1.1271005818, -0.1413297635, -0.1413297635), vec3(-0.1106066431, 1.1578237022, -0.1106066431), vec3(-0.0164939387, -0.0164939387, 1.2519364066));
+  color = I * (T * color);
+  color = clamp((log2(max(color, 1e-10)) + 12.47393) / 16.499999, 0.0, 1.0);
+  vec3 x2 = color * color, x4 = x2 * x2;
+  color = 15.5 * x4 * x2 - 40.14 * x4 * color + 31.96 * x4 - 6.868 * x2 * color + 0.4298 * x2 + 0.1191 * color - 0.00232;
+  // "punchy" look: slope and saturation in the log-encoded domain
+  float l = dot(color, vec3(0.2126, 0.7152, 0.0722));
+  color = pow(max(color, vec3(0.0)), vec3(1.2));
+  l = dot(color, vec3(0.2126, 0.7152, 0.0722));
+  color = l + (color - l) * 1.35;
+  color = pow(max(O * color, vec3(0.0)), vec3(2.2));
+  return clamp(F * color, 0.0, 1.0);
+}
+vec3 scNeutral(vec3 color) {
+  float x = min(color.r, min(color.g, color.b));
+  color -= x < 0.08 ? x - 6.25 * x * x : 0.04;
+  float peak = max(color.r, max(color.g, color.b));
+  if (peak < 0.76) return color;
+  float d = 0.24;
+  float np = 1.0 - d * d / (peak + d - 0.76);
+  color *= np / peak;
+  return mix(color, vec3(np), 1.0 - 1.0 / (0.15 * (peak - np) + 1.0));
+}
+vec3 scToneMap(vec3 c) {
+  #if TONEMAP == 1
+    return scAces(c);
+  #elif TONEMAP == 2
+    return scAgx(c);
+  #elif TONEMAP == 3
+    return scNeutral(c);
+  #else
+    return scFilmic(c);
+  #endif
+}`;
+
+/** CPU reference of scFilmic (tests, offline look development). */
+export function filmic(rgb: readonly [number, number, number]): [number, number, number] {
+  const ss = (e0: number, e1: number, x: number) => {
+    const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
+    return t * t * (3 - 2 * t);
+  };
+  const { slope, start, toe, mix: k, hue, saturation } = FILMIC;
+  const curve = (x: number) => {
+    const z = F.c * Math.max(x - F.x0, 0);
+    const S = F.y0 + ((1 - F.y0) * z * (1 + z * F.w2)) / (1 + z);
+    const L = start + slope * (x - start);
+    const T = start * Math.pow(Math.max(x, 1e-6) / start, toe);
+    const w = ss(0, start, x);
+    return Math.min(1, Math.max(0, x >= F.x0 ? S : T + (L - T) * w));
+  };
+  const lum = (v: readonly number[]) => 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
+  const c = rgb.map((v) => Math.max(0, v));
+  const y = lum(c);
+  const t = c.map((v) => curve(v + (y - v) * k));
+  const ty = lum(t);
+  const hi = ss(0.35, 0.95, ty);
+  const rc = Math.max(...c) - Math.min(...c);
+  const rt0 = Math.max(...t) - Math.min(...t);
+  const rt = rt0 * (1 / (1 - k) + (1 - 1 / (1 - k)) * hi);
+  const r = rt + (Math.min((rc * ty) / Math.max(y, 1e-5), 1.6 * rt) - rt) * saturation * (1 - hi);
+  let q = c.map((v, i) => {
+    const dt = (t[i] - ty) / Math.max(rt0, 1e-5);
+    return (dt + ((v - y) / Math.max(rc, 1e-5) - dt) * hue) * r;
+  });
+  const g = Math.min(1, (1 - ty) / Math.max(Math.max(...q), 1e-4), ty / Math.max(-Math.min(...q), 1e-4));
+  q = q.map((v) => Math.min(1, Math.max(0, ty + v * g)));
+  return q as [number, number, number];
+}
+
+/** The direct ('low') path uses the same curve through THREE.CustomToneMapping. */
+(function installCustomToneMapping(): void {
+  const chunks = THREE.ShaderChunk as unknown as Record<string, string>;
+  const src = chunks.tonemapping_pars_fragment;
+  const stub = 'vec3 CustomToneMapping( vec3 color ) { return color; }';
+  if (src.includes(stub)) {
+    chunks.tonemapping_pars_fragment = src.replace(stub, `${FILMIC_GLSL}\nvec3 CustomToneMapping( vec3 color ) { return scFilmic( color * toneMappingExposure ); }`);
+  }
+})();

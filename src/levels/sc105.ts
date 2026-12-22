@@ -434,7 +434,7 @@ export const level: LevelDef = {
     // Signs — reception
     { type: 'sign', pos: [-2.0, 2.35, -7.97], rotY: 0, size: [1.9, 0.62], style: 'label', text: { en: 'INTAKE', ko: '서류 접수' } },
     { type: 'sign', pos: [2.6, 2.35, -7.97], rotY: 0, size: [1.7, 0.62], style: 'label', text: { en: 'EXPRESS LANE', ko: '빠른 창구' } },
-    { type: 'sign', pos: [3.12, 0.92, -8.04], rotY: 0, size: [0.9, 0.42], style: 'memo', text: { en: '[coral]CLOSED\nsince 2019', ko: '[coral]마감\n2019년부터' } },
+    { type: 'sign', pos: [2.96, 0.92, -8.04], rotY: 0, size: [0.9, 0.42], style: 'memo', text: { en: '[coral]CLOSED\nsince 2019', ko: '[coral]마감\n2019년부터' } },
     { type: 'sign', pos: [0.2, 1.75, -7.95], rotY: 0, size: [1.0, 0.42], style: 'neon', text: { en: '[red]NOW SERVING 000', ko: '[red]호출 번호 000' } },
     wallSign(A, 'n', -4.2, 1.7, [1.2, 1.25], {
       en: 'INTAKE POLICY\nSubmit forms through the window.\nDo not climb through the window.\nWe have tried.',

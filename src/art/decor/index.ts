@@ -1,5 +1,6 @@
 /**
- * Decor library — detailed procedural furniture & set-dressing models.
+ * Decor library — furniture & set-dressing models: Blender-built templates from the level's GLB
+ * (glb.ts, tools/blender) when present, else the detailed procedural models below (the fallback).
  *
  * Contract (DecorDef in src/types.ts): every model is fitted into `def.size` (centred at the origin,
  * front = +Z) by building it PARAMETRICALLY for that size (a longer desk gets longer, not stretched),
@@ -12,11 +13,15 @@
  * parts so the level can batch every decor item into a few draw calls (see game/elements/decor.ts).
  */
 import * as THREE from 'three';
-import type { DecorDef, DecorKind, Quality } from '../../types';
+import { registerPreloader } from '../../assets';
+import type { DecorDef, DecorKind, LevelDef, Quality } from '../../types';
 import { tx } from '../../i18n';
 import { artQuality } from '../geom';
-import { Kit, type TemplatePart } from './kit';
-import { slotMaterial, decorTime, preloadDecorMaterials, setDecorBlobStrength } from './materials';
+import { available, requestSet, type SetId } from '../pbr/library';
+import { glbParts, hasGlb, onGlbEvict, preloadGlb } from './glb';
+import { decorBox, decorKey, decorVariant } from './key';
+import { Kit, type Proud, type TemplatePart } from './kit';
+import { slotMaterial, decorTime, preloadDecorMaterials, setDecorBlobStrength, slotTextureSets } from './materials';
 import type { Model, ModelOpts } from './models/common';
 import * as W from './models/workspace';
 import * as L from './models/lounge';
@@ -85,17 +90,26 @@ const MODELS: Record<DecorKind, Model> = {
 export const DECOR_KINDS = Object.keys(MODELS) as DecorKind[];
 
 /**
- * Kinds modelled along X that turn to follow the longest horizontal axis of their box (so a
- * [0.1, 1, 6] railing still runs along Z). Their front/back are symmetric.
- */
-const ALONG_LONGEST: ReadonlySet<DecorKind> = new Set<DecorKind>(['ductPipe', 'railing', 'cubicleWall', 'planter', 'bench', 'pallet']);
-
-/**
  * Ceiling-hung kinds never cast SUN shadows (the key light is a fake skylight that passes through
  * ceilings — a duct would otherwise paint a long dark band across the floor and fight the held
  * prop's shadow, the key depth cue).
  */
 const NO_SUN_SHADOW: ReadonlySet<DecorKind> = new Set<DecorKind>(['ductPipe', 'pendantLamp', 'ventGrille', 'hangingPlant', 'blinds']);
+
+/**
+ * Procedural pieces whose box is the furniture itself (the collider's top is the table top): what lies on them
+ * or hangs over the front edge may stick out of it.
+ */
+export const DECOR_PROUD: Partial<Record<DecorKind, Proud>> = {
+  coffeeTable: { top: 0.07 },
+  meetingTable: { top: 0.06 },
+  coffeeMachine: { top: 0.06, front: 0.06 },
+  counter: { top: 0.33 },
+  reception: { top: 0.16 },
+  workbench: { top: 0.2, front: 0.15 },
+  trolley: { top: 0.03 },
+  boxStack: { fill: true },
+};
 
 /** Kinds that use a label (others ignore it so templates stay shared). */
 const LABELLED: ReadonlySet<DecorKind> = new Set<DecorKind>(['monitor', 'laptop', 'tvScreen', 'exitSign', 'pictureFrame']);
@@ -131,6 +145,9 @@ export interface DecorTemplate {
   /** Clock: needs per-instance animated hands. */
   clock?: { w: number; h: number; d: number; v: number; q: number };
   triangles: number;
+  /** Template identity (key.ts) and whether the parts come from the level's Blender-built file. */
+  key: string;
+  glb: boolean;
 }
 
 const templates = new Map<string, DecorTemplate>();
@@ -141,11 +158,16 @@ const now = (): number => (typeof performance !== 'undefined' ? performance.now(
 export function decorBuildStats(): { templates: number; ms: number; cached: number } {
   return { templates: buildStats.templates, ms: Math.round(buildStats.ms * 10) / 10, cached: templates.size };
 }
-const SIZE_BUCKET = 0.01; // 1 cm
 
-function bucket(n: number): number {
-  return Math.max(SIZE_BUCKET, Math.round(n / SIZE_BUCKET) * SIZE_BUCKET);
-}
+// a new level is about to load: forget Blender-built templates that no level in memory uses any more, and
+// procedural stand-ins whose Blender-built version has arrived
+onGlbEvict((has) => {
+  for (const [k, t] of templates) {
+    if (t.glb === has(t.key)) continue;
+    for (const p of t.parts) p.geometry.dispose();
+    templates.delete(k);
+  }
+});
 
 function hashKey(s: string): number {
   let h = 0x811c9dc5;
@@ -159,25 +181,28 @@ function hashKey(s: string): number {
 /** Resolve (and cache) the template for a decor definition. */
 export function decorTemplate(def: DecorDef, q: Quality = getDecorQuality()): DecorTemplate {
   const kind = MODELS[def.kind] ? def.kind : 'boxStack';
+  const d0: DecorDef = kind === def.kind ? def : { ...def, kind };
   const label = LABELLED.has(kind) && def.label !== undefined ? tx(def.label).trim() : '';
-  const v = Math.max(0, Math.floor(def.variant ?? 0));
-  let [w, h, d] = def.size.map(bucket) as [number, number, number];
+  const v = decorVariant(def);
+  const { w, h, d, turn } = decorBox(d0);
   const detail = detailOf(q);
-  const key = `${kind}|${v}|${w.toFixed(2)},${h.toFixed(2)},${d.toFixed(2)}|${def.color ?? ''}|${label}|${detail}`;
-  const hit = templates.get(key);
+  const base = `${kind}|${v}|${w.toFixed(2)},${h.toFixed(2)},${d.toFixed(2)}|${turn ? 'T' : ''}|${def.color ?? ''}|${label}`;
+  const hit = templates.get(base) ?? templates.get(`${base}|${detail}`);
   if (hit) return hit;
 
   const t0 = now();
-  // orientation: long-axis kinds and side-facing vent grilles are built rotated
-  let turn = false;
-  if (ALONG_LONGEST.has(kind) && d > w) turn = true;
-  if (kind === 'ventGrille' && w < d && w < h) turn = true;
-  if (turn) [w, d] = [d, w];
-
-  const k = new Kit(w, h, d, detail, hashKey(key));
-  const o: ModelOpts = { v, color: def.color, label: label || undefined };
-  MODELS[kind](k, o);
-  const parts = k.finish();
+  let parts = glbParts(d0, label);
+  const glb = parts !== null;
+  // one mesh serves every tier when it comes from Blender; procedural models depend on the detail tier
+  const key = glb ? base : `${base}|${detail}`;
+  if (!parts) {
+    // orientation: long-axis kinds and side-facing vent grilles are built along X, then rotated
+    const k = new Kit(w, h, d, detail, hashKey(key));
+    k.proud = DECOR_PROUD[kind] ?? {};
+    const o: ModelOpts = { v, color: def.color, label: label || undefined };
+    MODELS[kind](k, o);
+    parts = k.finish();
+  }
   if (turn) {
     // model built along X → rotate so it runs along Z (front +Z → +X)
     for (const p of parts) {
@@ -195,13 +220,33 @@ export function decorTemplate(def: DecorDef, q: Quality = getDecorQuality()): De
     p.geometry.userData.shared = true;
     tris += (p.geometry.index ? p.geometry.index.count : p.geometry.getAttribute('position').count) / 3;
   }
-  const tpl: DecorTemplate = { kind, parts, triangles: Math.round(tris) };
+  const tpl: DecorTemplate = { kind, parts, triangles: Math.round(tris), key: decorKey(d0), glb };
   if (kind === 'wallClock') tpl.clock = { w, h, d, v, q: detail };
   templates.set(key, tpl);
   buildStats.templates++;
   buildStats.ms += now() - t0;
   return tpl;
 }
+
+/**
+ * Texture sets of the decor a level still draws with procedural models. materials.ts preloads what the level's
+ * GLB names; without these a rug or a leaf would start out plain and pop in after its first frame. Builds (and
+ * caches) templates the level is about to need anyway. Shrinks to nothing as kinds get a Blender version.
+ */
+export function proceduralTextureSets(def: LevelDef, q: Quality = getDecorQuality()): SetId[] {
+  const slots = new Set<string>();
+  for (const e of def.elements) {
+    if (e.type !== 'decor' || hasGlb(e)) continue;
+    for (const p of decorTemplate(e, q).parts) if (!p.material) slots.add(p.slot);
+  }
+  return slotTextureSets(slots);
+}
+
+registerPreloader('decor', async (def) => {
+  await preloadGlb(def);
+  // not the settings tier: the game builds decor geometry at one detail (setDecorQuality) for every tier
+  await Promise.all(proceduralTextureSets(def).filter(available).map(requestSet));
+});
 
 /** Material used to draw a template part. */
 export function partMaterial(p: TemplatePart): THREE.Material {
