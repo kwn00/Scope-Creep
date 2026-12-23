@@ -12,6 +12,7 @@
  * luminaires, `userData.panel` ('on' | 'off': the evening and basement presets switch some of them off).
  */
 import * as THREE from 'three';
+import { run, type Steps } from '../render/slices';
 import { getMaterial } from '../art';
 import { faceFinish } from '../art/materials';
 import { layoutStatic, type StaticLayout } from '../lighting/layout';
@@ -22,6 +23,7 @@ import { matOf } from './arch/ctx';
 import { bucketMaterial, paintMaterial } from './arch/materials';
 import { keyOf, type MatRef, type V3 } from './arch/mesh';
 import { atlasRects, newSkin, paintFace, skinFace, skinGeometry, type AtlasRect, type Skin, type Skins } from './arch/skin';
+import { minusHole, type OccluderBox } from '../render/occlusion';
 import { RAPIER, GROUPS } from './physics';
 import { DEG } from './util';
 
@@ -34,8 +36,13 @@ export interface StaticWorld {
   bounds: THREE.Box3;
   /** Lightmap atlas the geometry was built for. */
   layout: StaticLayout;
+  /** The solids nobody can look through, for leaving out what they hide. */
+  walls: OccluderBox[];
   dispose(): void;
 }
+
+/** Walls, floors and ceilings are drawn after the other opaque things. */
+const SHELL_ORDER = 10;
 
 /** These never take a finish: their look is part of the gameplay. */
 const FIXED_LOOK = new Set<MaterialName>(['glass', 'skyWindow', 'lightPanel', 'void', 'hazard']);
@@ -61,9 +68,27 @@ function transform(s: Skin, from: number, m: THREE.Matrix4): void {
   }
 }
 
-export function buildStaticWorld(world: RAPIER.World, def: LevelDef): StaticWorld {
+/** Openings that niches (visual.arch) cut into the walls. The wall is a full box for everybody but the eye: what hides things must know. */
+export function niches(def: Pick<LevelDef, 'visual'>): Array<{ lo: V3; hi: V3 }> {
+  return (def.visual?.arch ?? []).flatMap((d) => {
+    if (d.kind !== 'niche') return [];
+    const deep = (d.depth ?? 0.12) + 0.01, y = d.y ?? [0, d.box[4] - d.box[1]];
+    const ns = d.wall === 'n' || d.wall === 's';
+    const plane = { n: d.box[2], s: d.box[5], w: d.box[0], e: d.box[3] }[d.wall];
+    const out = d.wall === 's' || d.wall === 'e' ? 1 : -1; // from the room into the wall
+    const across: [number, number] = [Math.min(plane, plane + deep * out) - 0.005, Math.max(plane, plane + deep * out) + 0.005];
+    const along: [number, number] = [d.at - d.w / 2, d.at + d.w / 2];
+    const x = ns ? along : across, z = ns ? across : along;
+    return [{ lo: [x[0], d.box[1] + y[0], z[0]] as V3, hi: [x[1], d.box[1] + y[1], z[1]] as V3 }];
+  });
+}
+
+export const buildStaticWorld = (world: RAPIER.World, def: LevelDef): StaticWorld => run(staticSteps(world, def));
+
+export function* staticSteps(world: RAPIER.World, def: LevelDef): Steps<StaticWorld> {
   const solids = def.solids;
   const layout = layoutStatic(def);
+  yield;
   const bySolid = new Map(layout.solids.map((l) => [l.index, l]));
   const panelShare = resolveLighting(def).panelShare;
   const group = new THREE.Group();
@@ -82,6 +107,7 @@ export function buildStaticWorld(world: RAPIER.World, def: LevelDef): StaticWorl
   const arch = skinsOf(def);
   const patches = arch?.patches ?? [];
   const painted: AtlasRect[] = [];
+  const walls: OccluderBox[] = [];
   const euler = new THREE.Euler();
   const quat = new THREE.Quaternion();
   const mat4 = new THREE.Matrix4();
@@ -103,6 +129,7 @@ export function buildStaticWorld(world: RAPIER.World, def: LevelDef): StaticWorl
   });
 
   for (let i = 0; i < solids.length; i++) {
+    if (i % 16 === 15) yield;
     const s = solids[i];
     const [sx, sy, sz] = s.size;
     if (!(sx > 0 && sy > 0 && sz > 0)) continue;
@@ -116,6 +143,10 @@ export function buildStaticWorld(world: RAPIER.World, def: LevelDef): StaticWorl
     const placed = bySolid.get(i);
     if (s.visible !== false && placed && !arch?.hidden.has(i)) {
       const unrotated = !s.rot || (s.rot[0] === 0 && s.rot[1] === 0 && s.rot[2] === 0);
+      if (!NO_SHADOW_CAST.has(s.material)) {
+        const e = mat4.elements;
+        walls.push({ c: [pos.x, pos.y, pos.z], h: [sx / 2, sy / 2, sz / 2], r: unrotated ? null : [e[0], e[4], e[8], e[1], e[5], e[9], e[2], e[6], e[10]] });
+      }
       const panel = s.material === 'lightPanel' ? (panelIsOn(i, panelShare) ? 'on' : 'off') : undefined;
       // Unrotated boxes get world-aligned UVs so adjacent pieces (wall segments around a doorway, floor strips around
       // a pit) continue each other's pattern. The others, and luminaires (their lens frame), start at a corner.
@@ -164,6 +195,8 @@ export function buildStaticWorld(world: RAPIER.World, def: LevelDef): StaticWorl
     m.receiveShadow = b.solid !== 'lightPanel' && b.solid !== 'skyWindow';
     m.userData.gi = !b.solid || !['glass', 'skyWindow', 'lightPanel', 'void'].includes(b.solid) ? 'lightmap' : 'none';
     if (b.panel) m.userData.panel = b.panel;
+    // The shell of a room is behind everything that stands in it: drawn last, its shader runs only where it shows.
+    if (!(m.material as THREE.Material).transparent) m.renderOrder = SHELL_ORDER;
   }
   if (arch?.overlays.length) {
     // Paint is drawn after the walls, coat after coat, and writes no depth: coats a tenth of a millimetre apart would
@@ -184,7 +217,7 @@ export function buildStaticWorld(world: RAPIER.World, def: LevelDef): StaticWorl
       const m = mesh(c.skin, paintMaterial(c.key, c.wear), `static:coat:${c.key}|${c.wear}|${i}`);
       m.castShadow = false;
       m.receiveShadow = true;
-      m.renderOrder = i + 1;
+      m.renderOrder = SHELL_ORDER + i + 1; // right after what they are painted on
       m.userData.gi = 'lightmap';
     });
   }
@@ -194,6 +227,7 @@ export function buildStaticWorld(world: RAPIER.World, def: LevelDef): StaticWorl
     colliders,
     bounds,
     layout,
+    walls: niches(def).reduce<OccluderBox[]>((all, n) => all.flatMap((w) => minusHole(w, n.lo, n.hi)), walls),
     dispose() {
       for (const g of owned) g.dispose();
       group.clear();

@@ -72,6 +72,8 @@ export interface MatRef {
   finish: boolean;
   turn: 0 | 90;
   scale: number;
+  /** Factor on the roughness of a finish. */
+  matte: number;
   /** Vertex colour (linear). */
   rgb: V3;
   /** Colour that is part of the material (glazes and palettes: their joints and mates depend on it). */
@@ -90,13 +92,13 @@ export function rgbOf(css: string): V3 {
 const OWN_TINT = new Set<string>(['glazedBrick', 'zellige', 'subway', 'checker', 'carpetPatch', 'raisedFloor', 'feltPanel', 'carpetPlush']);
 const slabs = new Map<string, V2 | null>();
 
-export function finishRef(name: FinishName, css?: string, turn: 0 | 90 = 0, scale = 1): MatRef {
+export function finishRef(name: FinishName, css?: string, turn: 0 | 90 = 0, scale = 1, matte = 1): MatRef {
   const spec = FINISHES[name];
-  if (!spec) return { name: 'plaster', finish: true, turn: 0, scale: 1, rgb: rgbOf(css ?? '#ebe6dc'), tint: '#ffffff', slab: null };
+  if (!spec) return { name: 'plaster', finish: true, turn: 0, scale: 1, matte: 1, rgb: rgbOf(css ?? '#ebe6dc'), tint: '#ffffff', slab: null };
   let size = slabs.get(name);
   if (size === undefined) slabs.set(name, (size = (spec.surface(new THREE.Color('#ffffff')) as { slabs?: { size: [number, number] } }).slabs?.size ?? null));
   const own = OWN_TINT.has(name);
-  return { name, finish: true, turn, scale, rgb: own ? [1, 1, 1] : rgbOf(css ?? spec.color), tint: own ? css ?? spec.color : '#ffffff', slab: size && [size[0] * scale, size[1] * scale] };
+  return { name, finish: true, turn, scale, matte, rgb: own ? [1, 1, 1] : rgbOf(css ?? spec.color), tint: own ? css ?? spec.color : '#ffffff', slab: size && [size[0] * scale, size[1] * scale] };
 }
 
 const parsed = new Map<string, MatRef>();
@@ -109,14 +111,14 @@ export function parseMat(m: ArchMat | string): MatRef {
     const css = i < 0 ? undefined : m.slice(i);
     r = Object.prototype.hasOwnProperty.call(FINISHES, name)
       ? finishRef(name as FinishName, css)
-      : { name, finish: false, turn: 0, scale: 1, rgb: css ? rgbOf(css) : [1, 1, 1], tint: '', slab: null };
+      : { name, finish: false, turn: 0, scale: 1, matte: 1, rgb: css ? rgbOf(css) : [1, 1, 1], tint: '', slab: null };
     parsed.set(m, r);
   }
   return r;
 }
 
-/** Bucket key: 'paint', 'glow', 'f:brick|0|1|#ffffff'. */
-export const keyOf = (m: MatRef): string => (m.finish ? `f:${m.name}|${m.turn}|${m.scale}|${m.tint}` : m.name);
+/** Bucket key: 'paint', 'glow', 'f:brick|0|1|1|#ffffff'. */
+export const keyOf = (m: MatRef): string => (m.finish ? `f:${m.name}|${m.turn}|${m.scale}|${m.matte}|${m.tint}` : m.name);
 
 // ───────────────────────────── sink ─────────────────────────────
 
@@ -213,7 +215,7 @@ export class Sink {
     return n;
   }
 }
-const NO_SHADOW = new Set(['glow', 'emit', 'clear', 'frost', 'stain']);
+const NO_SHADOW = new Set(['glow', 'enamel', 'emit', 'clear', 'frost', 'stain']);
 
 // ───────────────────────────── boxes ─────────────────────────────
 

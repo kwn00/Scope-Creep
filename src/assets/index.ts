@@ -71,7 +71,19 @@ export async function loadGltf(path: string): Promise<GLTF | null> {
   }
 }
 
-export async function loadBinary(path: string): Promise<ArrayBuffer | null> {
+export function loadBinary(path: string): Promise<ArrayBuffer | null> {
+  // who asks while it is on its way gets the same file (decor: its models and the list of its materials)
+  let p = flying.get(path);
+  if (!p) {
+    p = fetchBinary(path).finally(() => flying.delete(path));
+    flying.set(path, p);
+  }
+  return p;
+}
+
+const flying = new Map<string, Promise<ArrayBuffer | null>>();
+
+async function fetchBinary(path: string): Promise<ArrayBuffer | null> {
   if (!hasAsset(path)) return null;
   try {
     const res = await fetch(assetUrl(path));

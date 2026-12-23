@@ -108,7 +108,12 @@ describe('static world', () => {
     // red, brass over it, green over the brass: green must not go down to the red
     const mixed = coats([paint('#ff0000', 1), paint('#ffffff', 0.7, 'brass'), paint('#00ff00', 0.4)]);
     expect(mixed.map((m) => m.name.split('|')[0].slice(12))).toEqual([mixed[0].name.split('|')[0].slice(12), 'brass', mixed[0].name.split('|')[0].slice(12)]);
-    expect(mixed.map((m) => m.renderOrder)).toEqual([1, 2, 3]);
+    const orders = mixed.map((m) => m.renderOrder);
+    expect(orders).toEqual([orders[0], orders[0] + 1, orders[0] + 2]);
+    // coats write no depth: a wall drawn after its paint would cover it
+    const shell = [...build(level({ visual: { arch: arch(paint('#ff0000', 1)) } })).meshes.values()].filter((m) => !m.name.startsWith('static:coat:') && !(m.material as THREE.Material).transparent);
+    expect(shell.length).toBeGreaterThan(0);
+    expect(orders[0]).toBeGreaterThan(Math.max(...shell.map((m) => m.renderOrder)));
   });
 
   it.each(GALLERY.map((d) => [d.id, d] as const))('%s: at most 12 more meshes than the bare room', (_, def) => {

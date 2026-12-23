@@ -1,6 +1,9 @@
 //! Emitters and the light tree (Conty Estévez & Kulla 2018, formulation of pbrt-v4): a stochastic
 //! descent that picks one emitter with probability close to its unshadowed contribution, so a room with
 //! hundreds of ceiling panels, neon tubes and screens costs the same as one with a single lamp.
+//! Point lights and spots stay out of it: a cluster of narrow spots looks bright from everywhere although none of its cones
+//! may reach the receiver. `deltas` weighs each of them exactly (`sample_delta`), so no sample is spent on a lamp that points
+//! elsewhere.
 use crate::bvh::{Class, Filters};
 use crate::math::*;
 use crate::scene::{JLight, World};
@@ -132,6 +135,8 @@ pub struct Lights {
     trail: Vec<u64>,
     /// Tracing triangle → light index (u32::MAX: none).
     pub of_tri: Vec<u32>,
+    /// Point lights and spots.
+    pub deltas: Vec<u32>,
     pub power: f32,
 }
 
@@ -386,9 +391,11 @@ impl Lights {
                 }
             }
         }
-        let mut out = Lights { nodes: Vec::new(), trail: vec![0; list.len()], of_tri, power: 0.0, list };
+        let mut out = Lights { nodes: Vec::new(), trail: vec![0; list.len()], of_tri, deltas: Vec::new(), power: 0.0, list };
+        out.deltas = (0..out.list.len() as u32).filter(|&i| matches!(out.list[i as usize].kind, Kind::Point | Kind::Spot)).collect();
         let mut items: Vec<(u32, Bounds)> = out.list.iter().enumerate().map(|(i, l)| (i as u32, l.bounds())).collect();
         out.power = items.iter().map(|x| x.1.phi).sum();
+        items.retain(|x| !matches!(out.list[x.0 as usize].kind, Kind::Point | Kind::Spot));
         if !items.is_empty() {
             out.build(&mut items, 0, 0);
         }
@@ -550,35 +557,76 @@ impl Lights {
         self.pmf(p, n, i) * t * t / (c * l.area)
     }
 
+    /// Unshadowed light of a point light or spot at a receiver.
+    #[inline]
+    fn reach(&self, i: u32, p: V3, n: V3) -> f32 {
+        let l = &self.list[i as usize];
+        let w = l.p[0] - p;
+        let d2 = w.len2();
+        let c = if n.len2() > 0.0 { w.dot(n) } else { d2.sqrt() };
+        if c <= 0.0 || d2 < 1e-12 {
+            return 0.0;
+        }
+        let dist = d2.sqrt();
+        let b = if l.kind == Kind::Spot { l.beam(w * (-1.0 / dist)) } else { 1.0 };
+        l.le.lum() * b * c / (dist * d2.max(l.radius * l.radius).max(1e-4))
+    }
+
+    /// One point light or spot, chosen in proportion to what it sends to `p` when nothing is in the way. `pdf` is the
+    /// probability of the choice.
+    pub fn sample_delta(&self, p: V3, n: V3, us: f32, u: [f32; 2]) -> Option<LightSample> {
+        let mut sum = 0.0;
+        let mut pick = (u32::MAX, 0.0);
+        // weighted reservoir: one pass, one random number
+        let mut us = us;
+        for &i in &self.deltas {
+            let e = self.reach(i, p, n);
+            if !(e > 0.0) {
+                continue;
+            }
+            sum += e;
+            let q = e / sum;
+            if us < q {
+                pick = (i, e);
+                us = (us / q).min(0.999999);
+            } else {
+                us = ((us - q) / (1.0 - q)).clamp(0.0, 0.999999);
+            }
+        }
+        if pick.0 == u32::MAX {
+            return None;
+        }
+        let l = &self.list[pick.0 as usize];
+        let q = if l.radius > 0.0 {
+            // disc facing the receiver
+            let ax = (p - l.p[0]).norm();
+            let (t, b) = basis(ax);
+            let r = l.radius * u[0].sqrt();
+            let (s, c) = (std::f32::consts::TAU * u[1]).sin_cos();
+            l.p[0] + t * (r * c) + b * (r * s)
+        } else {
+            l.p[0]
+        };
+        let w = q - p;
+        let d2 = w.len2();
+        let dist = d2.sqrt();
+        if dist < 1e-6 {
+            return None;
+        }
+        let dir = w / dist;
+        let mut le = l.le / d2.max(l.radius * l.radius).max(1e-4);
+        if l.kind == Kind::Spot {
+            le *= l.beam(-dir);
+        }
+        Some(LightSample { dir, dist, le, pdf: pick.1 / sum, delta: true, index: pick.0 })
+    }
+
     #[inline]
     pub fn sample(&self, p: V3, n: V3, us: f32, u: [f32; 2]) -> Option<LightSample> {
         let (i, pmf) = self.select(p, n, us)?;
         let l = &self.list[i as usize];
         match l.kind {
-            Kind::Point | Kind::Spot => {
-                let q = if l.radius > 0.0 {
-                    // disc facing the receiver
-                    let ax = (p - l.p[0]).norm();
-                    let (t, b) = basis(ax);
-                    let r = l.radius * u[0].sqrt();
-                    let (s, c) = (std::f32::consts::TAU * u[1]).sin_cos();
-                    l.p[0] + t * (r * c) + b * (r * s)
-                } else {
-                    l.p[0]
-                };
-                let w = q - p;
-                let d2 = w.len2();
-                let dist = d2.sqrt();
-                if dist < 1e-6 {
-                    return None;
-                }
-                let dir = w / dist;
-                let mut le = l.le / d2.max(l.radius * l.radius).max(1e-4);
-                if l.kind == Kind::Spot {
-                    le *= l.beam(-dir);
-                }
-                Some(LightSample { dir, dist, le, pdf: pmf, delta: true, index: i })
-            }
+            Kind::Point | Kind::Spot => None,
             _ => {
                 let s = u[0].sqrt();
                 let q = l.p[0] * (1.0 - s) + l.p[1] * (s * (1.0 - u[1])) + l.p[2] * (s * u[1]);

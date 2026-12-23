@@ -7,10 +7,12 @@
  * collider's free edge; it takes the upper one along at half its speed, both vanish into the lintel. LED profiles
  * in the jambs and a signal lamp with a pictogram above the opening show the state on both sides.
  */
+import type { DoorBox, OccluderBox } from '../../render/occlusion';
 import * as THREE from 'three';
 import { CONFIG } from '../../config';
 import { slotMaterial } from '../../art/decor/materials';
 import { canvas2d } from '../../art/geom';
+import { liveLamp } from '../../render/gbuffer';
 import type { DoorDef } from '../../types';
 import { RAPIER, FLAGS, GROUPS, QUERY } from '../physics';
 import { PLAYER_CENTER } from '../player';
@@ -65,6 +67,11 @@ export class DoorElement implements GameElement, DoorState {
   private lastVisH: number;
   /** Body is kinematic (panel moving) rather than fixed. */
   private moving = false;
+  /** Drawing only: seconds since the signal changed and since the leaf touched the ground, brightness of the light spark. */
+  private since = 99;
+  private shut = 99;
+  private heat = 0;
+  private was = 0;
 
   constructor(ctx: ElementCtx, def: DoorDef) {
     this.ctx = ctx;
@@ -108,7 +115,7 @@ export class DoorElement implements GameElement, DoorState {
     const strip = new THREE.Mesh(bin.add(strips.geometry('led')!), this.led.material);
     g.add(strip);
     const map = signalMap(bin);
-    this.lamp = { map, mat: bin.add(new THREE.MeshBasicMaterial({ map, color: OFF.clone().multiplyScalar(LAMP_HDR) })) };
+    this.lamp = { map, mat: bin.add(liveLamp(new THREE.MeshBasicMaterial({ map, color: OFF.clone().multiplyScalar(LAMP_HDR) }))) };
     const lens = new THREE.PlaneGeometry(LAMP_W, LAMP_H);
     const both = new Mesher();
     for (const sd of [1, -1]) both.at([0, h + LAMP_Y, sd * (WALL + 0.0475)], [0, sd > 0 ? 0 : Math.PI, 0], () => both.add('lamp', lens));
@@ -144,6 +151,22 @@ export class DoorElement implements GameElement, DoorState {
     return out;
   }
 
+  /** What a shut door hides: everything but its window. */
+  get occluders(): DoorBox[] {
+    const { width: w, height: h, pos } = this.def;
+    const { cosY: c, sinY: s } = this;
+    const W = w - 0.034;
+    const mid = h / 2;
+    const upper = h - mid + 0.03;
+    const glass = upper * 0.56;
+    // leaf heights as in lowerLeaf() / upperLeaf()
+    const part = (y0: number, y1: number, z: number): OccluderBox => ({
+      c: [pos[0] + s * z, pos[1] + (y0 + y1) / 2, pos[2] + c * z], h: [W / 2, (y1 - y0) / 2, LEAF / 2 - 0.002], r: [c, 0, s, 0, 1, 0, -s, 0, c],
+    });
+    const shut = (): boolean => this.progress === 0;
+    return [part(0.012, mid + 0.03, 0.026), part(mid - 0.03, h - 0.13 - glass, -0.026)].map((box) => ({ box, shut }));
+  }
+
   get openness(): number {
     return easeInOutCubic(this.progress);
   }
@@ -169,6 +192,7 @@ export class DoorElement implements GameElement, DoorState {
     if (open && this.def.latch) this.latched = true;
     if (open !== this.target) {
       this.target = open;
+      this.since = 0;
       this.ctx.audio.play(open ? 'doorOpen' : 'doorClose');
     }
     const step = dt / OPEN_TIME;
@@ -227,8 +251,11 @@ export class DoorElement implements GameElement, DoorState {
   private layout(): void {
     const f = this.openness;
     const lintel = this.def.height - 0.004;
+    // the latch: a short dip before it lifts; coming down: a bounce on the seal
+    const t = this.since, u = this.shut;
+    const jolt = this.target && t < 0.1 ? -0.009 * Math.sin((t / 0.1) * Math.PI) : !this.target && u < 0.35 ? 0.016 * Math.abs(Math.sin(u * 17)) * Math.exp(-u * 11) : 0;
     for (const l of this.leaves) {
-      const dy = l.travel * f;
+      const dy = l.travel * f + jolt * (l === this.leaves[0] ? 1 : 0.5);
       l.node.position.y = dy;
       l.node.visible = f < 0.999;
       if (dy === l.at) continue;
@@ -243,15 +270,41 @@ export class DoorElement implements GameElement, DoorState {
   }
 
   render(dt: number): void {
-    this.layout();
     const f = this.openness;
-    _c.copy(OFF).lerp(ON, f);
-    this.led.material.color.copy(_c).multiplyScalar(LED_HDR);
-    this.led.dash.value = 1 - f;
-    if (f > 0 && f < 1) this.led.run.value += dt * 0.5 * (this.target ? 1 : -1);
-    this.lamp.mat.color.copy(_c).multiplyScalar(LAMP_HDR);
-    if (this.lamp.map) this.lamp.map.offset.y = f > 0.5 ? 0 : 0.5;
-    this.pool.set(_c, POOL_GAIN, POOL_ADD, POOL_VEIL);
+    if (dt > 0) {
+      this.since += dt;
+      this.shut += dt;
+      if (f <= 0 && this.was > 0) this.shut = 0;
+    } else this.since = this.shut = 99; // a still picture shows where everything ends up
+    this.layout();
+    // the jambs follow the edge of the leaf: green where the way is free, red dashes where it is not
+    const { led } = this;
+    led.material.color.copy(ON).multiplyScalar(LED_HDR);
+    led.from.value.copy(OFF).multiplyScalar(LED_HDR);
+    led.dash.value = 0;
+    led.fromDash.value = 1;
+    led.wipe.value = f <= 0 ? -1 : f >= 1 ? 2 : f;
+    const speed = dt > 0 ? Math.min(1, Math.abs(f - this.was) / dt / 1.6) : 0;
+    this.heat += (speed - this.heat) * Math.min(1, dt * 20);
+    led.spark.value = 1.7 * this.heat;
+    if (!this.target && f > 0) led.run.value -= dt * 0.6;
+    this.was = f;
+
+    // the lamp speaks first: out, on in the new colour, a flash that settles
+    const t = this.since;
+    const go = this.target;
+    const lit = t < 0.05 ? 0.12 : 1 + 1.4 * Math.exp(-(t - 0.05) * 9);
+    _c.copy(go ? ON : OFF);
+    this.lamp.mat.color.copy(_c).multiplyScalar(LAMP_HDR * lit);
+    if (this.lamp.map) this.lamp.map.offset.y = go ? 0 : 0.5;
+    const glow = Math.min(1.8, lit);
+    this.pool.set(_c, POOL_GAIN * glow, POOL_ADD * glow, POOL_VEIL * Math.min(1, lit));
+  }
+
+  /** Width of the doorway in the world, for what comes through it (src/ui/world). */
+  get frame(): { pos: readonly [number, number, number]; width: number; height: number; cos: number; sin: number } {
+    const { pos, width, height } = this.def;
+    return { pos, width, height, cos: this.cosY, sin: this.sinY };
   }
 
   dispose(): void {
@@ -348,7 +401,7 @@ function upperLeaf(w: number, h: number, y0: number): Mesher {
 function buildFrame(k: Mesher, leds: Mesher, w: number, h: number): void {
   const IN = 0.014; // the guide lips of the casing
   const led = (len: number, wide: number, pos: V3, rot: V3, along: number): void => {
-    // uv: always lit, metres along the strip
+    // uv: on the ground (nothing of a change of state is seen here before the leaf moves), metres along the strip
     leds.quad('led', len, wide, pos, { rot, uv: [0, along, 0, along + len] });
   };
   for (const s of [-1, 1]) {
@@ -359,7 +412,7 @@ function buildFrame(k: Mesher, leds: Mesher, w: number, h: number): void {
       // two faces of the diffuser: towards the room and towards the opening
       const g = new THREE.PlaneGeometry(0.018, h - 0.09);
       const U = g.getAttribute('uv') as THREE.BufferAttribute, P = g.getAttribute('position');
-      for (let i = 0; i < U.count; i++) U.setXY(i, 0, P.getY(i) + h / 2);
+      for (let i = 0; i < U.count; i++) U.setXY(i, (P.getY(i) + h / 2) / h, P.getY(i) + h / 2); // how far up, metres along
       leds.at([x + s * 0.002, h / 2 + 0.02, z + f * 0.0094], [0, f > 0 ? 0 : Math.PI, 0], () => leds.add('led', g));
       leds.at([x - s * 0.0124, h / 2 + 0.02, z - f * 0.001], [0, (-s * Math.PI) / 2, 0], () => leds.add('led', g));
       g.dispose();

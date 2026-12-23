@@ -260,7 +260,7 @@ function tray(c: ArchCtx, d: Def<'run'>, path: V3[]): void {
     x += 2 * r + 0.003 + (rnd() < 0.2 ? 0.02 : 0);
     i++;
   }
-  const tie = c.pen('plastic#e9e9e4');
+  const tie = c.pen('plastic#4a4d4e'); // pale ones read as a broken line from below
   for (const m of marks(path, 0.9, 0.5)) bar(tie, add(add(m.p, side(m.d), -w / 2 + 0.02), UP, 0.034), add(add(m.p, side(m.d), w / 2 - 0.02), UP, 0.034), 0.006, 0.003, { bevel: 0 });
   hangers(c, d, path, 1.8, w / 2 + 0.03, -0.03, (q, dir) => {
     const s = side(dir);

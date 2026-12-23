@@ -1,7 +1,7 @@
 /**
  * Lens glow and metering.
  *
- * Bloom: a soft-thresholded copy of the resolved frame goes down a mip chain (13 taps) and back up
+ * Bloom: a soft-thresholded copy of the resolved frame (tone-mapped, see scResolved()) goes down a mip chain (13 taps) and back up
  * (3×3 tent), each level blended with the next one by `scatter`. The result is a normalised average,
  * so the final pass can MOVE energy (pixel · (1 − k) + bloom · k) instead of adding light: highlights
  * get a wide natural falloff without milky blacks. Tight levels are tinted warm (halation).
@@ -21,7 +21,7 @@ uniform vec3 uThreshold;       // level, knee (display-referred: after exposure)
 vec4 tap(vec2 o) {
   vec4 c = textureLod(tSrc, vUv + o * uTexel, 0.0);
   #ifdef PREFILTER
-    c.rgb = min(max(c.rgb, vec3(0.0)), vec3(48.0 / uThreshold.z));
+    c.rgb = min(scResolved(max(c.rgb, vec3(0.0))), vec3(48.0)) / uThreshold.z;
     float l = scLum(c.rgb);
     c.a = log2(max(l * uThreshold.z, 1e-4));
     float br = max(c.r, max(c.g, c.b)) * uThreshold.z;
@@ -105,6 +105,8 @@ export class BloomPass {
     });
   }
 
+  get materials(): THREE.ShaderMaterial[] { return [this.down, this.prefilter, this.up]; }
+
   get texture(): THREE.Texture { return this.mips[0].texture; }
   /** Smallest mip: log2 average of the exposed luminance in alpha. */
   get meter(): THREE.Texture { return this.mips[this.mips.length - 1].texture; }
@@ -175,6 +177,8 @@ export class ExposurePass {
       tMeter: { value: null }, tPrev: { value: null }, uMeter: { value: new THREE.Vector3(0.2, 0.8, 0.5) }, uBlend: { value: 1 },
     });
   }
+
+  get material(): THREE.ShaderMaterial { return this.mat; }
 
   /** 1×1: r = exposure correction in stops. */
   get texture(): THREE.Texture { return this.rts[this.index].texture; }

@@ -9,6 +9,7 @@
  * canvases (cached per text).
  */
 import * as THREE from 'three';
+import { run, type Steps } from '../../render/slices';
 import { FONT_HAND, FONT_MONO, FONT_SANS, FONT_SERIF, fbm, rng } from '../util';
 import type { Rect } from './kit';
 import { CAN_PAINT, texFromCanvas } from './textures';
@@ -196,15 +197,19 @@ function lines(c: Ctx, x: number, y: number, w: number, n: number, gap: number, 
 let printTex: THREE.Texture | null = null;
 
 export function printTexture(): THREE.Texture | null {
-  if (!CAN_PAINT) return null;
-  if (printTex) return printTex;
+  return printTex ?? run(printSteps());
+}
+/** The same in slices (boot). */
+export function* printSteps(): Steps<THREE.Texture | null> {
+  if (!CAN_PAINT || printTex) return printTex;
   const cv = document.createElement('canvas');
   cv.width = PS;
   cv.height = PS;
   const c = cv.getContext('2d')!;
   c.fillStyle = '#ffffff';
   c.fillRect(0, 0, PS, PS);
-  paintPrint(c);
+  yield* paintPrint(c);
+  if (printTex) return printTex; // someone could not wait
   printTex = texFromCanvas(cv, true, null, 8);
   return printTex;
 }
@@ -212,8 +217,9 @@ export function printTexture(): THREE.Texture | null {
 const SPINE_COLS = ['#2a4d6e', '#b5432f', '#e7dcc4', '#3f7f6b', '#f0b43c', '#1f2a3a', '#8b5a8c', '#d9663f', '#5e8fb0', '#a99a7c', '#2f6f74', '#c9c2b4', '#7b2c36', '#e8865e', '#4e5d6c', '#6d8b3e'];
 const SPINE_TITLES = ['SCOPE', 'AGILE', 'Q3 PLAN', 'METRICS', 'ROADMAP', 'KPIs', 'SPRINT', 'BACKLOG', 'SYNERGY', 'PIVOT', 'OKRs', 'STANDUP', 'LEAN', 'RETRO', 'VISION', 'DELIVERY'];
 
-function paintPrint(c: Ctx): void {
+function* paintPrint(c: Ctx): Steps {
   // sticky note (white base, tinted per note)
+  yield;
   clip(c, P.sticky, (x, y, w, h) => {
     c.fillStyle = '#fffdf6';
     c.fillRect(x, y, w, h);
@@ -240,6 +246,7 @@ function paintPrint(c: Ctx): void {
   });
 
   // arrows sticker
+  yield;
   clip(c, P.arrows, (x, y, w, h) => {
     c.fillStyle = '#f7f3ea';
     c.fillRect(x, y, w, h);
@@ -264,6 +271,7 @@ function paintPrint(c: Ctx): void {
   });
 
   // pressure gauge
+  yield;
   clip(c, P.gauge, (x, y, w, h) => {
     const cx = x + w / 2, cy = y + h / 2, R = w / 2 - 4;
     c.fillStyle = '#d9dde2';
@@ -298,6 +306,7 @@ function paintPrint(c: Ctx): void {
   });
 
   // control panel (printer / coffee machine): buttons on dark plastic
+  yield;
   clip(c, P.panel, (x, y, w, h) => {
     c.fillStyle = '#2b3038';
     c.fillRect(x, y, w, h);
@@ -320,6 +329,7 @@ function paintPrint(c: Ctx): void {
   });
 
   // FRAGILE label
+  yield;
   clip(c, P.fragile, (x, y, w, h) => {
     c.fillStyle = '#fbf6ec';
     c.fillRect(x, y, w, h);
@@ -346,6 +356,7 @@ function paintPrint(c: Ctx): void {
   });
 
   // company logo plate (white on navy)
+  yield;
   clip(c, P.logo, (x, y, w, h) => {
     c.fillStyle = '#1f2a3a';
     c.fillRect(x, y, w, h);
@@ -362,6 +373,7 @@ function paintPrint(c: Ctx): void {
   });
 
   // drawer label card
+  yield;
   clip(c, P.drawerTag, (x, y, w, h) => {
     c.fillStyle = '#f6f2e8';
     c.fillRect(x, y, w, h);
@@ -369,6 +381,7 @@ function paintPrint(c: Ctx): void {
   });
 
   // page edges
+  yield;
   clip(c, P.paperEdge, (x, y, w, h) => {
     c.fillStyle = '#f3efe6';
     c.fillRect(x, y, w, h);
@@ -395,6 +408,7 @@ function paintPrint(c: Ctx): void {
   }
 
   // printed page
+  yield;
   clip(c, P.paper, (x, y, w, h) => {
     c.fillStyle = '#fbfaf6';
     c.fillRect(x, y, w, h);
@@ -414,6 +428,7 @@ function paintPrint(c: Ctx): void {
   });
 
   // shipping label
+  yield;
   clip(c, P.label, (x, y, w, h) => {
     c.fillStyle = '#fcfbf7';
     c.fillRect(x, y, w, h);
@@ -434,6 +449,7 @@ function paintPrint(c: Ctx): void {
   });
 
   // packing tape (kraft)
+  yield;
   clip(c, P.tape, (x, y, w, h) => {
     const g = c.createLinearGradient(0, y, 0, y + h);
     g.addColorStop(0, '#b58a55');
@@ -445,12 +461,14 @@ function paintPrint(c: Ctx): void {
     for (let i = 0; i < w; i += 9) c.fillRect(x + i, y, 2, h);
   });
   // branded tape (teal)
+  yield;
   clip(c, P.tape2, (x, y, w, h) => {
     c.fillStyle = '#3fa7a0';
     c.fillRect(x, y, w, h);
     text(c, 'PARALLAX · HANDLE WITH CARE ·', x + 4, y + h / 2 + 1, 15, '#f6fffd', { weight: 800, maxW: w - 8 });
   });
   // extinguisher label
+  yield;
   clip(c, P.extLabel, (x, y, w, h) => {
     c.fillStyle = '#f6f1e6';
     c.fillRect(x, y, w, h);
@@ -469,6 +487,7 @@ function paintPrint(c: Ctx): void {
   });
 
   // laptop keyboard + trackpad (silver deck, dark keys)
+  yield;
   clip(c, P.keyboard, (x, y, w, h) => {
     const g = c.createLinearGradient(0, y, 0, y + h);
     g.addColorStop(0, '#c9ccd1');
@@ -675,6 +694,7 @@ function paintPrint(c: Ctx): void {
   dial(P.clock1, true);
 
   // fridge notice + calendar + certificate
+  yield;
   clip(c, P.notice, (x, y, w, h) => {
     c.fillStyle = '#fbfaf6';
     c.fillRect(x, y, w, h);
@@ -683,6 +703,7 @@ function paintPrint(c: Ctx): void {
     text(c, 'lunch!!', x + w / 2, y + 78, 17, '#26364d', { weight: 600, align: 'center', font: FONT_HAND });
     lines(c, x + 16, y + 110, w - 32, 5, 14, 3, '#9aa0a8', 61);
   });
+  yield;
   clip(c, P.calendar, (x, y, w, h) => {
     c.fillStyle = '#fbfaf6';
     c.fillRect(x, y, w, h);
@@ -701,6 +722,7 @@ function paintPrint(c: Ctx): void {
       }
     }
   });
+  yield;
   clip(c, P.certificate, (x, y, w, h) => {
     c.fillStyle = '#fbf7ec';
     c.fillRect(x, y, w, h);
@@ -785,6 +807,7 @@ function paintPrint(c: Ctx): void {
     });
   for (let i = 0; i < 4; i++) art(P[`art${i}`], i);
   // landscape art
+  yield;
   clip(c, P.artL0, (x, y, w, h) => {
     const g = c.createLinearGradient(0, y, 0, y + h);
     g.addColorStop(0, '#9cc7d9');
@@ -806,6 +829,7 @@ function paintPrint(c: Ctx): void {
     c.fillRect(x, y + h * 0.82, w, h * 0.18);
     noiseOverlay(c, P.artL0, 901, 0.06);
   });
+  yield;
   clip(c, P.artL1, (x, y, w, h) => {
     c.fillStyle = '#f4efe6';
     c.fillRect(x, y, w, h);
@@ -817,6 +841,7 @@ function paintPrint(c: Ctx): void {
     noiseOverlay(c, P.artL1, 902, 0.06);
   });
   // motivational poster
+  yield;
   clip(c, P.poster, (x, y, w, h) => {
     c.fillStyle = '#0f1216';
     c.fillRect(x, y, w, h);
@@ -838,6 +863,7 @@ function paintPrint(c: Ctx): void {
   });
 
   // whiteboard drawing
+  yield;
   clip(c, P.whiteboard, (x, y, w, h) => {
     c.fillStyle = '#fbfcfd';
     c.fillRect(x, y, w, h);
@@ -921,6 +947,7 @@ function paintPrint(c: Ctx): void {
   });
 
   // pegboard with tool outlines
+  yield;
   clip(c, P.pegboard, (x, y, w, h) => {
     c.fillStyle = '#e9e4da';
     c.fillRect(x, y, w, h);
@@ -982,6 +1009,7 @@ function paintPrint(c: Ctx): void {
   });
 
   // keyboard row strip (desktop keyboard top)
+  yield;
   clip(c, P.keyrow, (x, y, w, h) => {
     c.fillStyle = '#e8e9ec';
     c.fillRect(x, y, w, h);
@@ -992,6 +1020,7 @@ function paintPrint(c: Ctx): void {
     }
   });
   // vent slots (dark)
+  yield;
   clip(c, P.vent, (x, y, w, h) => {
     c.fillStyle = '#d7dbe0';
     c.fillRect(x, y, w, h);
@@ -999,6 +1028,7 @@ function paintPrint(c: Ctx): void {
     for (let k = 0; k < 8; k++) fillRR(c, x + 12, y + 10 + k * 14, w - 24, 7, 3, '#20242a');
   });
   // glossy black bezel with logo dot
+  yield;
   clip(c, P.bezel, (x, y, w, h) => {
     c.fillStyle = '#121418';
     c.fillRect(x, y, w, h);

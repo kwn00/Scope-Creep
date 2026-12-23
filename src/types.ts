@@ -174,8 +174,11 @@ export type FinishName =
   // ceilings
   | 'acousticTile' | 'smoothCeiling' | 'openCell' | 'paintedConcrete';
 
-/** `tint` multiplies (sRGB css); `scale` stretches the pattern (1 = life size); `turn` rotates it. */
-export type Finish = FinishName | { name: FinishName; tint?: string; scale?: number; turn?: 0 | 90 };
+/**
+ * `tint` multiplies (sRGB css); `scale` stretches the pattern (1 = life size); `turn` rotates it; `matte` multiplies the
+ * roughness (1 = as it comes, 1.6 = a waxed floor worn dull, for patches of low sun that would mirror it).
+ */
+export type Finish = FinishName | { name: FinishName; tint?: string; scale?: number; turn?: 0 | 90; matte?: number };
 
 // ───────────────────────────── architecture kit (docs/ARCH_KIT.md; built by src/game/arch) ─────────────────────────────
 /** Interior box of a room: x0, y0 (floor), z0, x1, y1 (ceiling), z1. Wall pieces sit on its faces. */

@@ -5,15 +5,18 @@
  * Look: a machined emitter with cooling fins and a ground lens faces a receiver with a square target window. The
  * status rings on both follow the SIGNAL, not the beam: green and unbroken when this laser is as the level wants
  * it (cut or clear), red dashes when not. The beam is one camera-facing ribbon that never gets thinner than a
- * pixel, with dust drifting through it.
+ * pixel, with dust drifting through it. Cut, the far part dies out in a blink and the spot it hits heats up from red to
+ * white; let go, the light shoots through to the receiver.
  */
 import * as THREE from 'three';
 import { CONFIG } from '../../config';
 import { prng } from '../../art/geom';
+import { liveLamp } from '../../render/gbuffer';
+import { addsLight } from '../../render/tonemap';
 import type { BeamDef } from '../../types';
 import { RAPIER, FLAGS, QUERY, IDENTITY_ROT } from '../physics';
 import { PLAYER_CENTER } from '../player';
-import { hashString } from '../util';
+import { clamp, hashString } from '../util';
 import { circlePath, Mesher, polyPath, rectPath, type V3 } from './kit';
 import { ledStrip, lightPools, OFF, ON, StaticModel, type Led, type Pool } from './look';
 import { Phase, type ElementCtx, type GameElement } from './types';
@@ -62,6 +65,20 @@ export class BeamElement implements GameElement {
   private readonly sparks: THREE.ShaderMaterial;
   private model: StaticModel | null = null;
   private spotAt = NaN;
+  // drawing only
+  /** Seconds since it was cut or cleared, length it is drawn at, heat of the spot (0‥1), what is left of the far part. */
+  private since = 99;
+  private drawn: number;
+  private heat = 0;
+  private tail = 0;
+  private wasCut = false;
+  /** Where it hits and the way out of that surface (for sparks and smoke: src/ui/world). */
+  readonly spotPos = new THREE.Vector3();
+  readonly spotNormal = new THREE.Vector3(0, 0, 1);
+  /** It ends on something before the receiver. */
+  get cut(): boolean {
+    return this.wasCut;
+  }
 
   constructor(ctx: ElementCtx, def: BeamDef) {
     this.ctx = ctx;
@@ -71,7 +88,7 @@ export class BeamElement implements GameElement {
     const to = new THREE.Vector3(...def.to);
     this.length = this.from.distanceTo(to);
     this.dir = to.clone().sub(this.from).normalize();
-    this.hitDist = this.length;
+    this.hitDist = this.drawn = this.length;
     const inset = Math.min(0.02, this.length * 0.1);
     this.ray = new RAPIER.Ray(
       { x: this.from.x + this.dir.x * inset, y: this.from.y + this.dir.y * inset, z: this.from.z + this.dir.z * inset },
@@ -92,19 +109,19 @@ export class BeamElement implements GameElement {
     const quad = bin.add(new THREE.BufferGeometry());
     quad.setAttribute('position', new THREE.Float32BufferAttribute([-1, 0, 0, 1, 0, 0, 1, 1, 0, -1, 1, 0], 3));
     quad.setIndex([0, 1, 2, 0, 2, 3]);
-    this.beam = bin.add(new THREE.ShaderMaterial({
+    this.beam = bin.add(addsLight(new THREE.ShaderMaterial({
       vertexShader: BEAM_VERT,
       fragmentShader: BEAM_FRAG,
       uniforms: {
         uFrom: { value: this.from }, uDir: { value: this.dir }, uLen: { value: this.length },
-        uTime: { value: 0 }, uSeed: { value: hashString(def.id) % 97 },
+        uTime: { value: 0 }, uSeed: { value: hashString(def.id) % 97 }, uFull: { value: this.length - 0.02 }, uTail: { value: 0 },
         uGlow: { value: RED.clone().multiplyScalar(1.15) }, uCore: { value: new THREE.Color(1, 0.3, 0.2).multiplyScalar(7) },
       },
       transparent: true,
       depthWrite: false,
       side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending,
-    }));
+      forceSinglePass: true, // light adds up in any order
+    })));
     const ribbon = new THREE.Mesh(quad, this.beam);
     ribbon.frustumCulled = false;
     ribbon.renderOrder = 6;
@@ -120,21 +137,20 @@ export class BeamElement implements GameElement {
     const dust = bin.add(new THREE.BufferGeometry());
     dust.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 3), 3));
     dust.setAttribute('seed', new THREE.BufferAttribute(seeds, 4));
-    this.sparks = bin.add(new THREE.ShaderMaterial({
+    this.sparks = bin.add(addsLight(new THREE.ShaderMaterial({
       vertexShader: SPARK_VERT,
       fragmentShader: SPARK_FRAG,
-      uniforms: { uTime: { value: 0 }, uColor: { value: new THREE.Color('#ffb09a').multiplyScalar(3) } },
+      uniforms: { uTime: { value: 0 }, uColor: { value: new THREE.Color('#ffb09a').multiplyScalar(3) }, uHeat: { value: 0 } },
       transparent: true,
       depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    }));
+    })));
     const pts = new THREE.Points(dust, this.sparks);
     pts.frustumCulled = false;
     this.impact.add(pts);
     this.impact.visible = false;
     g.add(this.impact);
     this.led = ledStrip(OFF.clone(), (2 * Math.PI * RING_R) / 6);
-    this.target = bin.add(new THREE.MeshBasicMaterial({ vertexColors: true }));
+    this.target = bin.add(liveLamp(new THREE.MeshBasicMaterial({ vertexColors: true })));
     bin.add(this.led.material);
     ctx.root.add(g);
   }
@@ -208,21 +224,51 @@ export class BeamElement implements GameElement {
     const len = Math.max(0.001, this.hitDist);
     const u = this.beam.uniforms;
     u.uTime.value = time;
-    u.uLen.value = len;
     const cut = this.blocked || this.hitDist < this.length - 0.06;
-    this.impact.visible = cut;
-    if (cut) {
-      if (this.spotAt !== len) this.layImpact(len);
-      const flick = 0.9 + 0.1 * Math.sin(time * 37) * Math.sin(time * 13);
-      this.spot.set(RED, 26 * flick, 1.3 * flick);
-      this.sparks.uniforms.uTime.value = time;
+    if (cut !== this.wasCut) {
+      this.wasCut = cut;
+      this.since = 0;
+      if (cut) this.tail = 1;
     }
-    // the target glows while the beam reaches it
-    this.target.color.setScalar(cut ? 0.1 : 1);
-    _c.copy(this.satisfied ? ON : OFF).multiplyScalar(2.6);
+    if (dt > 0) {
+      this.since += dt;
+      this.tail = Math.max(0, this.tail - dt / 0.13);
+      this.heat = clamp(this.heat + (cut ? dt / 0.55 : -dt / 0.1), 0, 1);
+      // cut: at once. Free again: it shoots through
+      this.drawn = Math.min(len, cut || this.drawn >= len ? len : this.drawn + dt * 55);
+    } else {
+      this.since = 99;
+      this.tail = 0;
+      this.heat = cut ? 1 : 0;
+      this.drawn = len;
+    }
+    u.uLen.value = Math.max(0.001, this.drawn);
+    u.uTail.value = this.tail * this.tail;
+    if (cut && this.spotAt !== len) this.layImpact(len);
+    this.impact.visible = this.heat > 0.01;
+    if (this.impact.visible) {
+      const flick = 0.9 + 0.1 * Math.sin(time * 37) * Math.sin(time * 13);
+      const h = this.heat;
+      const hit = cut ? 1 : 0;
+      const flash = cut ? Math.exp(-this.since * 13) : 0;
+      // glowing: dark red, orange, nearly white
+      _c.setRGB(1, 0.1 + 0.42 * h * h, 0.02 + 0.2 * h * h * h);
+      this.spot.set(_c, (hit * (13 + 15 * h) + h * h * 7 + 60 * flash) * flick, (hit * (0.7 + 0.8 * h) + h * h * 0.5 + 3 * flash) * flick);
+      this.sparks.uniforms.uTime.value = time;
+      this.sparks.uniforms.uHeat.value = hit * (0.35 + 0.65 * h) + flash;
+    }
+    // the target glows while the beam reaches it, with a start
+    const there = !cut && this.drawn >= len;
+    this.target.color.setScalar(there ? 1 + 1.6 * Math.exp(-this.since * 6) : 0.1 + 0.9 * this.tail);
+    _c.copy(this.satisfied ? ON : OFF).multiplyScalar(2.6 * (1 + 1.6 * Math.exp(-this.since * 7)));
     this.led.material.color.copy(_c);
     this.led.dash.value = this.satisfied ? 0 : 1;
     this.led.run.value += this.satisfied ? 0 : dt * 0.05;
+  }
+
+  /** Switched on again: it shoots out of its emitter. */
+  greet(delay: number): void {
+    if (!this.wasCut) this.drawn = -55 * delay;
   }
 
   /** Lay the hot spot flat on whatever the beam hits. */
@@ -234,6 +280,8 @@ export class BeamElement implements GameElement {
     else _n.copy(this.dir).negate();
     if (_n.dot(this.dir) > -0.05) _n.copy(this.dir).negate();
     this.impact.position.copy(this.from).addScaledVector(this.dir, len).addScaledVector(_n, 0.002);
+    this.spotPos.copy(this.impact.position);
+    this.spotNormal.copy(_n);
     this.impact.quaternion.setFromUnitVectors(Z, _n);
   }
 
@@ -304,11 +352,13 @@ const BEAM_VERT = /* glsl */ `
 uniform vec3 uFrom;
 uniform vec3 uDir;
 uniform float uLen;
+uniform float uFull;
+uniform float uTail;
 varying float vSide;   // metres off the axis
 varying float vAlong;
 varying float vHalf;
 void main() {
-  vAlong = position.y * uLen;
+  vAlong = position.y * ( uTail > 0.0 ? uFull : uLen );
   vec3 p = uFrom + uDir * vAlong;
   vec3 toCam = cameraPosition - p;
   // wide enough for the halo, and never narrower than a few pixels
@@ -326,6 +376,7 @@ uniform vec3 uCore;
 uniform float uTime;
 uniform float uLen;
 uniform float uSeed;
+uniform float uTail;
 varying float vSide;
 varying float vAlong;
 varying float vHalf;
@@ -355,6 +406,8 @@ void main() {
   }
   float lit = exp( - d * d / ( 2.0 * 0.012 * 0.012 ) );
   vec3 col = uCore * core * ( 0.9 + 0.1 * haze ) + uGlow * halo * haze + uCore * mote * lit * 0.8;
+  // behind what cuts it the light dies out, unevenly
+  if ( vAlong > uLen ) col *= uTail * step( 0.3, uTail + 0.6 * noise( vAlong * 5.0 + uTime * 60.0 ) );
   gl_FragColor = vec4( col, 1.0 );
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
@@ -380,10 +433,11 @@ void main() {
 
 const SPARK_FRAG = /* glsl */ `
 uniform vec3 uColor;
+uniform float uHeat;
 varying float vA;
 void main() {
   vec2 c = gl_PointCoord - 0.5;
-  float a = exp( - dot( c, c ) * 26.0 ) * vA;
+  float a = exp( - dot( c, c ) * 26.0 ) * vA * uHeat;
   if ( a < 0.01 ) discard;
   gl_FragColor = vec4( uColor * a, 1.0 );
   #include <tonemapping_fragment>

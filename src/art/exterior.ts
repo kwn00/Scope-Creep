@@ -17,11 +17,14 @@ import type { LightingPreset, Quality } from '../types';
 import { hashString } from './util';
 import { ATMO, cloudTexture } from './exterior/glsl';
 import { CITY_U } from './exterior/materials';
-import { buildCity, makeSkyDome } from './exterior/city';
-import { captureCube, cubeSlot } from './exterior/capture';
+import { citySteps, makeSkyDome } from './exterior/city';
+import { captureCube, cubeSlot, releaseCube } from './exterior/capture';
+import { run, type Steps } from '../render/slices';
 import { LOOKS, tierOf, type ExteriorLook } from './exterior/presets';
 import { chooseCloudOffset } from './exterior/clouds';
 import { backdropMesh, makeWindowMaterial, setLiveOutside, WINDOW_U, windowPlaceholder } from './exterior/window';
+
+export { sealBackdrop } from './exterior/window';
 
 export interface ExteriorHandle {
   /** Called every rendered frame: clouds drift. `dt` = 0 in test mode. */
@@ -105,13 +108,18 @@ if (typeof window !== 'undefined') (window as unknown as { __scopeExterior?: typ
  * Build the outside world for a level. `bounds` = world AABB of the level's solids (the building).
  * Adds the backdrop to the scene; dispose() removes it.
  */
-export function buildExterior(
+export function buildExterior(scene: THREE.Scene, renderer: THREE.WebGLRenderer, preset: LightingPreset, bounds: THREE.Box3, quality: Quality): ExteriorHandle {
+  return run(exteriorSteps(scene, renderer, preset, bounds, quality));
+}
+
+/** buildExterior() in steps: the city is made and captured only when the last level had another one. */
+export function* exteriorSteps(
   scene: THREE.Scene,
   renderer: THREE.WebGLRenderer,
   preset: LightingPreset,
   bounds: THREE.Box3,
   quality: Quality,
-): ExteriorHandle {
+): Steps<ExteriorHandle> {
   const look = LOOKS[preset] ?? LOOKS.office;
   const tier = tierOf(quality);
   setSkyMode(preset === 'evening' ? 'dusk' : 'day');
@@ -145,8 +153,9 @@ export function buildExterior(
       ext.name = 'exterior';
       try {
         const yaw = (((seed >>> 7) % 1000) / 1000 - 0.5) * THREE.MathUtils.degToRad(64);
-        const city = buildCity({ seed, look, tier, exclR });
+        const city = yield* citySteps({ seed, look, tier, exclR });
         owned.push(city);
+        yield;
         city.group.rotation.y = yaw;
         CITY_U.uCityYaw.value.set(Math.cos(yaw), Math.sin(yaw));
         ext.add(makeSkyDome(), city.group);
@@ -197,7 +206,8 @@ export function buildExterior(
 
         const t1 = performance.now();
         slot.key = '';
-        const work = captureCube(renderer, ext, slot, { eye, near: 1.5, far: 60000, tile: tier.tile, samples: tier.samples });
+        yield;
+        const work = yield* captureCube(renderer, ext, slot, { eye, near: 1.5, far: 60000, tile: tier.tile, samples: tier.samples });
         exteriorStats.captureMs = performance.now() - t1;
         exteriorStats.captureCalls = work.calls;
         exteriorStats.captureTris = work.triangles;
@@ -256,6 +266,16 @@ export function buildExterior(
       // the cube itself is cached per renderer and reused by the next level
     },
   };
+}
+
+/** A level without a window or an opening: no city is built, and the last one's picture (56 MB) is given back. */
+export function sealedExterior(renderer: THREE.WebGLRenderer): ExteriorHandle {
+  releaseCube(renderer);
+  WINDOW_U.uCube.value = windowPlaceholder();
+  WINDOW_U.uFlipX.value = -1;
+  WINDOW_U.uWinExposure.value = 1;
+  setLiveOutside(false);
+  return { cube: null, sunDirection: new THREE.Vector3(0, 1, 0), update() {}, dispose() {} };
 }
 
 /** Fit the exterior sun's ortho shadow box around the near city (radius R, heights 0…maxH). */

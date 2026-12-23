@@ -6,7 +6,8 @@
  *   const L = new LevelLighting(def, root, layout, renderer, scene, quality)   // L.baked: is there a bake?
  *   … build everything …
  *   L.bind()                      after the last static mesh exists; again after any was replaced
- *   L.start(sun, props)           shadow map
+ *   L.sunlight(sun, props)        the light is set up: shaders can be built
+ *   yield* L.shadows()            its shadow map (after L.settled, when no shaders are being built)
  *   L.capture()                   reflection probes
  *   L.update(camera)              before every rendered frame
  */
@@ -14,13 +15,15 @@ import * as THREE from 'three';
 import type { LevelDef, Quality } from '../types';
 import type { LightCone } from '../render/passes/volumetric';
 import { MeshChunks } from '../render/chunks';
+import { Occlusion, type DoorBox, type OccluderBox } from '../render/occlusion';
 import { qualityProfile } from '../render/quality';
 import type { ScbHeader } from './codec';
 import { setBakeReceivers } from './index';
 import type { StaticLayout } from './layout';
 import { clearOccluders, updateOccluders, type OccluderProp } from './occluders';
 import { resolveLighting, type ResolvedLighting } from './presets';
-import { ProbeSet } from './probes';
+import { run, type Steps } from '../render/slices';
+import { probeCeiling, probeFilter, ProbeSet } from './probes';
 import { RefineCache } from './tessellate';
 import { describe, isFakeGlow, isLit, sameSignature, signatureOf, tagDynamic, tagLevel, type Refined, type TaggedMesh } from './receivers';
 import { baseMaterial, DUMMY, GI, KIND_LIGHTMAP, KIND_VERTEX, KIND_VOLUME, makeVariant, setShadowTaps, type VariantKind, type VariantOptions } from './shader';
@@ -54,7 +57,7 @@ function variantOf(m: THREE.Material, kind: VariantKind, opts: VariantOptions = 
     };
     base.addEventListener('dispose', gone);
   }
-  const key = `${kind}|${opts.emissiveIntensity ?? ''}|${opts.emissive ? opts.emissive.toArray().map((v) => v.toFixed(3)).join() : ''}`;
+  const key = `${kind}|${opts.side ?? ''}|${opts.emissiveIntensity ?? ''}|${opts.emissive ? opts.emissive.toArray().map((v) => v.toFixed(3)).join() : ''}`;
   let v = map.get(key);
   if (!v) map.set(key, (v = makeVariant(base, kind, opts)));
   return v;
@@ -68,6 +71,8 @@ interface Bound {
   material: THREE.Material | THREE.Material[];
   variant: THREE.Material | THREE.Material[];
   receiveShadow: boolean;
+  /** Second mesh for the front faces of two-sided glass. */
+  front: THREE.Mesh | null;
 }
 
 /** Same attributes (shared GPU buffers) in a new geometry, so a mesh can get its own light stream. */
@@ -111,6 +116,8 @@ export interface LightingStats {
   probeMs: number;
   shadow: SunShadow['stats'] | null;
   chunks: MeshChunks['stats'] | null;
+  /** Things under test, how many of them the walls hide right now, time of the test (ms). */
+  occlusion: Occlusion['stats'] | null;
 }
 
 const warned = new Set<string>();
@@ -152,7 +159,7 @@ export function beamsOf(def: LevelDef): LightCone[] {
 export class LevelLighting {
   readonly def: LevelDef;
   readonly lighting: ResolvedLighting;
-  readonly stats: LightingStats = { baked: false, matched: 0, mismatched: [], probes: 0, probeMs: 0, shadow: null, chunks: null };
+  readonly stats: LightingStats = { baked: false, matched: 0, mismatched: [], probes: 0, probeMs: 0, shadow: null, chunks: null, occlusion: null };
   private readonly root: THREE.Group;
   private readonly scene: THREE.Scene;
   private readonly layout: StaticLayout;
@@ -218,6 +225,9 @@ export class LevelLighting {
   readonly cones: LightCone[];
 
   private readonly lightHere: [number, number, number] = [1, 1, 1];
+  /** Where it was looked up last (cells). */
+  private readonly lightAt = [1e9, 1e9, 1e9];
+  private lightFound = false;
 
   /**
    * Colour of the light around a point (linear RGB, unnormalised), for the eye's adaptation; null without a bake.
@@ -227,13 +237,21 @@ export class LevelLighting {
     if (!this.bake) return null;
     const { min, max, dims } = this.bake.data.header.volume;
     const vol = this.bake.data.vol0;
-    const at = [p.x, p.y, p.z].map((v, k) => ((v - min[k]) / (max[k] - min[k])) * dims[k] - 0.5);
+    const ax = ((p.x - min[0]) / (max[0] - min[0])) * dims[0] - 0.5;
+    const ay = ((p.y - min[1]) / (max[1] - min[1])) * dims[1] - 0.5;
+    const az = ((p.z - min[2]) / (max[2] - min[2])) * dims[2] - 0.5;
     const out = this.lightHere;
+    // the eye takes a second or two to adapt: a few centimetres change nothing
+    const L = this.lightAt;
+    if (Math.abs(L[0] - ax) + Math.abs(L[1] - ay) + Math.abs(L[2] - az) < 0.05) return this.lightFound ? out : null;
+    L[0] = ax;
+    L[1] = ay;
+    L[2] = az;
     out[0] = out[1] = out[2] = 0;
     let sum = 0;
-    for (let z = Math.max(0, Math.ceil(at[2] - 2.5)); z <= Math.min(dims[2] - 1, at[2] + 2.5); z++) {
-      for (let y = Math.max(0, Math.ceil(at[1] - 1.5)); y <= Math.min(dims[1] - 1, at[1] + 1.5); y++) {
-        for (let x = Math.max(0, Math.ceil(at[0] - 2.5)); x <= Math.min(dims[0] - 1, at[0] + 2.5); x++) {
+    for (let z = Math.max(0, Math.ceil(az - 2.5)); z <= Math.min(dims[2] - 1, az + 2.5); z++) {
+      for (let y = Math.max(0, Math.ceil(ay - 1.5)); y <= Math.min(dims[1] - 1, ay + 1.5); y++) {
+        for (let x = Math.max(0, Math.ceil(ax - 2.5)); x <= Math.min(dims[0] - 1, ax + 2.5); x++) {
           const v = vol[x + dims[0] * (y + dims[1] * z)];
           const e = 2 ** ((v >>> 27) - 24);
           const r = (v & 511) * e;
@@ -242,7 +260,7 @@ export class LevelLighting {
           const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
           if (l < 1e-4) continue;
           // continuous weights: the result must not step while walking through the grid
-          const w = Math.max(0, 1 - Math.abs(x - at[0]) / 2.5) * Math.max(0, 1 - Math.abs(y - at[1]) / 1.5) * Math.max(0, 1 - Math.abs(z - at[2]) / 2.5) / Math.sqrt(l);
+          const w = Math.max(0, 1 - Math.abs(x - ax) / 2.5) * Math.max(0, 1 - Math.abs(y - ay) / 1.5) * Math.max(0, 1 - Math.abs(z - az) / 2.5) / Math.sqrt(l);
           out[0] += r * w;
           out[1] += g * w;
           out[2] += b * w;
@@ -250,7 +268,39 @@ export class LevelLighting {
         }
       }
     }
-    return sum > 1e-6 ? out : null;
+    this.lightFound = sum > 1e-6;
+    return this.lightFound ? out : null;
+  }
+
+  /**
+   * Light that arrives at a point from all around (irradiance / π, linear RGB), for dust and other things without a
+   * material of their own: radiance = albedo × this. False without a bake.
+   */
+  ambientAt(x: number, y: number, z: number, out: { r: number; g: number; b: number }): boolean {
+    if (!this.bake) return false;
+    const { min, max, dims } = this.bake.data.header.volume;
+    const { vol0 } = this.bake.data;
+    const cell = (v: number, k: number): number => Math.min(dims[k] - 1, Math.max(0, Math.floor(((v - min[k]) / (max[k] - min[k])) * dims[k])));
+    const i = cell(x, 0), j = cell(y, 1), k = cell(z, 2);
+    let r = 0, g = 0, b = 0, n = 0;
+    // the cell and its neighbours
+    for (let c = -1; c <= 1; c++) for (let a = -1; a <= 1; a++) for (let e = -1; e <= 1; e++) {
+      const X = i + e, Y = j + a, Z = k + c;
+      if (X < 0 || Y < 0 || Z < 0 || X >= dims[0] || Y >= dims[1] || Z >= dims[2]) continue;
+      const at = X + dims[0] * (Y + dims[1] * Z);
+      const v = vol0[at];
+      const s = 2 ** ((v >>> 27) - 24);
+      const w = 1 / (1 + e * e + a * a + c * c);
+      r += (v & 511) * s * w;
+      g += ((v >>> 9) & 511) * s * w;
+      b += ((v >>> 18) & 511) * s * w;
+      n += w;
+    }
+    if (!n) return false;
+    out.r = r / n;
+    out.g = g / n;
+    out.b = b / n;
+    return true;
   }
 
   /** Light volume for the haze. */
@@ -261,36 +311,85 @@ export class LevelLighting {
    * meshes were replaced (language, decor).
    */
   bind(): void {
+    run(this.binding());
+  }
+
+  /** bind() in steps. */
+  *binding(): Steps {
     this.chunks?.dispose(); // its pieces hang below the meshes that are tagged now
     this.chunks = null;
     this.unbind();
     refined.begin(this.def.id);
-    this.tagged = tagLevel(this.root, this.lighting, { owned: this.owned, refine: refined });
+    this.tagged = yield* tagLevel(this.root, this.lighting, { owned: this.owned, refine: refined });
     this.known = new WeakSet(this.root.children);
     setBakeReceivers(() => describe(this.def, this.tagged, this.layout, this.lighting));
-    if (this.bake) this.applyBake(this.bake);
+    if (this.bake) yield* this.applyBake(this.bake);
     this.castersDirty = true;
     if (LevelLighting.pieces !== 'off') {
       const still = this.tagged.filter((t) => !t.dynamic && (t.kind === 'vertex' || t.kind === 'lightmap')).map((t) => t.mesh);
-      this.chunks = new MeshChunks(still, this.quality, LevelLighting.pieces === 'sync');
+      this.chunks = new MeshChunks(this.def.id, still, this.quality, LevelLighting.pieces === 'sync', this.blockers?.walls ?? []);
       this.stats.chunks = this.chunks.stats;
-      if (!this.chunks.stats.meshes) this.chunks = null;
+      this.chunks.onChange = () => { this.piecesNew = true; };
+      if (!this.chunks.size) this.chunks = null;
     }
+    this.watchHidden();
+  }
+
+  /** Walls and doors that hide things from the player. */
+  private occlusion: Occlusion | null = null;
+  private blockers: { walls: readonly OccluderBox[]; doors: readonly DoorBox[] } | null = null;
+
+  /** Before bind(). */
+  setOccluders(walls: readonly OccluderBox[], doors: readonly DoorBox[]): void {
+    this.blockers = { walls, doors };
+  }
+
+  private watchHidden(): void {
+    this.occlusion?.release();
+    this.occlusion = null;
+    if (LevelLighting.pieces === 'off') return;
+    const split = new Set(this.chunks?.sources ?? []);
+    // what spans most of the level is never hidden as a whole
+    const { min, max } = this.layout;
+    const whole = Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]);
+    const still: THREE.Mesh[] = [];
+    const moving: THREE.Mesh[] = [];
+    for (const { mesh, dynamic } of this.tagged) {
+      if (split.has(mesh) || (mesh as unknown as THREE.InstancedMesh).isInstancedMesh || !mesh.frustumCulled || !mesh.geometry.getAttribute('position')) continue;
+      if (dynamic) {
+        for (let o: THREE.Object3D | null = mesh; o; o = o.parent) if (o.name.startsWith('prop:')) { moving.push(mesh); break; }
+        continue;
+      }
+      const g = mesh.geometry;
+      if (!g.boundingSphere) g.computeBoundingSphere();
+      if (g.boundingSphere!.radius * 2 < whole * 0.6) still.push(mesh);
+    }
+    this.occlusion = new Occlusion(this.blockers?.walls ?? [], this.blockers?.doors ?? []);
+    this.occlusion.watch(still, moving);
+    this.stats.occlusion = this.occlusion.stats;
   }
 
   /** Draw static meshes in pieces with levels of detail (render/chunks.ts): in a worker, at once (tests), not at all. */
   static pieces: 'worker' | 'sync' | 'off' = 'worker';
   private chunks: MeshChunks | null = null;
+  /** Meshes were replaced by pieces since the last frame. */
+  private piecesNew = false;
+
+  /** Resolves when the workers have sorted all big meshes into pieces. */
+  get settled(): Promise<void> {
+    return this.chunks?.settled ?? Promise.resolve();
+  }
 
   private castersDirty = true;
 
-  private applyBake(bake: Bake): void {
+  private *applyBake(bake: Bake): Steps {
     const table = new Map(((bake.data.header.meta.table ?? []) as ReceiverSignature[]).map((s) => [s.key, s]));
     const { vtx0, vtx1 } = bake.data;
     const refinedNow = new Set(this.owned.map((o) => o.refined));
     this.stats.matched = 0;
     this.stats.mismatched = [];
     for (const t of this.tagged) {
+      yield;
       const { mesh } = t;
       const first = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
       if (/^decor:merged:blob/.test(mesh.name)) {
@@ -336,9 +435,9 @@ export class LevelLighting {
   /** Give a mesh the baked-light version of its materials (undone by unbind()). */
   private light(mesh: THREE.Mesh, kind: VariantKind, clone: THREE.BufferGeometry | null = null): void {
     const glow = mesh.userData.giEmissive as [number, number, number] | undefined;
-    const vary = (m: THREE.Material): THREE.Material => {
+    const vary = (m: THREE.Material, side?: THREE.Side): THREE.Material => {
       if (!isLit(m)) return m;
-      const o: VariantOptions = {};
+      const o: VariantOptions = side === undefined ? {} : { side };
       if (mesh.name === 'static:lightPanel' && glow) {
         o.emissive = new THREE.Color(glow[0], glow[1], glow[2]);
         o.emissiveIntensity = 1;
@@ -346,15 +445,31 @@ export class LevelLighting {
       return variantOf(m, kind, o);
     };
     const material = mesh.material;
-    const variant = Array.isArray(material) ? material.map(vary) : vary(material);
-    this.bound.push({ mesh, geometry: mesh.geometry, clone, material, variant, receiveShadow: mesh.receiveShadow });
+    // Two-sided glass is drawn back faces first. three does that by switching the material and looking its program up again
+    // twice per draw and frame; two meshes, one per side, look the same and cost nothing extra.
+    const glass = !Array.isArray(material) && isLit(material) && material.transparent && material.side === THREE.DoubleSide && !material.forceSinglePass;
+    const variant = Array.isArray(material) ? material.map((m) => vary(m)) : vary(material, glass ? THREE.BackSide : undefined);
+    const b: Bound = { mesh, geometry: mesh.geometry, clone, material, variant, receiveShadow: mesh.receiveShadow, front: null };
+    this.bound.push(b);
     if (clone) mesh.geometry = clone;
     mesh.material = variant;
     mesh.receiveShadow = true;
+    if (glass) {
+      const front = (b.front = new THREE.Mesh(mesh.geometry, vary(material, THREE.FrontSide)));
+      front.name = `${mesh.name}:front`;
+      front.renderOrder = mesh.renderOrder;
+      front.receiveShadow = true;
+      front.frustumCulled = mesh.frustumCulled;
+      front.matrixAutoUpdate = false;
+      front.userData.scPiece = true;
+      front.raycast = () => {};
+      mesh.add(front);
+    }
   }
 
   /** Props that join a running level (a solved illusion) after bind(): light them and let them cast. */
   private adoptProps(): void {
+    let joined = false;
     for (const p of this.props) {
       if (this.known.has(p.mesh)) continue;
       this.known.add(p.mesh);
@@ -363,11 +478,14 @@ export class LevelLighting {
         if (this.bake && t.kind === 'volume') this.light(t.mesh, KIND_VOLUME);
       }
       this.castersDirty = true;
+      joined = true;
     }
+    if (joined) this.watchHidden();
   }
 
   private unbind(final = false): void {
     for (const b of this.bound) {
+      b.front?.removeFromParent();
       if (b.clone) {
         if (b.mesh.geometry === b.clone) b.mesh.geometry = b.geometry;
         dropShared(b.clone, final && !b.geometry.userData.shared && !b.geometry.userData.scLight);
@@ -380,8 +498,14 @@ export class LevelLighting {
     this.hidden = [];
   }
 
-  /** Shadow map and reflections. `sun` belongs to the environment; call again when it was replaced. */
-  start(sun: THREE.DirectionalLight, props: readonly OccluderProp[]): void {
+  /** Reflection probes live on the GPU only: capture them again next time (lost context). */
+  static forgetProbes(): void {
+    kept?.probes.dispose();
+    kept = null;
+  }
+
+  /** The sun and its (still empty) shadow map. `sun` belongs to the environment; call again when it was replaced. */
+  sunlight(sun: THREE.DirectionalLight, props: readonly OccluderProp[]): void {
     this.props = props;
     const T = TIERS[this.quality];
     this.shadow?.dispose();
@@ -405,16 +529,38 @@ export class LevelLighting {
     const temporal = qualityProfile(this.quality).post;
     GI.scNoise.value = 0;
     this.scene.onBeforeRender = temporal ? () => { GI.scNoise.value = (GI.scNoise.value + 1) % 61; } : () => {};
+  }
+
+  /** Something to draw with each program of the shadow map and the probes, for building them ahead (render/warm.ts). */
+  warmScene(): THREE.Scene {
+    const scene = this.shadow?.warmScene() ?? new THREE.Scene();
+    const g = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(9), 3));
+    scene.add(new THREE.Mesh(g, probeFilter(TIERS[this.quality].samples)), new THREE.Mesh(g, probeCeiling()));
+    return scene;
+  }
+
+  /** Draw the shadow map for the first time. */
+  *shadows(): Steps {
+    const { shadow } = this;
+    if (!shadow) return;
+    this.castShadows(shadow);
+    yield* shadow.uploads();
     this.syncShadow();
   }
 
   /** Reflection probes: the level must be complete and lit. Instant when they survive from the last load. */
-  capture(): void {
-    if (this.bake) this.captureProbes();
+  *capture(): Steps {
+    if (this.bake) yield* this.captureProbes();
   }
 
   private syncShadow(): void {
     if (!this.shadow) return;
+    this.castShadows(this.shadow);
+    this.shadow.update();
+  }
+
+  /** Tell the shadow map what casts, if that has changed. */
+  private castShadows(shadow: SunShadow): void {
     if (this.castersDirty) {
       this.castersDirty = false;
       this.root.updateMatrixWorld(true);
@@ -429,12 +575,11 @@ export class LevelLighting {
           if (isLit(m) && t.mesh.parent?.name !== 'decor:clockHands') moving.push(t.mesh);
         } else if (t.occluder || m.alphaTest > 0) statics.push(t.mesh);
       }
-      this.shadow.setCasters(statics, moving);
+      shadow.setCasters(statics, moving);
     }
-    this.shadow.update();
   }
 
-  private captureProbes(): void {
+  private *captureProbes(): Steps {
     const T = TIERS[this.quality];
     const key = `${this.def.id}|${this.layout.hash}|${T.probe}`;
     if (kept && kept.key === key) {
@@ -457,35 +602,64 @@ export class LevelLighting {
     for (const o of hide) o.visible = false;
     set.deactivate();
     GI.scOccCount.value = 0;
+    // each face of a probe leaves out what walls hide from it, like the player's view does
+    const before = this.scene.onBeforeRender;
+    const hidden = this.occlusion;
+    if (hidden) {
+      this.scene.onBeforeRender = (...a) => {
+        before.apply(this.scene, a);
+        const camera = a[2] as THREE.PerspectiveCamera;
+        if (camera.isPerspectiveCamera) this.look(camera, T.probe * 2);
+      };
+      Occlusion.begin();
+    }
+    let done = false;
     try {
       this.scene.updateMatrixWorld(true);
-      for (let i = 0; i < set.count; i++) set.capture(i, this.scene, 60);
+      yield;
+      for (let i = 0; i < set.count; i++) yield* set.capture(i, this.scene, 60);
       set.finish();
       set.activate();
       this.probes = set;
       kept = { key, probes: set };
       this.stats.probes = set.count;
+      done = true;
     } catch (err) {
       console.warn('[lighting] reflection probes failed', err);
-      set.dispose();
     } finally {
+      if (!done) set.dispose(); // failed, or another level took over
+      Occlusion.end();
+      this.scene.onBeforeRender = before;
       for (const o of hide) o.visible = true;
     }
     this.stats.probeMs = Math.round(performance.now() - t0);
   }
 
-  /** Switch the tier: call before start(). */
+  /** Switch the tier: call before sunlight(). */
   setQuality(q: Quality): void {
     this.quality = q;
     this.chunks?.setQuality(q);
     setShadowTaps(TIERS[q].taps);
   }
 
+  /** What can this camera see? Draw between Occlusion.begin() and end() with it. */
+  private look(camera: THREE.PerspectiveCamera, height: number): void {
+    const o = this.occlusion;
+    if (!o) return;
+    o.update(camera);
+    this.chunks?.update(camera, height, o.picture);
+  }
+
   /** Before drawing a frame: moving shadows and the props around the camera. */
   update(camera: THREE.PerspectiveCamera): void {
-    if (this.chunks) this.chunks.update(camera, this.renderer.getDrawingBufferSize(this.buffer).y);
+    camera.updateMatrixWorld();
+    if (this.piecesNew) {
+      this.piecesNew = false;
+      this.watchHidden();
+    }
     this.adoptProps();
     for (const p of this.props) p.mesh.updateMatrixWorld();
+    this.look(camera, this.chunks ? this.renderer.getDrawingBufferSize(this.buffer).y : 0);
     if (this.shadow) {
       this.root.updateMatrixWorld();
       this.syncShadow();
@@ -495,6 +669,8 @@ export class LevelLighting {
 
   dispose(): void {
     setBakeReceivers(null);
+    this.occlusion?.release();
+    this.occlusion = null;
     this.chunks?.dispose();
     this.chunks = null;
     this.unbind(true);

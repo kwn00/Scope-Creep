@@ -16,7 +16,7 @@
  * turning foggy.
  */
 import * as THREE from 'three';
-import { makeTarget, passMaterial, targetBytes, type FullScreen } from '../fullscreen';
+import { PassVariants, makeTarget, passMaterial, targetBytes, type FullScreen } from '../fullscreen';
 import { NOISE_GLSL, blueNoiseTexture } from '../noise';
 import type { HazeSettings } from './lighting';
 
@@ -121,15 +121,19 @@ void main() {
     float phase = (1.0 - g * g) / (4.0 * SC_PI * pow(max(1.0 + g * g - 2.0 * g * c, 1e-3), 1.5));
     vec3 sun = uSunColor * phase;
   #endif
+  vec3 room = uAmbient;
   for (int i = 0; i < STEPS; i++) {
     vec3 p = ro + rd * ((float(i) + jit) * ds);
     float sigma = uHaze.x * exp(-max(p.y - uHaze.y, 0.0) * uHaze.z);
-    vec3 L = uAmbient;
     #ifdef USE_VOLUME
-      vec3 vq = (p - uVolMin) * uVolInvSize;
-      vec3 vi = step(vec3(0.0), vq) * step(vq, vec3(1.0));
-      L += textureLod(tVolume, clamp(vq, 0.0, 1.0), 0.0).rgb * (uVolGain * vi.x * vi.y * vi.z);
+      // its cells are half a metre wide: one look-up between two steps serves both
+      if ((i & 1) == 0) {
+        vec3 vq = (p + rd * (0.5 * ds) - uVolMin) * uVolInvSize;
+        vec3 vi = step(vec3(0.0), vq) * step(vq, vec3(1.0));
+        room = uAmbient + textureLod(tVolume, clamp(vq, 0.0, 1.0), 0.0).rgb * (uVolGain * vi.x * vi.y * vi.z);
+      }
     #endif
+    vec3 L = room;
     #ifdef USE_SUN
       vec4 sc = uShadowMatrix * vec4(p, 1.0);
       vec3 s = sc.xyz / sc.w;
@@ -322,10 +326,9 @@ function noiseVolume(): THREE.Data3DTexture {
 export class VolumetricPass {
   private readonly rtA = makeTarget('sc:fog', { linear: false });
   private readonly rtB = makeTarget('sc:fogBlur', { linear: false });
-  private readonly march: THREE.ShaderMaterial;
+  private readonly march: PassVariants;
   private readonly blur: THREE.ShaderMaterial;
   private readonly apply: THREE.ShaderMaterial;
-  private key = '';
   private readonly steps: number;
 
   constructor(steps: number) {
@@ -333,7 +336,7 @@ export class VolumetricPass {
     const tZ = { value: null as THREE.Texture | null };
     const uHalfMap = { value: new THREE.Vector4() };
     const uHalfMax = { value: new THREE.Vector2() };
-    this.march = passMaterial('sc:volumetric', MARCH_FRAG, {
+    this.march = new PassVariants({
       tZ, uHalfMap, uProj: { value: new THREE.Vector4() }, uCamWorld: { value: new THREE.Matrix4() },
       uHaze: { value: new THREE.Vector4() }, uAmbient: { value: new THREE.Color() },
       tShadow: { value: null }, uShadowMatrix: { value: new THREE.Matrix4() }, uSunColor: { value: new THREE.Color() }, uToSun: { value: new THREE.Vector3(0, 1, 0) }, uPhase: { value: new THREE.Vector2(0.4, -0.0008) },
@@ -342,7 +345,7 @@ export class VolumetricPass {
       uConePos: { value: Array.from({ length: MAX_CONES }, () => new THREE.Vector4()) }, uConeDir: { value: Array.from({ length: MAX_CONES }, () => new THREE.Vector4()) },
       uConeColor: { value: Array.from({ length: MAX_CONES }, () => new THREE.Color()) }, uCones: { value: 0 },
       tNoise3: { value: null }, uMist: { value: new THREE.Vector4() }, uMistColor: { value: new THREE.Color() },
-    }, { STEPS: steps });
+    }, (d, u) => passMaterial('sc:volumetric', MARCH_FRAG, u, d));
     this.blur = passMaterial('sc:volumetricBlur', BLUR_FRAG, { tFog: { value: null }, tZ, uDir: { value: new THREE.Vector2(1, 0) }, uHalfMax });
     this.apply = passMaterial('sc:volumetricApply', APPLY_FRAG, { tFog: { value: null }, tZ, tNormal: { value: null }, uHalfMap, uHalfMax }, {}, {
       transparent: true, blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.SrcAlphaFactor,
@@ -382,6 +385,20 @@ export class VolumetricPass {
   }
   private readonly best: Array<{ c: LightCone; w: number }> = [];
 
+  private material(sun: boolean, volume: boolean, cones: boolean, mist: boolean): THREE.ShaderMaterial {
+    const d: Record<string, number> = { STEPS: this.steps };
+    if (sun) d.USE_SUN = 1;
+    if (volume) d.USE_VOLUME = 1;
+    if (cones) d.USE_CONES = 1;
+    if (mist) d.USE_MIST = 1;
+    return this.march.get(d);
+  }
+
+  /** What a level with these features draws with. */
+  materials(sun: boolean, volume: boolean, cones: boolean, mist: boolean): THREE.ShaderMaterial[] {
+    return [this.material(sun, volume, cones, mist), this.blur, this.apply];
+  }
+
   setSize(w: number, h: number): void {
     this.rtA.setSize(w, h);
     this.rtB.setSize(w, h);
@@ -395,17 +412,6 @@ export class VolumetricPass {
     const useVol = !!f.volume;
     const cones = this.pick(f);
     const mist = f.mist && f.mist.density > 0 ? f.mist : null;
-    const key = `${useSun ? 1 : 0}${useVol ? 1 : 0}${f.cones.length ? 1 : 0}${mist ? 1 : 0}`;
-    if (key !== this.key) {
-      this.key = key;
-      const d: Record<string, number> = { STEPS: this.steps };
-      if (useSun) d.USE_SUN = 1;
-      if (useVol) d.USE_VOLUME = 1;
-      if (f.cones.length) d.USE_CONES = 1;
-      if (mist) d.USE_MIST = 1;
-      this.march.defines = d;
-      this.march.needsUpdate = true;
-    }
     const u = this.march.uniforms;
     u.uCones.value = cones;
     if (mist) {
@@ -438,7 +444,7 @@ export class VolumetricPass {
       inv.set(1 / Math.max(inv.x, 1e-3), 1 / Math.max(inv.y, 1e-3), 1 / Math.max(inv.z, 1e-3));
       u.uVolGain.value = f.settings.ambient * (v.scale ?? 1);
     }
-    fs.draw(r, this.march, this.rtA);
+    fs.draw(r, this.material(useSun, useVol, f.cones.length > 0, !!mist), this.rtA);
     const b = this.blur.uniforms;
     b.tFog.value = this.rtA.texture;
     (b.uDir.value as THREE.Vector2).set(1, 0);

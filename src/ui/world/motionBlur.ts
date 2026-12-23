@@ -14,7 +14,8 @@ uniform highp sampler2D tDepth;
 uniform mat4 uToPrev;     // clip space now → clip space of the last frame
 uniform vec4 uHeld;       // uv of the held object, its linear depth, radius (m); radius 0 = none
 uniform vec4 uShot;       // near, far, shutter, longest smear (share of the height)
-uniform vec2 uAspect;     // width / height, projection scale
+uniform vec3 uAspect;     // width / height, projection scale, height in pixels
+uniform float uPhase;     // changes every frame: the temporal filter averages the gaps between the samples away
 float depthAt(vec2 uv) { return textureLod(tDepth, uv, 0.0).r; }
 float linear(float d) { return uShot.x * uShot.y / (uShot.y - d * (uShot.y - uShot.x)); }
 float held(vec2 uv, float z) {
@@ -31,17 +32,20 @@ void main() {
   v *= min(1.0, uShot.w / max(len, 1e-6));
   vec3 c = textureLod(tColor, vUv, 0.0).rgb;
   if (min(len, uShot.w) < 0.0011 || held(vUv, linear(d)) > 0.5) { oColor = vec4(c, 1.0); return; }
-  float j = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
-  vec3 sum = c;
-  float w = 1.0;
-  for (int i = 0; i < 9; i++) {
-    vec2 q = vUv + v * ((float(i) + 0.5 + j) / 9.0 - 0.5);
+  float j = fract(fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) + uPhase) - 0.5;
+  // about one sample for every two pixels: a thin bright bar must not come out as a comb
+  float n = clamp(ceil(min(len, uShot.w) * uAspect.z * 0.5), 5.0, 16.0);
+  vec3 sum = vec3(0.0);
+  float w = 0.0;
+  for (int i = 0; i < 16; i++) {
+    if (float(i) >= n) break;
+    vec2 q = vUv + v * ((float(i) + 0.5 + j) / n - 0.5);
     float ok = 1.0 - held(q, linear(depthAt(q)));
     vec3 s = min(textureLod(tColor, q, 0.0).rgb, vec3(40.0));
     sum += s * ok;
     w += ok;
   }
-  oColor = vec4(sum / w, 1.0);
+  oColor = vec4(w > 0.0 ? sum / w : c, 1.0);
 }`;
 
 const COPY = /* glsl */ `
@@ -61,7 +65,7 @@ export class MotionBlur {
   private readonly out = makeTarget('mb:out');
   private readonly mat = passMaterial('mb:blur', FRAG, {
     tColor: { value: null }, tDepth: { value: null }, uToPrev: { value: new THREE.Matrix4() }, uHeld: { value: new THREE.Vector4() },
-    uShot: { value: new THREE.Vector4() }, uAspect: { value: new THREE.Vector2() },
+    uShot: { value: new THREE.Vector4() }, uAspect: { value: new THREE.Vector3() }, uPhase: { value: 0 },
   });
   private readonly copy = passMaterial('mb:copy', COPY, { tBlur: { value: this.out.texture } }, {}, { transparent: true });
   private readonly cam = new THREE.PerspectiveCamera();
@@ -70,6 +74,7 @@ export class MotionBlur {
   private readonly v = new THREE.Vector3();
   private readonly last = new THREE.Vector3();
   private fresh = true;
+  private frame = 0;
   private time = 0;
   /** What the player holds, set every frame. */
   held: HeldSphere | null = null;
@@ -77,6 +82,8 @@ export class MotionBlur {
   constructor() {
     this.object = screenObject('mb:object', this.copy, 9e5, (r, camera, rt) => this.run(r, camera, rt));
   }
+
+  get materials(): THREE.Material[] { return [this.mat, this.copy]; }
 
   private run(r: THREE.WebGLRenderer, camera: THREE.PerspectiveCamera, rt: THREE.WebGLRenderTarget | null): boolean {
     if (!rt?.depthTexture) return false;
@@ -110,7 +117,9 @@ export class MotionBlur {
     } else h.set(0, 0, 0, 0);
     // half the way of one 60 Hz frame, whatever the real frame rate is
     (u.uShot.value as THREE.Vector4).set(camera.near, camera.far, 0.5 * Math.min(1, 1 / 60 / dt), 0.035);
-    (u.uAspect.value as THREE.Vector2).set(camera.aspect, c.projectionMatrix.elements[5]);
+    (u.uAspect.value as THREE.Vector3).set(camera.aspect, c.projectionMatrix.elements[5], rt.height);
+    this.frame = (this.frame + 1) % 1024;
+    u.uPhase.value = (this.frame * 0.6180339887) % 1;
     u.tColor.value = rt.texture;
     u.tDepth.value = rt.depthTexture;
     this.fs.draw(r, this.mat, this.out);

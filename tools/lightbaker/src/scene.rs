@@ -259,6 +259,10 @@ impl Scene {
             if mesh.nrm.len() != nv || mesh.mat.len() != mesh.idx.len() {
                 return Err(format!("mesh {}: array sizes disagree", mesh.name));
             }
+            let bad = mesh.pos.iter().chain(&mesh.nrm).filter(|v| !v.is_finite()).count() + mesh.uv1.iter().filter(|u| !u[0].is_finite() || !u[1].is_finite()).count();
+            if bad > 0 {
+                return Err(format!("mesh {}: {bad} vertices without a valid position, normal or lightmap coordinate", mesh.name));
+            }
             if role == Role::Lightmap && mesh.uv1.len() != nv {
                 return Err(format!("mesh {}: lightmap role without uv1", mesh.name));
             }

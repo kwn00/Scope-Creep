@@ -10,6 +10,7 @@ import { available, requestSet } from '../../art/pbr/library';
 import { registerPreloader } from '../../assets';
 import { tx } from '../../i18n';
 import type { LevelDef, SignDef, SignMount } from '../../types';
+import { run, type Steps } from '../../render/slices';
 import { DEG } from '../util';
 import { Mesher, type V3 } from './kit';
 import { elementMap, StaticModel } from './look';
@@ -94,11 +95,15 @@ class SignBoard {
   }
 
   ensure(): void {
-    if (this.dirty) this.build();
+    run(this.steps());
+  }
+
+  *steps(): Steps {
+    if (this.dirty) yield* this.build();
     this.made?.model.ensure();
   }
 
-  private build(): void {
+  private *build(): Steps {
     this.dirty = false;
     this.clear();
     const all: Array<{ e: SignElement; m: SignModel; first: number }> = [];
@@ -113,10 +118,12 @@ class SignBoard {
       key += JSON.stringify(input);
       all.push({ e, m, first: sheets.length });
       sheets.push(...m.sheets);
+      yield;
     }
     if (painted?.key !== key) {
+      const atlas = yield* SignAtlas.steps(sheets);
       painted?.atlas.dispose();
-      painted = { key, atlas: new SignAtlas(sheets) };
+      painted = { key, atlas };
     }
     const { atlas } = painted;
     if (!atlas.texture) return;
@@ -125,6 +132,7 @@ class SignBoard {
     mats.use(k);
     for (const { e, m, first } of all) {
       k.at(e.seat, [0, (e.def.rotY ?? 0) * DEG, 0], () => m.build(k, atlas.uv.slice(first, first + m.sheets.length)));
+      yield;
     }
     this.made = { model: new StaticModel(this.root, k, new THREE.Matrix4()), mats };
   }
@@ -156,6 +164,10 @@ export class SignElement implements GameElement {
 
   prime(): void {
     this.board.ensure();
+  }
+
+  primeSteps(): Steps {
+    return this.board.steps();
   }
 
   dispose(): void {

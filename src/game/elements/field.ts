@@ -6,10 +6,13 @@
  * Look: a sheet of plasma held between two projector rails. The slab is shaded as three layers behind each other
  * (cells in front, flowing charge in the middle, cells behind), found by following the view ray through its
  * thickness, so it has depth from every angle. Rings run out from whoever walks through and glow round the props
- * that lean on it. It stays see-through: what is behind loses only a few per cent of its light.
+ * that lean on it. What it refuses, it answers with amber that runs out from the place where the thing touched it.
+ * It stays see-through: what is behind loses only a few per cent of its light.
  */
 import * as THREE from 'three';
 import { CONFIG } from '../../config';
+import { liveLamp } from '../../render/gbuffer';
+import { addsLight } from '../../render/tonemap';
 import type { FieldDef, Txt } from '../../types';
 import { RAPIER, GROUPS } from '../physics';
 import { getMaterialQuality } from '../../art/materials';
@@ -46,7 +49,7 @@ void main() {
 /** Premultiplied output: rgb is emission, alpha the little light the sheet takes away. HQ = 0: tier low. */
 const FRAG = /* glsl */ `
 uniform float uTime;
-uniform float uFlash;
+uniform vec4 uRefuse;             // u, v, age (s), strength
 uniform vec3 uHalf;
 uniform vec3 uThin;               // unit vector across the sheet
 uniform vec4 uRipple[ ${RIPPLES} ];   // u, v, age, strength
@@ -81,6 +84,7 @@ void main() {
   float faceOn = step( 0.5, abs( dot( N, uThin ) ) );
   vec2 p = inPlane( vLocal );
   vec2 slant = inPlane( D ) / max( across, 0.12 );   // shift per metre of depth
+  float calmNear = smoothstep( 0.2, 1.8, distance( vWorld, cameraPosition ) );   // whoever stands in it is not blinded
 #if HQ
   // rings that run outwards bend the pattern and light it up
   float wave = 0.0;
@@ -121,7 +125,8 @@ void main() {
   vec3 h1 = hexGrid( ( p + slant * thick * 2.0 ) * 3.3 + 0.5 );
   float line1 = ( 1.0 - smoothstep( 0.0, 0.02 + fwidth( h1.x ) * 1.5, h1.x ) ) * far;
   // cells that fire now and then
-  float id = hash( h0.yz );
+  // (cell centres sit on a half grid: rounded, or the noise of the arithmetic makes every pixel its own cell)
+  float id = hash( floor( h0.yz * vec2( 2.0, 1.1547005 ) + 0.5 ) );
   float fire = smoothstep( 0.988, 1.0, sin( uTime * ( 0.45 + id * 0.7 ) + id * 61.0 ) ) * smoothstep( 0.0, 0.12, h0.x );
   // brightest at the rails it comes from
   float dy = half2.y - abs( mid.y );
@@ -134,7 +139,7 @@ void main() {
   vec3 col = LINE * lit * 1.05
            + BODY * ( 0.022 + 0.11 * vein + 0.07 * streak + 0.72 * rail + 0.30 * rim + 0.34 * graze + 0.30 * fire )
            + LINE * ( 0.34 * rail * rail + 0.35 * fire * glow0 );
-  col += ( LINE * ( 0.28 + 1.5 * line0 ) + BODY * 0.8 ) * ( wave + touch * 0.8 );
+  col += ( LINE * ( 0.28 + 1.5 * line0 ) + BODY * 0.8 ) * ( wave * mix( 0.35, 1.0, calmNear ) + touch * 0.6 );
   col *= mix( 0.6, 1.0, fade );
   float a = 0.035 + 0.05 * line0 + 0.10 * graze + 0.12 * rail + 0.05 * vein + 0.12 * min( wave + touch, 1.0 );
 #else
@@ -152,11 +157,20 @@ void main() {
   // the narrow faces of the slab only close it
   col = mix( BODY * 0.25 + LINE * 0.25, col, faceOn );
   a = mix( 0.1, a, faceOn );
-  // refused: the whole sheet turns amber for a moment
-  // (the hue goes first and all the way: half amber, half blue would be pink)
-  float refused = smoothstep( 0.0, 0.3, uFlash );
-  col = mix( col, vec3( 1.0, 0.25, 0.012 ) * ( 0.10 + 2.4 * dot( col, vec3( 0.4 ) ) ) * ( 0.55 + 0.6 * uFlash ), refused );
-  gl_FragColor = vec4( col, clamp( a + refused * 0.34, 0.0, 0.6 ) );
+  // refused: amber runs out from the place that was touched and dies out behind its front
+  if ( uRefuse.w > 0.0 ) {
+    float l = length( p - uRefuse.xy );
+    float d = l - uRefuse.z * 5.2;
+    float in_ = smoothstep( 0.12, -0.1, d );
+    float front = exp( - d * d / 0.018 );
+    float r = uRefuse.w * ( in_ * exp( - l * 0.34 ) + front * 0.8 ) * faceOn;
+    r *= mix( 0.3, 1.0, calmNear );
+    // blue goes out before amber comes up: half of each would be pink
+    float lum = dot( col, vec3( 0.4 ) );
+    col = col * max( 0.0, 1.0 - 2.2 * r ) + vec3( 1.0, 0.24, 0.012 ) * ( 0.05 + 1.5 * lum + 0.9 * front * uRefuse.w ) * smoothstep( 0.25, 0.8, r );
+    a += 0.12 * min( r, 1.0 );
+  }
+  gl_FragColor = vec4( col, clamp( a, 0.0, 0.6 ) );
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }
@@ -169,7 +183,7 @@ export class FieldElement implements GameElement {
   private readonly mat: THREE.ShaderMaterial;
   private readonly min: THREE.Vector3;
   private readonly max: THREE.Vector3;
-  private flash = 0;
+  private readonly refuse = new THREE.Vector4(0, 0, 9, 0);
   private slotMat: THREE.MeshBasicMaterial | null = null;
   private model: StaticModel | null = null;
   /** The sheet runs along X (thin in Z) or along Z. */
@@ -192,13 +206,13 @@ export class FieldElement implements GameElement {
     this.min = new THREE.Vector3(x - sx / 2 - r, y - sy / 2 - r, z - sz / 2 - r);
     this.max = new THREE.Vector3(x + sx / 2 + r, y + sy / 2 + r, z + sz / 2 + r);
     this.alongX = sx >= sz;
-    this.mat = ctx.bin.add(new THREE.ShaderMaterial({
+    this.mat = ctx.bin.add(addsLight(new THREE.ShaderMaterial({
       vertexShader: VERT,
       fragmentShader: FRAG,
       defines: { HQ: getMaterialQuality() === 'low' ? 0 : 1 },
       uniforms: {
         uTime: { value: 0 },
-        uFlash: { value: 0 },
+        uRefuse: { value: this.refuse },
         uHalf: { value: new THREE.Vector3(sx / 2, sy / 2, sz / 2) },
         uThin: { value: new THREE.Vector3(this.alongX ? 0 : 1, 0, this.alongX ? 1 : 0) },
         uRipple: { value: this.ripples },
@@ -206,14 +220,9 @@ export class FieldElement implements GameElement {
       },
       transparent: true,
       depthWrite: false,
-      blending: THREE.CustomBlending,
-      blendSrc: THREE.OneFactor,
-      blendDst: THREE.OneMinusSrcAlphaFactor,
-      blendSrcAlpha: THREE.ZeroFactor,
-      blendDstAlpha: THREE.OneFactor,
       // front faces only: the depth is in the shader
       side: THREE.FrontSide,
-    }));
+    }), true));
     const geo = ctx.bin.add(new THREE.BoxGeometry(sx, sy, sz));
     const mesh = new THREE.Mesh(geo, this.mat);
     mesh.name = `field:${def.id}`;
@@ -267,7 +276,7 @@ export class FieldElement implements GameElement {
         });
       });
     }
-    this.slotMat = ctx.bin.add(new THREE.MeshBasicMaterial({ color: SLOT.clone() }));
+    this.slotMat = ctx.bin.add(liveLamp(new THREE.MeshBasicMaterial({ color: SLOT.clone() })));
     const sm = new THREE.Mesh(ctx.bin.add(slots.geometry('slot')!), this.slotMat);
     sm.name = 'barrier-slots';
     sm.userData.giEmissive = SLOT_BAKE;
@@ -284,11 +293,13 @@ export class FieldElement implements GameElement {
     const f = this.ctx.player.feet;
     const cy = f.y + PLAYER_CENTER;
     if (f.x > this.min.x && f.x < this.max.x && f.z > this.min.z && f.z < this.max.z && cy > this.min.y && cy < this.max.y) {
+      const at = this.ctx.grab.held.mesh.position;
+      const [px, py, pz] = this.def.pos;
+      this.refuse.set(this.alongX ? at.x - px : at.z - pz, at.y - py, 0, 1);
+      this.poke(at.x, at.y, at.z, 1.3);
       this.ctx.grab.reject();
       this.ctx.audio.play('fieldReject');
       this.ctx.ui.toast(MSG_REJECT, { kind: 'warn', ms: 2800 });
-      this.flash = 1;
-      this.poke(f.x, cy + 0.2, f.z);
     }
   }
 
@@ -337,7 +348,8 @@ export class FieldElement implements GameElement {
   }
 
   render(dt: number, time: number): void {
-    this.flash = Math.max(0, this.flash - dt * 2.5);
+    this.refuse.z += dt;
+    this.refuse.w = Math.max(0, 1 - this.refuse.z / 0.75);
     for (const r of this.ripples) {
       r.z += dt;
       if (r.z > 2.2) r.w = 0;
@@ -349,8 +361,8 @@ export class FieldElement implements GameElement {
       this.mat.needsUpdate = true;
     }
     this.mat.uniforms.uTime.value = time;
-    this.mat.uniforms.uFlash.value = this.flash;
-    if (this.slotMat) this.slotMat.color.copy(SLOT).multiplyScalar(0.94 + 0.06 * Math.sin(time * 3.3) + this.flash * 0.5);
+    // the rails draw more current while it answers
+    if (this.slotMat) this.slotMat.color.copy(SLOT).multiplyScalar(0.94 + 0.06 * Math.sin(time * 3.3) + this.refuse.w * 0.8);
   }
 
   dispose(): void {

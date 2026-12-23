@@ -27,6 +27,9 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '../..');
 const PUB = path.join(ROOT, 'public');
 const args = process.argv.slice(2);
+/** A misspelt option (or --help) must not start an hour of work. */
+const odd = args.find((a) => a.startsWith('--') && !['at', 'hero', 'only', 'out', 'publish', 'q', 'quality', 'steps', 'threads'].includes(a.slice(2)));
+if (odd) { console.error(`unknown option ${odd}: the options are explained at the head of this script`); process.exit(2); }
 const has = (n) => args.includes(n);
 const opt = (n, d) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : d; };
 const id = args[0];

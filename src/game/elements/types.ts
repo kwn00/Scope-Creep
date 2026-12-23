@@ -1,3 +1,4 @@
+import type { Steps } from '../../render/slices';
 import type * as THREE from 'three';
 import type { AudioEngine, UIController } from '../../types';
 import type { RAPIER } from '../physics';
@@ -57,6 +58,8 @@ export interface GameElement {
   readonly phase: Phase;
   /** Called once after the level is built: set the initial state silently (no sfx / toasts). */
   prime?(): void;
+  /** prime() in steps, for elements whose first one takes long. */
+  primeSteps?(): Steps;
   /** Fixed-step update (after world.step()). */
   update?(dt: number): void;
   /** Per render frame (animations, visuals). `time` = seconds since level load (render clock). */

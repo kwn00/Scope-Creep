@@ -94,7 +94,8 @@ function pendant(c: ArchCtx, d: Def<'pendants'>, [px, pz]: readonly [number, num
       const R = size / 2, h = size * 0.42;
       const shell: V2[] = arc(0, 0, R, 2, 84, 9, h);
       lathe(body, f, shell, 32, { bevel: 0, smooth: 60 });
-      lathe(c.pen('paint#efe6d6'), f, shell.map(([x, z]): V2 => [x - 0.004, z - 0.004]).reverse(), 32, { bevel: 0, smooth: 60 });
+      // white enamel a hand's breadth from the bulb: it shines by itself (no light of its own in the bake), or its few vertices show
+      lathe(c.glow({ ...g, look: 1.15 }, 1.15, '#ffe9c6', 'enamel'), f, shell.map(([x, z]): V2 => [Math.max(0, x - 0.006 - 0.012 * (z / h)), z - 0.004 - 0.016 * (z / h)]).reverse(), 32, { bevel: 0, smooth: 60 });
       lathe(body, f, [[R - 0.006, 0.004], [R + 0.003, 0], [R + 0.003, 0.012]], 32);
       lathe(body, moved(f, 0, 0, h - 0.004), [[0.045, 0], [0.04, 0.05], [0.018, 0.075], [0, 0.078]], 18);
       ball(c.glow(g, 8, '#ffe0b0'), moved(f, 0, 0, h * 0.45), R * 0.22, 14);

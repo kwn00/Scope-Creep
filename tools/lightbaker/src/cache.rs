@@ -219,6 +219,10 @@ impl Cache {
                     if let Some((l, _, _)) = tracer.emitter(o, g, s[0], sobol2(i, seed ^ 0x22), 1.0 / ratio) {
                         e += l;
                     }
+                    let s = sobol2(i, seed ^ 0x44);
+                    if let Some((l, _, _)) = tracer.lamp(o, g, s[0], sobol2(i, seed ^ 0x55)) {
+                        e += l;
+                    }
                 }
                 l0 += e / (light_samples.max(1) as f32 * std::f32::consts::PI);
                 let ns = 32;

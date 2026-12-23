@@ -10,7 +10,7 @@
  * light, emissive surfaces or transparent objects.
  */
 import * as THREE from 'three';
-import { makeTarget, passMaterial, targetBytes, type FullScreen } from '../fullscreen';
+import { PassVariants, makeTarget, passMaterial, targetBytes, type FullScreen } from '../fullscreen';
 import { NOISE_GLSL, blueNoiseTexture } from '../noise';
 
 const AO_FRAG = /* glsl */ `
@@ -169,7 +169,8 @@ export interface AOSettings {
 export class AOPass {
   private readonly rtA = makeTarget('sc:ao', { type: THREE.UnsignedByteType, format: THREE.RGFormat, linear: false });
   private readonly rtB = makeTarget('sc:aoBlur', { type: THREE.UnsignedByteType, format: THREE.RGFormat, linear: false });
-  private readonly ao: THREE.ShaderMaterial;
+  private readonly ao: PassVariants;
+  private readonly contact: boolean;
   private readonly blur: THREE.ShaderMaterial;
   private slices: number;
   private steps: number;
@@ -177,6 +178,7 @@ export class AOPass {
   constructor(slices: number, steps: number, contact: boolean) {
     this.slices = slices;
     this.steps = steps;
+    this.contact = contact;
     const shared = {
       tZ: { value: null as THREE.Texture | null },
       tN: { value: null as THREE.Texture | null },
@@ -184,12 +186,12 @@ export class AOPass {
       uHalfMap: { value: new THREE.Vector4() },
       uHalfMax: { value: new THREE.Vector2() },
     };
-    this.ao = passMaterial('sc:ao', AO_FRAG, {
+    this.ao = new PassVariants({
       ...shared,
       tNoise: { value: blueNoiseTexture() }, uNoisePhase: { value: new THREE.Vector2() },
       uRadius: { value: 0.6 }, uPxPerMeter: { value: 500 }, uThin: { value: 0.1 }, uPower: { value: 1.5 }, uFade: { value: new THREE.Vector2(40, 90) },
       uSun: { value: new THREE.Vector4() }, uP: { value: new THREE.Vector4() }, uUvToHalf: { value: new THREE.Vector2() },
-    }, contact ? { SLICES: slices, STEPS: steps, CONTACT: 1 } : { SLICES: slices, STEPS: steps });
+    }, (d, u) => passMaterial('sc:ao', AO_FRAG, u, d));
     this.blur = passMaterial('sc:aoBlur', BLUR_FRAG, { ...shared, tAO: { value: null }, uDir: { value: new THREE.Vector2(1, 0) } });
   }
 
@@ -199,12 +201,17 @@ export class AOPass {
   get samples(): number { return this.slices * this.steps * 2; }
 
   setQuality(slices: number, steps: number): void {
-    if (slices === this.slices && steps === this.steps) return;
     this.slices = slices;
     this.steps = steps;
-    this.ao.defines.SLICES = slices;
-    this.ao.defines.STEPS = steps;
-    this.ao.needsUpdate = true;
+  }
+
+  /** The version with so many slices and steps, and the blur. */
+  materials(slices: number, steps: number): THREE.ShaderMaterial[] {
+    return [this.material(slices, steps), this.blur];
+  }
+
+  private material(slices: number, steps: number): THREE.ShaderMaterial {
+    return this.ao.get(this.contact ? { SLICES: slices, STEPS: steps, CONTACT: 1 } : { SLICES: slices, STEPS: steps });
   }
 
   configure(s: AOSettings, fade: THREE.Vector2): void {
@@ -233,7 +240,7 @@ export class AOPass {
     (u.uSun.value as THREE.Vector4).copy(sun);
     (u.uP.value as THREE.Vector4).set(projection.elements[0], p5, projection.elements[8], projection.elements[9]);
     (u.uUvToHalf.value as THREE.Vector2).set(fullW / 2, fullH / 2);
-    fs.draw(r, this.ao, this.rtA);
+    fs.draw(r, this.material(this.slices, this.steps), this.rtA);
     const b = this.blur.uniforms;
     b.tAO.value = this.rtA.texture;
     (b.uDir.value as THREE.Vector2).set(1, 0);

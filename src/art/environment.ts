@@ -140,6 +140,12 @@ const SUN_DISTANCE = 60;
 /** PMREM'd RoomEnvironment cached per renderer (generation costs a few ms; reused across levels). */
 const envCache = new WeakMap<THREE.WebGLRenderer, THREE.Texture>();
 
+/** Drop the cached picture (its GPU context is gone). */
+export function forgetEnvironment(renderer: THREE.WebGLRenderer): void {
+  envCache.get(renderer)?.dispose();
+  envCache.delete(renderer);
+}
+
 function roomEnvironment(renderer: THREE.WebGLRenderer): THREE.Texture {
   let tex = envCache.get(renderer);
   if (!tex) {

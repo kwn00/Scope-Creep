@@ -10,7 +10,8 @@ import { slotMaterial, slotTextureSets, type DecorSlot } from '../src/art/decor/
 import { addPatch, copyPatches } from '../src/art/pbr/gpu';
 import { SET_IDS, setInfo } from '../src/art/pbr/library';
 import { bindSurface, SurfaceMaterial, unbindSurface } from '../src/art/pbr/surface';
-import { getMaterial, levelTextureSets } from '../src/art/materials';
+import { getMaterial, levelTextureSets, materialTextureSets } from '../src/art/materials';
+import { detailTextureSets, generateDetail } from '../src/game/detail';
 import { DEV_LEVELS, LEVELS } from '../src/levels';
 import type { MaterialName } from '../src/types';
 
@@ -66,6 +67,20 @@ describe('levels', () => {
       const sets = levelTextureSets(l.level);
       expect(sets.length).toBeGreaterThan(2);
       for (const id of sets) expect(SET_IDS, l.level.id).toContain(id);
+    }
+  });
+});
+
+describe('automatic detail', () => {
+  it('announces the sets of what it builds, and no others', () => {
+    for (const { level } of LEVELS) {
+      const built = new Set(Object.keys(generateDetail(level, 'high').B.summary()).map((k) => k.split('+')[0]));
+      const sets = detailTextureSets(level);
+      for (const [key, material] of [['frame', 'trim'], ['steel', 'metal'], ['wood', 'wood'], ['concrete', 'concrete']] as const) {
+        const own = materialTextureSets([material]);
+        if (built.has(key)) for (const id of own) expect(sets, `${level.id} ${key}`).toContain(id);
+      }
+      expect(sets.includes('wood' as never), level.id).toBe(built.has('wood'));
     }
   });
 });

@@ -81,7 +81,8 @@ of our path-traced reference / Cycles 0.998 and 1.003; mean of the baked view / 
 
 1. `bvh.rs`: SAH BVH, 8 children per node, 8 triangles per leaf test. Glass and leaves are collected on the way
    (`Filters`), so shadow rays through several panes need one traversal.
-2. `lights.rs`: light tree over all emitting triangles, portals, panes with open sky behind them and lamps;
+2. `lights.rs`: light tree over all emitting triangles, portals, panes with open sky behind them and `rect` lamps; point lights and
+   spots beside it, each weighed exactly for the receiver, so lamps that point elsewhere waste nothing;
    picks an emitter by its power, distance and orientation as seen from the receiver.
 3. `cache.rs`: radiosity cache. Surfaces are divided into cells (hash of position and normal, 15–50 cm). Each
    cell shoots its hemisphere once and remembers which cells it saw; all bounces are then a few cheap

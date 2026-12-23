@@ -19,8 +19,9 @@
  *  - ultra:  + rounder geometry (16 segments), extra diffuser cones, pipe flanges.
  */
 import * as THREE from 'three';
-import type { LevelDef, Quality } from '../../types';
-import { buildArch, solveArch } from '../arch';
+import { addSetProvider, materialTextureSets } from '../../art/materials';
+import type { LevelDef, MaterialName, Quality } from '../../types';
+import { buildArch, solveArch, solveArchAhead } from '../arch';
 import { analyzeLevel } from './analyze';
 import { buildCeilings } from './ceiling';
 import { type Ctx, makeCtx, qualityCfg } from './ctx';
@@ -58,6 +59,32 @@ export function generateDetail(def: LevelDef, quality: Quality): Ctx {
   return ctx;
 }
 
+/** Level materials the detail is made of (materials.ts). */
+const LEVEL_MATERIAL: Record<string, MaterialName | undefined> = { frame: 'trim', steel: 'metal', wood: 'wood', concrete: 'concrete' };
+
+/** Worked out while the level's files are on their way, used when it is built. */
+let ahead: { def: LevelDef; ctx: Ctx } | null = null;
+
+/** Texture sets the detail of a level needs. Only making it tells: designed windows have no wooden board, a basement has concrete ones. */
+export function detailTextureSets(def: LevelDef): ReturnType<typeof materialTextureSets> {
+  const ctx = generateDetail(def, 'high');
+  ahead = { def, ctx };
+  const names = new Set<MaterialName>();
+  for (const key of Object.keys(ctx.B.summary())) {
+    const n = LEVEL_MATERIAL[key.split('+')[0]];
+    if (n) names.add(n);
+  }
+  return materialTextureSets(names);
+}
+addSetProvider(async (def) => {
+  await solveArchAhead(def);
+  try {
+    return detailTextureSets(def);
+  } catch {
+    return materialTextureSets(['wood']); // buildDetail() will say what is wrong
+  }
+});
+
 export function buildDetail(def: LevelDef, quality: Quality): DetailHandle {
   const t0 = performance.now();
   const group = new THREE.Group();
@@ -66,7 +93,8 @@ export function buildDetail(def: LevelDef, quality: Quality): DetailHandle {
   let stats: DetailStats | undefined;
   const arch = buildArch(def);
   try {
-    const ctx = generateDetail(def, quality);
+    const ctx = ahead?.def === def && quality === 'high' ? ahead.ctx : generateDetail(def, quality);
+    if (ahead?.def === def) ahead = null; // building it uses it up
     ctx.B.build(group, owned);
     stats = {
       ms: Math.round((performance.now() - t0) * 10) / 10,

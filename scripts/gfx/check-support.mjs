@@ -18,6 +18,9 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const args = process.argv.slice(2);
+/** A misspelt option (or --help) must not start an hour of work. */
+const odd = args.find((a) => a.startsWith('--') && !['all', 'dist', 'gap', 'levels', 'out'].includes(a.slice(2)));
+if (odd) { console.error(`unknown option ${odd}: the options are explained at the head of this script`); process.exit(2); }
 const opt = (n, d) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : d; };
 const DIST = path.resolve(opt('--dist', path.join(ROOT, 'dist')));
 const GAP = Number(opt('--gap', '0.02'));

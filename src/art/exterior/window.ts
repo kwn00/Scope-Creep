@@ -66,13 +66,18 @@ function track(m: THREE.ShaderMaterial): THREE.ShaderMaterial {
 }
 const SHARED = (): Record<string, THREE.IUniform> => ({ ...WINDOW_U, ...ATMO });
 
+/** 1 = nothing in the level opens to the outside: whatever shows the backdrop is a crack between two pieces. */
+const uSealed = { value: 0 };
+/** A sealed level keeps the sky out of its cracks. (Windows paint their own view, they do not need the backdrop.) */
+export function sealBackdrop(sealed: boolean): void { uSealed.value = sealed ? 1 : 0; }
+
 let backdrop: THREE.Mesh | null = null;
 /** Fills whatever no surface covers: the outside as seen through real glass and open roofs. */
 export function backdropMesh(): THREE.Mesh {
   if (backdrop) return backdrop;
   const m = track(new THREE.ShaderMaterial({
     name: 'sc:backdrop',
-    uniforms: SHARED(),
+    uniforms: { ...SHARED(), uSealed },
     vertexShader: /* glsl */ `
       varying vec3 vDir;
       void main() {
@@ -83,11 +88,17 @@ export function backdropMesh(): THREE.Mesh {
       }`,
     fragmentShader: /* glsl */ `
       uniform float uWinExposure;
+      uniform float uSealed;
       varying vec3 vDir;
       ${ATMO_PARS}
       ${OUTSIDE_PARS}
       void main() {
-        gl_FragColor = vec4(outside(cameraPosition, normalize(vDir)) * uWinExposure, 1.0);
+        vec3 V = normalize(vDir);
+        gl_FragColor = vec4(uSealed > 0.5 ? vec3(0.0) : outside(cameraPosition, V) * uWinExposure, 1.0);
+        outsideMotion(V);
+        #ifdef SC_GBUFFER
+          sc_gNormal.y = uSealed; // the lighting pass closes the crack
+        #endif
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }`,
@@ -169,9 +180,7 @@ export function makeWindowMaterial(): THREE.ShaderMaterial {
           col = col * (1.0 - F) + uReflect * F * 0.5;
         }
         gl_FragColor = vec4(col, 1.0);
-        #ifdef SC_GBUFFER
-          sc_gNormal.z = -2.0; // for the temporal filter: this moves like something far away
-        #endif
+        outsideMotion(V);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }`,

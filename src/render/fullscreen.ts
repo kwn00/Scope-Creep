@@ -22,6 +22,8 @@ ${OCT_GLSL}
 float scLum(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 /** View-space position from uv and linear view depth (proj = see projInfo()). */
 vec3 scViewPos(vec2 uv, float z, vec4 proj) { return vec3((uv * proj.xy + proj.zw) * z, -z); }
+/** The temporal resolve stores c / (1 + luminance) of the exposed colour: back to the exposed colour. */
+vec3 scResolved(vec3 c) { return c / max(1.0 - scLum(c), 0.0025); }
 `;
 
 export function passMaterial(name: string, fragment: string, uniforms: Uniforms, defines: Record<string, number | string> = {}, extra: THREE.ShaderMaterialParameters = {}): THREE.ShaderMaterial {
@@ -39,6 +41,34 @@ export function passMaterial(name: string, fragment: string, uniforms: Uniforms,
     fog: false,
     ...extra,
   });
+}
+
+/**
+ * One pass in several versions (features on and off): a material per set of defines, all with the same uniforms. Changing
+ * the defines of one material instead would throw its program away and compile it again in the middle of a frame.
+ */
+export class PassVariants {
+  private readonly made = new Map<string, THREE.ShaderMaterial>();
+  private readonly make: (defines: Record<string, number>) => THREE.ShaderMaterial;
+  readonly uniforms: Uniforms;
+
+  constructor(uniforms: Uniforms, make: (defines: Record<string, number>, uniforms: Uniforms) => THREE.ShaderMaterial) {
+    this.uniforms = uniforms;
+    this.make = (d) => make(d, uniforms);
+  }
+
+  get(defines: Record<string, number>): THREE.ShaderMaterial {
+    let key = '';
+    for (const k in defines) key += `${k}=${defines[k]};`;
+    let m = this.made.get(key);
+    if (!m) this.made.set(key, (m = this.make(defines)));
+    return m;
+  }
+
+  dispose(): void {
+    for (const m of this.made.values()) m.dispose();
+    this.made.clear();
+  }
 }
 
 export interface TargetOptions {

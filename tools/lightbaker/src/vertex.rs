@@ -258,6 +258,7 @@ pub fn bake(scene: &Scene, w: &World, tr: &Tracer, vol: &Volume, cfg: &VertexCfg
     log(format!("{} vertices in {} groups, {} buried, {:.0} spp", verts.len(), ng, out.invalid, val.iter().map(|v| v.0.samples as f64).sum::<f64>() / ng as f64));
 
     // buried vertices take the light of their mesh neighbours, then of the volume
+    let mut calmed = 0;
     let near = |g: usize| &edges[edge_s[g] as usize..edge_s[g + 1] as usize];
     let mut open: Vec<usize> = (0..ng).filter(|&g| !val[g].1).collect();
     for _ in 0..24 {
@@ -289,6 +290,47 @@ pub fn bake(scene: &Scene, w: &World, tr: &Tracer, vol: &Volume, cfg: &VertexCfg
     for &g in &open {
         let (l0, d) = vol.sample(groups[g].p + groups[g].n * 0.1);
         val[g] = (Value { l0: l0 * (1.0 + 1.2 * d.dot(groups[g].n)).max(0.1), dir: d, var: 0.0, samples: 0 }, true);
+    }
+
+    // a single vertex brighter or darker than everything around it on the same surface is chance, and shows as a smudge the
+    // size of its triangles: bring it back to its neighbours
+    if cfg.smooth {
+        for _ in 0..2 {
+            let next: Vec<Option<Value>> = (0..ng)
+                .into_par_iter()
+                .with_min_len(256)
+                .map(|g| {
+                    let gr = &groups[g];
+                    let v = &val[g].0;
+                    let (mut lo, mut hi, mut k) = (f32::INFINITY, 0.0f32, 0);
+                    for e in near(g) {
+                        let q = &groups[e.1 as usize];
+                        if q.n.dot(gr.n) > 0.95 && (q.p - gr.p).len() < 0.8 {
+                            let l = val[e.1 as usize].0.l0.lum();
+                            lo = lo.min(l);
+                            hi = hi.max(l);
+                            k += 1;
+                        }
+                    }
+                    let l = v.l0.lum();
+                    if k < 4 || !(l > 0.0) {
+                        return None;
+                    }
+                    let to = l.max(lo * 0.9).min(hi * 1.1);
+                    if (to - l).abs() < 0.02 * l {
+                        return None;
+                    }
+                    Some(Value { l0: v.l0 * (to / l), var: v.var * (to / l).powi(2), ..*v })
+                })
+                .collect();
+            for (g, v) in next.into_iter().enumerate() {
+                if let Some(v) = v {
+                    val[g].0 = v;
+                    calmed += 1;
+                }
+            }
+        }
+        log(format!("{calmed} odd vertices brought back to their neighbours"));
     }
 
     // residual noise: average neighbours that are statistically the same and face the same way

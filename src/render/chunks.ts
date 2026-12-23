@@ -3,45 +3,53 @@
  *
  * Levels merge everything of one material into one mesh, which is good for draw calls but means that all of it
  * is drawn whenever any of it is visible: `low` used to push the same million triangles as `ultra`. Here the
- * triangles of such a mesh are sorted into compact pieces (a k-d split, 4–12 k triangles), each piece becomes a
- * mesh that borrows the vertex buffers and owns a range of one shared index buffer, and coarser index lists
- * from the simplifier (lod.ts) are appended behind it when the worker has them.
+ * triangles of such a mesh are sorted into compact pieces (along the walls of the level, then a k-d split, up to 4 k triangles),
+ * each a range of one shared index buffer; coarser index lists from the simplifier (lod.ts) follow behind it when they are ready.
+ *
+ * Every frame picks the pieces that are in view and not behind a wall (occlusion.ts), at the level of detail nobody can tell from the
+ * original, nearest first, and draws them with ONE set of uniforms: three draws the first range, the others follow in the same
+ * state as a multi-draw. So pieces cost next to nothing, however many there are.
+ *
+ * Splitting and simplifying is worked out in workers (lod.worker.ts) and remembered: until a mesh's plan arrives the mesh is simply
+ * drawn as it is. A restart, and the next visit to a level, have the plans at once.
  *
  * Nothing changes for the rest of the game: the original mesh stays where it is (hidden from cameras through its
- * layer mask), so shadows, light binding, exporters and disposal go on using it.
+ * layer mask), so shadows, light binding, exporters and disposal go on using it. Its own index buffer never reaches the GPU:
+ * the shadow map draws the triangles from the pieces' buffer (`userData.scCaster`).
  */
 import * as THREE from 'three';
 import type { Quality } from '../types';
-import { ATTRS, buildLods, lodReady, type LodJob, type LodResult } from './lod';
-
-/** Meshes with fewer triangles than this are left alone. */
-const MIN_TRIS = 4000;
-const PIECE_TRIS = 12000;
-/** Pieces are not split below this edge length (m). */
-const PIECE_SIZE = 5;
-/** Room for coarser levels behind the original indices. */
-const SPARE = 0.7;
+import { MIN_TRIS, lodReady, planLods, splitMesh, type Cut, type Lods, type PlanJob, type Split } from './lod';
+import { inPlayerView, type DepthPicture, type OccluderBox } from './occlusion';
 
 /** Pixels a surface may be off, per tier. */
 const PIXELS: Record<Quality, number> = { low: 2.6, medium: 1.6, high: 0.9, ultra: 0.6 };
 
 interface Piece {
-  mesh: THREE.Mesh;
-  box: THREE.Box3;
   start: number;
   count: number;
   /** Ranges of the coarser levels. */
-  lods: Array<{ start: number; count: number; error: number }>;
+  lods: ReadonlyArray<{ start: number; count: number; error: number }>;
   level: number;
 }
 
+/** All pieces of one mesh, drawn by one object. */
 interface Chunked {
   source: THREE.Mesh;
   mask: number;
   index: THREE.BufferAttribute;
-  used: number;
+  /** Indices of the original triangles. */
+  total: number;
   pieces: Piece[];
-  geometries: THREE.BufferGeometry[];
+  /** World-space boxes of the pieces (min, max). */
+  boxes: Float32Array;
+  mesh: THREE.Mesh;
+  /** Ranges to draw in this frame, nearest first. */
+  starts: Int32Array;
+  counts: Int32Array;
+  n: number;
+  /** All original triangles, positions only: for the shadow map. */
+  caster: THREE.BufferGeometry;
 }
 
 export interface ChunkStats {
@@ -50,152 +58,384 @@ export interface ChunkStats {
   /** Triangles of the original and of the coarsest levels. */
   triangles: number;
   coarsest: number;
-  /** Time spent on the main thread / in the simplifier (ms). */
+  /** Pieces drawn, and left out because a wall is in front, in the last frame. */
+  drawn: number;
+  hidden: number;
+  /** Time spent on the main thread (ms), time until the pieces and until everything was there. */
   splitMs: number;
+  piecesMs: number;
   lodMs: number;
+  /** Meshes whose plan was known already. */
+  recalled: number;
   ready: boolean;
 }
 
 const LAYER_OFF = 0;
 
+/** Plans of the current level: a restart uses them again. */
+const kept = new Map<string, { split: Split; lods: Lods | null }>();
+let keptFor = '';
+
+/** Workers to run at once: the renderer and the GPU process need the other cores. */
+const POOL = Math.max(1, Math.min(3, ((typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 4) - 2));
+
+interface MultiDraw {
+  multiDrawElementsWEBGL(mode: number, counts: Int32Array, co: number, type: number, offsets: Int32Array, oo: number, n: number): void;
+}
+
+const inFrustum = THREE.Mesh.prototype.intersectsFrustum;
+
 export class MeshChunks {
-  readonly stats: ChunkStats = { meshes: 0, pieces: 0, triangles: 0, coarsest: 0, splitMs: 0, lodMs: 0, ready: false };
+  readonly stats: ChunkStats = { meshes: 0, pieces: 0, triangles: 0, coarsest: 0, drawn: 0, hidden: 0, splitMs: 0, piecesMs: 0, lodMs: 0, recalled: 0, ready: false };
+  /** Resolves when every mesh is in pieces (or stays whole). */
+  readonly settled: Promise<void>;
+  /** Called when meshes were replaced by pieces after the constructor. */
+  onChange: (() => void) | null = null;
+  /** Check of the culling (scripts/gfx/compare.mjs): draw what was left out, and only that. */
+  inverted = false;
   private list: Chunked[] = [];
-  private worker: Worker | null = null;
+  private readonly meshes: THREE.Mesh[];
+  private readonly keys: string[];
+  private readonly made = new Map<number, Chunked>();
+  private workers: Worker[] = [];
+  private toSplit = 0;
+  private toSimplify = 0;
+  private settle: () => void = () => {};
   private pixels: number;
   private disposed = false;
-  private readonly inverse = new THREE.Matrix4();
-  private readonly eye = new THREE.Vector3();
+  private readonly began = performance.now();
 
-  /** `sync`: simplify on the main thread right away (test mode); needs `await lodReady()` before. */
-  constructor(meshes: readonly THREE.Mesh[], quality: Quality, sync: boolean) {
+  /**
+   * `owner`: the level (its plans are kept for a restart). `sync`: work everything out on the main thread right away (test mode); needs
+   * `await lodReady()` before. `walls`: pieces end at them.
+   */
+  constructor(owner: string, meshes: readonly THREE.Mesh[], quality: Quality, sync: boolean, walls: readonly OccluderBox[] = []) {
     this.pixels = PIXELS[quality];
-    const t0 = performance.now();
-    for (const m of meshes) {
-      const c = split(m);
-      if (!c) continue;
-      this.list.push(c);
-      this.stats.meshes++;
-      this.stats.pieces += c.pieces.length;
-      this.stats.triangles += c.pieces.reduce((s, p) => s + p.count, 0) / 3;
+    this.settled = new Promise((r) => { this.settle = r; });
+    if (owner !== keptFor) {
+      kept.clear();
+      keptFor = owner;
     }
-    this.stats.splitMs = Math.round(performance.now() - t0);
-    this.stats.coarsest = this.stats.triangles;
-    if (!this.list.length) {
-      this.stats.ready = true;
-      return;
-    }
+    const cuts = cutsOf(walls);
+    this.meshes = meshes.filter(suitable);
+    this.keys = this.meshes.map(keyOf);
+    const jobs: number[] = [];
+    this.meshes.forEach((m, id) => {
+      const plan = kept.get(this.keys[id]);
+      if (plan) {
+        this.stats.recalled++;
+        this.adopt(id, plan.split, plan.lods);
+        if (plan.lods) return;
+      }
+      jobs.push(id);
+    });
     if (sync) {
       const t1 = performance.now();
       try {
-        this.list.forEach((c, id) => this.receive(buildLods(jobOf(c, id))));
+        for (const id of jobs) {
+          const job = jobOf(this.meshes[id], id, cuts, false);
+          const split = splitMesh(job);
+          this.adopt(id, split, planLods(job, split));
+        }
       } catch (err) {
         console.warn('[render] no levels of detail', err);
       }
       this.stats.lodMs = Math.round(performance.now() - t1);
-      this.stats.ready = true;
-    } else this.simplify();
+      jobs.length = 0;
+    }
+    if (jobs.length) this.send(jobs, cuts);
+    this.stats.splitMs = Math.round(performance.now() - this.began);
+    this.check();
   }
 
   setQuality(q: Quality): void {
     this.pixels = PIXELS[q];
   }
 
-  /** Off the main thread, one mesh after the other; the level is playable meanwhile. */
-  private simplify(): void {
-    let w: Worker;
+  /** Meshes that are, or will be, in pieces. */
+  get size(): number { return this.meshes.length; }
+
+  /** The meshes that are drawn in pieces. */
+  get sources(): THREE.Mesh[] { return this.list.map((c) => c.source); }
+
+  private send(jobs: number[], cuts: Cut[]): void {
+    // big ones first, each to the worker with the least to do
+    const size = (id: number): number => this.meshes[id].geometry.index!.count;
+    jobs.sort((a, b) => size(b) - size(a));
     try {
-      w = new Worker(new URL('./lod.worker.ts', import.meta.url), { type: 'module' });
+      const n = Math.min(POOL, jobs.length);
+      for (let i = 0; i < n; i++) {
+        const w = new Worker(new URL('./lod.worker.ts', import.meta.url), { type: 'module' });
+        w.onmessage = (e: MessageEvent<{ id: number; split?: Split; lods?: Lods; error?: string }>) => this.receive(e.data);
+        w.onerror = () => this.give();
+        this.workers.push(w);
+      }
     } catch {
-      return; // full detail everywhere: only slower
+      this.give(); // full detail everywhere: only slower
+      return;
     }
-    this.worker = w;
-    let next = 0;
-    let t = 0;
-    const send = (): void => {
-      if (next >= this.list.length) {
-        this.stats.ready = true;
-        w.terminate();
-        this.worker = null;
-        return;
-      }
-      const job = jobOf(this.list[next], next);
-      next++;
-      t = performance.now();
-      w.postMessage(job, [job.position.buffer as ArrayBuffer, job.attributes.buffer as ArrayBuffer, job.index.buffer as ArrayBuffer]);
-    };
-    w.onmessage = (e: MessageEvent<LodResult & { error?: string }>) => {
-      if (this.disposed) return;
-      this.stats.lodMs += Math.round(performance.now() - t);
-      if (e.data.error) console.warn('[render] simplifier:', e.data.error);
-      else this.receive(e.data);
-      send();
-    };
-    w.onerror = () => {
-      w.terminate();
-      this.worker = null;
-    };
-    send();
+    const load = this.workers.map(() => 0);
+    const work = this.workers.map((): { jobs: PlanJob[]; own: ArrayBuffer[] } => ({ jobs: [], own: [] }));
+    this.toSplit = jobs.filter((id) => !this.made.has(id)).length;
+    this.toSimplify = jobs.length;
+    for (const id of jobs) {
+      const k = load.indexOf(Math.min(...load));
+      load[k] += size(id);
+      const job = jobOf(this.meshes[id], id, cuts, true);
+      work[k].jobs.push(job);
+      for (const a of [job.position, job.index, job.normal, job.color, job.light]) if (a) work[k].own.push(a.buffer as ArrayBuffer);
+    }
+    work.forEach((w, k) => this.workers[k].postMessage(w.jobs, w.own));
   }
 
-  private receive(r: LodResult): void {
-    const c = this.list[r.id];
-    const A = c.index.array as Uint32Array;
-    r.levels.forEach((levels, i) => {
-      const p = c.pieces[i];
-      let last = p.count;
-      for (const l of levels) {
-        if (c.used + l.index.length > A.length) return; // out of room: the finer levels stay
-        A.set(l.index, c.used);
-        c.index.addUpdateRange(c.used, l.index.length);
-        p.lods.push({ start: c.used, count: l.index.length, error: l.error });
-        c.used += l.index.length;
-        this.stats.coarsest -= (last - l.index.length) / 3;
-        last = l.index.length;
-      }
+  /** No worker, or it broke: go on without what is missing. */
+  private give(): void {
+    for (const w of this.workers) w.terminate();
+    this.workers = [];
+    this.toSplit = this.toSimplify = 0;
+    this.check();
+  }
+
+  private receive(r: { id: number; split?: Split; lods?: Lods; error?: string }): void {
+    if (this.disposed) return;
+    if (r.error) console.warn('[render] simplifier:', r.error);
+    if (r.split && r.lods && r.split.index.length === 0) {
+      // from the database: the original triangles are the start of the full list
+      r.split.index = r.lods.index.slice(0, r.split.pieces.reduce((n, p) => n + p.count, 0));
+      this.stats.recalled++;
+    }
+    const first = !this.made.has(r.id);
+    if (r.split && first) this.adopt(r.id, r.split, r.lods ?? null);
+    else if (r.lods) this.refine(r.id, r.lods);
+    if (r.split || r.error) this.toSplit = Math.max(0, this.toSplit - (first ? 1 : 0));
+    if (r.lods || r.error) this.toSimplify--;
+    if (r.split && first) this.onChange?.();
+    this.check();
+  }
+
+  private check(): void {
+    if (this.toSplit <= 0) {
+      this.stats.piecesMs ||= Math.round(performance.now() - this.began);
+      this.settle();
+    }
+    if (this.toSimplify <= 0 && !this.stats.ready) {
+      this.stats.ready = true;
+      this.stats.lodMs ||= Math.round(performance.now() - this.began);
+      for (const w of this.workers) w.terminate();
+      this.workers = [];
+    }
+  }
+
+  /** Put pieces in the place of a mesh. */
+  private adopt(id: number, split: Split, lods: Lods | null): void {
+    const m = this.meshes[id];
+    kept.set(this.keys[id], { split, lods });
+    const g = m.geometry;
+    const index = new THREE.BufferAttribute(lods?.index ?? split.index, 1);
+    const caster = new THREE.BufferGeometry();
+    caster.setAttribute('position', g.getAttribute('position'));
+    caster.setIndex(index);
+    caster.setDrawRange(0, split.index.length);
+    caster.boundingSphere = g.boundingSphere;
+    caster.boundingBox = g.boundingBox;
+    const q = new THREE.BufferGeometry();
+    for (const [name, attr] of Object.entries(g.attributes)) q.setAttribute(name, attr);
+    q.setIndex(index);
+    q.setDrawRange(0, split.index.length);
+    if (!g.boundingSphere) g.computeBoundingSphere();
+    q.boundingSphere = g.boundingSphere;
+    q.boundingBox = g.boundingBox;
+    const mesh = new THREE.Mesh(q, m.material);
+    mesh.name = `${m.name}~`;
+    mesh.userData.scPiece = true;
+    mesh.receiveShadow = m.receiveShadow;
+    mesh.castShadow = false; // the source casts
+    mesh.renderOrder = m.renderOrder;
+    mesh.matrixAutoUpdate = false;
+    mesh.matrixWorld.copy(m.matrixWorld);
+    m.add(mesh);
+    makeRoom(split.pieces.length);
+    const boxes = new Float32Array(split.pieces.length * 6);
+    const pieces = split.pieces.map(({ start, count, box: b }, i): Piece => {
+      const w = new THREE.Box3(new THREE.Vector3(b[0], b[1], b[2]), new THREE.Vector3(b[3], b[4], b[5])).applyMatrix4(m.matrixWorld);
+      w.min.toArray(boxes, i * 6);
+      w.max.toArray(boxes, i * 6 + 3);
+      return { start, count, lods: lods?.levels[i] ?? [], level: 0 };
     });
-    c.index.needsUpdate = true;
+    const c: Chunked = { source: m, mask: m.layers.mask, index, total: split.index.length, pieces, boxes, mesh, starts: new Int32Array(pieces.length), counts: new Int32Array(pieces.length), n: 1, caster };
+    this.whole(c);
+    mesh.intersectsFrustum = (f) => (inPlayerView() ? c.n > 0 : inFrustum.call(mesh, f));
+    mesh.onBeforeRender = () => {
+      if (inPlayerView()) q.setDrawRange(c.starts[0], c.counts[0]);
+      else q.setDrawRange(0, c.total); // another camera: everything, as it is
+    };
+    mesh.onAfterRender = (r) => {
+      if (c.n > 1 && inPlayerView()) more(r, c);
+    };
+    m.layers.mask = LAYER_OFF;
+    m.userData.scCaster = caster;
+    this.list.push(c);
+    this.made.set(id, c);
+    const tris = split.index.length / 3;
+    this.stats.meshes++;
+    this.stats.pieces += c.pieces.length;
+    this.stats.triangles += tris;
+    this.stats.coarsest += tris - saved(c);
   }
 
-  /** Before drawing: every piece picks the coarsest level nobody can tell from the original. */
-  update(camera: THREE.PerspectiveCamera, height: number): void {
+  /** Until the first update(): one range with everything. */
+  private whole(c: Chunked): void {
+    c.n = 1;
+    c.starts[0] = 0;
+    c.counts[0] = c.total;
+  }
+
+  /** Levels of detail for pieces that are drawn already: another index buffer, same triangles in front. */
+  private refine(id: number, lods: Lods): void {
+    const c = this.made.get(id);
+    const plan = kept.get(this.keys[id]);
+    if (!c || !plan) return;
+    plan.lods = lods;
+    freeIndex(c);
+    c.index = new THREE.BufferAttribute(lods.index, 1);
+    c.caster.setIndex(c.index);
+    c.mesh.geometry.setIndex(c.index);
+    c.pieces.forEach((p, i) => {
+      p.lods = lods.levels[i] ?? [];
+      p.level = 0;
+    });
+    this.whole(c);
+    this.stats.coarsest -= saved(c);
+  }
+
+  /**
+   * Before drawing: which pieces show, and how coarse may they be? `picture`: what the walls cover in this very view (null: only
+   * the edges of the picture count). `height`: of the picture in pixels.
+   */
+  update(camera: THREE.PerspectiveCamera, height: number, picture: DepthPicture): void {
     // pixels per metre at one metre
     const k = 0.5 * height * camera.projectionMatrix.elements[5];
+    const e = camera.matrixWorld.elements;
+    const x = e[12], y = e[13], z = e[14];
+    let drawn = 0;
+    let hidden = 0;
     for (const c of this.list) {
-      this.eye.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(this.inverse.copy(c.source.matrixWorld).invert());
-      for (const p of c.pieces) {
-        if (!p.lods.length) continue;
-        const d = Math.max(0.05, p.box.distanceToPoint(this.eye));
+      let n = 0;
+      const { starts, counts, pieces, boxes: B } = c;
+      for (let q = 0, o = 0; q < pieces.length; q++, o += 6) {
+        const p = pieces[q];
+        const see = picture.look(B, o);
+        if (see === 1) hidden++;
+        if (see === 0 ? this.inverted : see === 2 || !this.inverted) continue;
+        const dx = Math.max(B[o] - x, 0, x - B[o + 3]), dy = Math.max(B[o + 1] - y, 0, y - B[o + 4]), dz = Math.max(B[o + 2] - z, 0, z - B[o + 5]);
+        const d = Math.max(0.05, Math.sqrt(dx * dx + dy * dy + dz * dz));
         let level = 0;
         for (let i = 0; i < p.lods.length; i++) {
           // going back to a finer level needs a clear margin, so nothing flickers at the border
           const limit = this.pixels * (p.level > i ? 1.25 : 1);
           if ((p.lods[i].error * k) / d < limit) level = i + 1;
         }
-        if (level === p.level) continue;
         p.level = level;
         const r = level ? p.lods[level - 1] : p;
-        p.mesh.geometry.setDrawRange(r.start, r.count);
+        // nearest first: what is behind it fails the depth test before it is shaded
+        let j = n++;
+        while (j > 0 && order[j - 1] > d) {
+          order[j] = order[j - 1];
+          starts[j] = starts[j - 1];
+          counts[j] = counts[j - 1];
+          j--;
+        }
+        order[j] = d;
+        starts[j] = r.start;
+        counts[j] = r.count;
       }
+      c.n = n;
+      drawn += n;
     }
+    this.stats.drawn = drawn;
+    this.stats.hidden = hidden;
+  }
+
+  /** Triangles of the ranges picked by the last update() (tests). */
+  picked(): Array<{ source: THREE.Mesh; index: THREE.BufferAttribute; ranges: Array<[number, number]> }> {
+    return this.list.map((c) => ({ source: c.source, index: c.index, ranges: Array.from({ length: c.n }, (_, i): [number, number] => [c.starts[i], c.counts[i]]) }));
   }
 
   dispose(): void {
     this.disposed = true;
-    this.worker?.terminate();
-    this.worker = null;
+    for (const w of this.workers) w.terminate();
+    this.workers = [];
+    this.settle();
     for (const c of this.list) {
       c.source.layers.mask = c.mask;
-      for (const p of c.pieces) p.mesh.removeFromParent();
-      // the first geometry takes the shared index with it; the borrowed vertex buffers belong to the source
-      c.geometries.forEach((g, i) => {
-        for (const n of Object.keys(g.attributes)) g.deleteAttribute(n);
-        if (i > 0) g.setIndex(null);
-        g.dispose();
-      });
+      delete c.source.userData.scCaster;
+      // with the vertex buffers: the source was never drawn, so nobody else would free them. (Should it be drawn again they are sent again.)
+      c.mesh.geometry.dispose();
+      c.caster.dispose();
+      c.mesh.removeFromParent();
     }
     this.list = [];
+    this.made.clear();
   }
+}
+
+/** Distances while the ranges of one mesh are sorted, and their byte offsets: as long as the mesh with the most pieces needs. */
+let order = new Float64Array(256);
+let offsets = new Int32Array(256);
+function makeRoom(pieces: number): void {
+  if (pieces <= order.length) return;
+  order = new Float64Array(pieces * 2);
+  offsets = new Int32Array(pieces * 2);
+}
+
+/** The other ranges, right behind the first: program, uniforms, textures and vertex array are all in place. */
+function more(r: THREE.WebGLRenderer, c: Chunked): void {
+  const gl = r.getContext() as WebGL2RenderingContext;
+  const wide = c.index.array instanceof Uint32Array;
+  const type = wide ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT;
+  const size = wide ? 4 : 2;
+  const ext = r.extensions.get('WEBGL_multi_draw') as MultiDraw | null;
+  let tris = 0;
+  for (let i = 1; i < c.n; i++) {
+    tris += c.counts[i];
+    if (ext) offsets[i] = c.starts[i] * size;
+    else gl.drawElements(gl.TRIANGLES, c.counts[i], type, c.starts[i] * size);
+  }
+  if (ext) ext.multiDrawElementsWEBGL(gl.TRIANGLES, c.counts, 1, type, offsets, 1, c.n - 1);
+  const info = r.info.render;
+  info.calls += ext ? 1 : c.n - 1;
+  info.triangles += tris / 3;
+}
+
+/** Triangles saved when everything of a mesh is drawn at its coarsest. */
+function saved(c: Chunked): number {
+  return c.pieces.reduce((n, p) => n + (p.lods.length ? p.count - p.lods[p.lods.length - 1].count : 0), 0) / 3;
+}
+
+/**
+ * Give the GPU copy of the shared index buffer back. three frees what a geometry holds when it is disposed: the
+ * borrowed vertex buffers are taken out for that moment, they belong to the source.
+ */
+function freeIndex(c: Chunked): void {
+  for (const g of [c.mesh.geometry, c.caster]) {
+    const attrs = Object.entries(g.attributes);
+    for (const [n] of attrs) g.deleteAttribute(n);
+    g.dispose();
+    for (const [n, a] of attrs) g.setAttribute(n, a);
+  }
+}
+
+/** Partitions of the level. Pieces end at them, so that a wall can hide the pieces behind it as a whole. */
+function cutsOf(walls: readonly OccluderBox[]): Cut[] {
+  const out: Cut[] = [];
+  for (const { c, h, r } of walls) {
+    if (r) continue;
+    const k = h[0] <= h[1] && h[0] <= h[2] ? 0 : h[2] <= h[1] ? 2 : 1;
+    const i = (k + 1) % 3, j = (k + 2) % 3;
+    if (h[k] > 0.5 || h[i] < 0.6 || h[j] < 0.6) continue;
+    out.push({ axis: k, at: c[k], u0: c[i] - h[i], u1: c[i] + h[i], v0: c[j] - h[j], v1: c[j] + h[j] });
+  }
+  return out;
 }
 
 /** Can this mesh be drawn in pieces? */
@@ -209,119 +449,37 @@ function suitable(m: THREE.Mesh): boolean {
   return g.index.count / 3 >= MIN_TRIS && (g.getAttribute('position') as THREE.BufferAttribute).array instanceof Float32Array;
 }
 
-function split(m: THREE.Mesh): Chunked | null {
-  if (!suitable(m)) return null;
+/** Recognises a mesh after a restart: the same level code makes the same buffers, a sample of them is enough. */
+function keyOf(m: THREE.Mesh): string {
   const g = m.geometry;
-  const P = (g.getAttribute('position') as THREE.BufferAttribute).array as Float32Array;
-  const I = g.index!.array;
-  const n = I.length / 3;
-  // centroids (× 3)
-  const cx = new Float32Array(n * 3);
-  for (let t = 0; t < n; t++) for (let k = 0; k < 3; k++) cx[t * 3 + k] = P[I[t * 3] * 3 + k] + P[I[t * 3 + 1] * 3 + k] + P[I[t * 3 + 2] * 3 + k];
-  const order = new Uint32Array(n);
-  for (let t = 0; t < n; t++) order[t] = t;
-  const leaves: Array<[number, number]> = [];
-  const lo = [0, 0, 0];
-  const hi = [0, 0, 0];
-  const divide = (a: number, b: number): void => {
-    lo.fill(Infinity);
-    hi.fill(-Infinity);
-    for (let i = a; i < b; i++) for (let k = 0; k < 3; k++) {
-      const v = cx[order[i] * 3 + k];
-      if (v < lo[k]) lo[k] = v;
-      if (v > hi[k]) hi[k] = v;
-    }
-    const ext = [hi[0] - lo[0], (hi[1] - lo[1]) * 0.7, hi[2] - lo[2]].map((e) => e / 3);
-    const axis = ext[0] >= ext[2] ? (ext[0] >= ext[1] ? 0 : 1) : ext[2] >= ext[1] ? 2 : 1;
-    if (b - a <= PIECE_TRIS && ext[axis] < 24 || ext[axis] < PIECE_SIZE || b - a < MIN_TRIS) {
-      leaves.push([a, b]);
-      return;
-    }
-    const cut = (lo[axis] + hi[axis]) / 2;
-    let i = a;
-    let j = b - 1;
-    while (i <= j) {
-      if (cx[order[i] * 3 + axis] < cut) i++;
-      else {
-        const s = order[i];
-        order[i] = order[j];
-        order[j--] = s;
-      }
-    }
-    if (i === a || i === b) {
-      leaves.push([a, b]);
-      return;
-    }
-    divide(a, i);
-    divide(i, b);
-  };
-  divide(0, n);
-
-  const total = n * 3;
-  const Big = P.length / 3 > 65535 ? Uint32Array : Uint16Array;
-  const array = new Big(Math.ceil((total * (1 + SPARE)) / 3) * 3);
-  for (let t = 0; t < n; t++) for (let k = 0; k < 3; k++) array[t * 3 + k] = I[order[t] * 3 + k];
-  const index = new THREE.BufferAttribute(array, 1);
-  index.setUsage(THREE.StaticDrawUsage);
-  const c: Chunked = { source: m, mask: m.layers.mask, index, used: total, pieces: [], geometries: [] };
-  const v = new THREE.Vector3();
-  for (const [a, b] of leaves) {
-    const q = new THREE.BufferGeometry();
-    for (const [name, attr] of Object.entries(g.attributes)) q.setAttribute(name, attr);
-    q.setIndex(index);
-    q.setDrawRange(a * 3, (b - a) * 3);
-    const box = new THREE.Box3();
-    for (let i = a * 3; i < b * 3; i++) box.expandByPoint(v.fromArray(P, array[i] * 3));
-    q.boundingBox = box;
-    q.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
-    const mesh = new THREE.Mesh(q, m.material);
-    mesh.name = `${m.name}~${c.pieces.length}`;
-    mesh.userData.scPiece = true;
-    mesh.receiveShadow = m.receiveShadow;
-    mesh.castShadow = false; // the source casts
-    mesh.renderOrder = m.renderOrder;
-    mesh.matrixAutoUpdate = false;
-    mesh.matrixWorld.copy(m.matrixWorld);
-    m.add(mesh);
-    c.geometries.push(q);
-    c.pieces.push({ mesh, box, start: a * 3, count: (b - a) * 3, lods: [], level: 0 });
+  const p = (g.getAttribute('position') as THREE.BufferAttribute).array as Float32Array;
+  const x = g.index!.array;
+  let h = 0;
+  for (let k = 0; k < 256; k++) {
+    h = (Math.imul(h, 31) + Math.round(p[Math.floor((k * (p.length - 1)) / 255)] * 4096)) | 0;
+    h = (Math.imul(h, 31) + x[Math.floor((k * (x.length - 1)) / 255)]) | 0;
   }
-  m.layers.mask = LAYER_OFF;
-  return c;
+  return `${m.name}|${p.length}|${x.length}|${h}`;
 }
 
-/** Everything the simplifier needs to know about a mesh, copied. */
-function jobOf(c: Chunked, id: number): LodJob {
-  const g = c.source.geometry;
-  const pos = g.getAttribute('position') as THREE.BufferAttribute;
-  const nor = g.getAttribute('normal') as THREE.BufferAttribute | undefined;
-  const col = g.getAttribute('color') as THREE.BufferAttribute | undefined;
-  const l0 = g.getAttribute('scL0') as THREE.BufferAttribute | undefined;
-  const n = pos.count;
-  const attributes = new Float32Array(n * ATTRS);
-  for (let i = 0; i < n; i++) {
-    const o = i * ATTRS;
-    if (nor) {
-      attributes[o] = nor.getX(i);
-      attributes[o + 1] = nor.getY(i);
-      attributes[o + 2] = nor.getZ(i);
-    }
-    if (col) {
-      attributes[o + 3] = Math.sqrt(Math.max(0, col.getX(i)));
-      attributes[o + 4] = Math.sqrt(Math.max(0, col.getY(i)));
-      attributes[o + 5] = Math.sqrt(Math.max(0, col.getZ(i)));
-    }
-    // half floats: getX() decodes them
-    if (l0) attributes[o + 6] = Math.log2(0.004 + 0.2126 * l0.getX(i) + 0.7152 * l0.getY(i) + 0.0722 * l0.getZ(i)) * 0.25;
-  }
-  const last = c.pieces[c.pieces.length - 1];
-  const end = last.start + last.count;
+/** Everything the simplifier needs to know about a mesh. `copy`: it goes to a worker. */
+function jobOf(m: THREE.Mesh, id: number, cuts: readonly Cut[], copy: boolean): PlanJob {
+  const g = m.geometry;
+  const raw = <T extends THREE.TypedArray>(name: string, kind: new (n: number) => T): T | null => {
+    const a = g.getAttribute(name) as THREE.BufferAttribute | undefined;
+    if (!a || !(a.array instanceof kind)) return null;
+    return (copy ? a.array.slice() : a.array) as T;
+  };
+  const index = g.index!.array as Uint16Array | Uint32Array;
   return {
-    id, attributes,
-    position: new Float32Array(pos.array as Float32Array),
-    index: Uint32Array.from((c.index.array as Uint32Array).subarray(0, end)),
-    pieces: c.pieces.map((p) => ({ start: p.start, count: p.count })),
-    loose: /\b(leaf|mesh|perf)\b/i.test((c.source.material as THREE.Material).name),
+    id, cuts,
+    position: raw('position', Float32Array)!,
+    index: copy ? index.slice() : index,
+    normal: raw('normal', Float32Array),
+    color: raw('color', Float32Array),
+    colorSize: (g.getAttribute('color') as THREE.BufferAttribute | undefined)?.itemSize ?? 3,
+    light: raw('scL0', Uint16Array),
+    loose: /\b(leaf|mesh|perf)\b/i.test((m.material as THREE.Material).name),
   };
 }
 

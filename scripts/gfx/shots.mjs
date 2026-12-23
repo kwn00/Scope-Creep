@@ -18,10 +18,14 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const HERE = path.dirname(new URL(import.meta.url).pathname);
 const ROOT = path.resolve(HERE, '../..');
 const args = process.argv.slice(2);
+/** A misspelt option (or --help) must not start an hour of work. */
+const odd = args.find((a) => a.startsWith('--') && !['dist', 'out', 'levels', 'only', 'at', 'q', 'views', 'w', 'h', 'aa', 'nospawn', 'noshot', 'hud', 'sheet'].includes(a.slice(2)));
+if (odd) { console.error(`unknown option ${odd}: the options are explained at the head of this script`); process.exit(2); }
 const opt = (n, d) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : d; };
 const DIST = path.resolve(opt('--dist', path.join(ROOT, 'dist')));
 const OUT = path.resolve(opt('--out', path.join(ROOT, 'e2e-artifacts/shots')));
@@ -127,11 +131,15 @@ if (args.includes('--sheet') && !NOSHOT) {
   for (const q of QS) for (const id of LEVELS) {
     const files = fs.readdirSync(OUT).filter((f) => f.startsWith(`${id}-${q}-`) && f.endsWith('.png')).sort();
     if (!files.length) continue;
-    const imgs = files.map((f) => `<figure><img src="data:image/png;base64,${fs.readFileSync(path.join(OUT, f)).toString('base64')}"><figcaption>${f.replace('.png', '')}</figcaption></figure>`).join('');
+    const imgs = files.map((f) => `<figure><img src="${encodeURIComponent(f)}"><figcaption>${f.replace('.png', '')}</figcaption></figure>`).join('');
     const sp = await browser.newPage({ viewport: { width: 1600, height: 900 } });
-    await sp.setContent(`<style>body{margin:0;background:#111;display:grid;grid-template-columns:1fr 1fr;gap:6px}figure{margin:0;position:relative}img{width:100%;display:block}figcaption{position:absolute;left:6px;bottom:6px;font:600 14px sans-serif;color:#fff;background:#000a;padding:2px 6px}</style>${imgs}`);
+    // from a file: sixty pictures inlined in one page are more than the browser takes
+    const html = path.join(OUT, 'sheet.html');
+    fs.writeFileSync(html, `<!doctype html><style>body{margin:0;background:#111;display:grid;grid-template-columns:1fr 1fr;gap:6px}figure{margin:0;position:relative}img{width:100%;display:block}figcaption{position:absolute;left:6px;bottom:6px;font:600 14px sans-serif;color:#fff;background:#000a;padding:2px 6px}</style>${imgs}`);
+    await sp.goto(pathToFileURL(html).href, { waitUntil: 'load' });
     await sp.screenshot({ timeout: 240000, path: path.join(OUT, `sheet-${id}-${q}.jpg`), type: 'jpeg', quality: 85, fullPage: true });
     await sp.close();
+    fs.rmSync(html);
   }
 }
 await browser.close();

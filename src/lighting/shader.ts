@@ -15,6 +15,7 @@
  * ≈ 0.15 ms each where they matter (distance early-out).
  */
 import * as THREE from 'three';
+import { SHOCK, SHOCK_PARS, SHOCK_VERT } from '../render/shock';
 import { translucencyOf } from './translucency';
 
 export const MAX_OCCLUDERS = 8;
@@ -499,6 +500,8 @@ export interface VariantOptions {
   /** Overrides emissiveIntensity (0 switches fake self-illumination off). */
   emissiveIntensity?: number;
   emissive?: THREE.Color;
+  /** Another side than the material's own (one half of a two-sided transparent thing). */
+  side?: THREE.Side;
   name?: string;
 }
 
@@ -515,6 +518,7 @@ export function makeVariant(source: THREE.Material, kind: VariantKind, opts: Var
   Object.defineProperty(v, 'version', { get: () => base.version + local, set: (n: number) => { local = n - base.version; }, enumerable: true });
   if (opts.emissiveIntensity !== undefined) own('emissiveIntensity', opts.emissiveIntensity);
   if (opts.emissive) own('emissive', opts.emissive);
+  if (opts.side !== undefined) own('side', opts.side);
   const taps = (): number => shadowTaps;
   const trans = translucencyOf(base);
   own('onBeforeCompile', (shader: Shader, renderer: THREE.WebGLRenderer) => {
@@ -531,6 +535,12 @@ function patchShader(s: Shader, kind: VariantKind, taps: number, trans: number):
   s.vertexShader = def + s.vertexShader
     .replace('#include <uv_pars_vertex>', `#include <uv_pars_vertex>\n${VERT_PARS}`)
     .replace('#include <project_vertex>', `#include <project_vertex>\n${VERT_MAIN}`);
+  if (trans > 0 && kind === KIND_VERTEX) { // thin things that stand still tremble when something heavy lands near them
+    Object.assign(s.uniforms, SHOCK);
+    s.vertexShader = s.vertexShader
+      .replace('#include <common>', `#include <common>\n${SHOCK_PARS}`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\n${SHOCK_VERT}`);
+  }
   s.fragmentShader = def + s.fragmentShader
     .replace('#include <lights_physical_pars_fragment>', `#include <lights_physical_pars_fragment>\n${PARS}`)
     .replace('#include <shadowmap_pars_fragment>', `#include <shadowmap_pars_fragment>\n${SUN_PARS}`)

@@ -14,6 +14,7 @@ import { hashText, type StaticLayout } from './layout';
 import type { BakeOccluder, BakeReceiver, BakeReceivers, BakeVolume, GiKind, ReceiverSignature } from './types';
 import type { ResolvedLighting } from './presets';
 import type { RefineCache } from './tessellate';
+import type { Steps } from '../render/slices';
 
 /** Longest edge of a vertex-lit triangle (m). Odd on purpose: no modelled edge has exactly this length. */
 const MAX_EDGE = 0.4837;
@@ -110,20 +111,20 @@ export interface TagOptions {
  * Classify and prepare every mesh under `root`. Meshes that were tagged before keep their slot (they
  * carry `userData.scTag`); new ones get the next free one, in traversal order.
  */
-export function tagLevel(root: THREE.Object3D, lighting: ResolvedLighting, opts: TagOptions): TaggedMesh[] {
+export function* tagLevel(root: THREE.Object3D, lighting: ResolvedLighting, opts: TagOptions): Steps<TaggedMesh[]> {
   root.updateMatrixWorld(true);
   const out: TaggedMesh[] = [];
   const keys = new Map<string, number>();
   let next = 0;
 
-  const visit = (o: THREE.Object3D, top: THREE.Object3D, path: string, dynamic: boolean, signal: boolean): void => {
+  const visit = function* (o: THREE.Object3D, top: THREE.Object3D, path: string, dynamic: boolean, signal: boolean): Steps {
     const dyn = dynamic || DYNAMIC_ROOTS.test(o.name) || o.userData.side !== undefined;
     const sig = signal || SIGNAL_ROOTS.test(o.name);
     const mesh = o as THREE.Mesh;
     if (mesh.isMesh) {
       const t = classify(mesh, dyn, sig, lighting);
       if (t.kind === 'vertex') {
-        const g = opts.refine.get(mesh.geometry, /:rug$/.test(mesh.name) ? RUG_EDGE : MAX_EDGE);
+        const g = yield* opts.refine.get(mesh.geometry, /:rug$/.test(mesh.name) ? RUG_EDGE : MAX_EDGE);
         if (g !== mesh.geometry) {
           opts.owned.push({ mesh, original: mesh.geometry, refined: g });
           mesh.geometry = g;
@@ -147,9 +148,12 @@ export function tagLevel(root: THREE.Object3D, lighting: ResolvedLighting, opts:
       mesh.userData.gi = t.kind;
       out.push(t);
     }
-    for (let i = 0; i < o.children.length; i++) visit(o.children[i], top, `${path}/${i}`, dyn, sig);
+    for (let i = 0; i < o.children.length; i++) yield* visit(o.children[i], top, `${path}/${i}`, dyn, sig);
   };
-  for (const c of root.children) visit(c, c, '', false, false);
+  for (const c of root.children) {
+    yield* visit(c, c, '', false, false);
+    yield;
+  }
   return out;
 }
 
@@ -256,10 +260,12 @@ export function defHash(def: LevelDef, legacy = false): string {
     const { exposure: _e, volumetric: _v, grade: _g, zones: _z, ...baked } = def.visual;
     visual = { ...baked, lights: baked.lights?.map(({ beam: _b, ...l }) => l) };
   }
+  // sines and roots differ in their last digits from one engine to the next: 0.01 mm is close enough
+  const round = (_k: string, v: unknown): unknown => (typeof v === 'number' && !legacy ? Math.round(v * 1e5) / 1e5 + 0 : v);
   return hashText(JSON.stringify([
     def.solids.map((s) => [s.pos, s.size, s.rot ?? 0, s.material, s.visible === false ? 0 : 1, ...(legacy || !s.finish ? [] : [s.finish])]),
     def.elements.map(pick), def.spawn.pos, def.lighting ?? 'office', visual,
-  ]));
+  ], round));
 }
 
 export function describe(def: LevelDef, tagged: TaggedMesh[], layout: StaticLayout, L: ResolvedLighting): BakeReceivers {

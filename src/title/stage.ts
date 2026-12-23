@@ -38,6 +38,11 @@ export class TitleStage {
     this.game = game;
   }
 
+  /** What it draws with besides the level, for compiling ahead. */
+  get materials(): THREE.Material[] {
+    return [...this.dof.materials, this.dust.points.material as THREE.Material];
+  }
+
   get active(): boolean {
     return this.running;
   }

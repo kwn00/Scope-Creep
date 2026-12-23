@@ -9,7 +9,8 @@ import { h, kbd, replaceChildren, type Child } from './dom';
 import { formatMass, formatScale, massKey, PAD2 } from './format';
 import { t, txt } from './strings';
 
-export type HudMode = 'off' | 'play' | 'paused';
+/** `ride`: the level is over, the lift takes the player away: only the final time stays. */
+export type HudMode = 'off' | 'play' | 'paused' | 'ride';
 type HintKind = 'intro' | 'grab' | 'hold';
 
 const HINT_MS: Record<HintKind, number> = { intro: 7000, grab: 2800, hold: 4200 };
@@ -45,6 +46,7 @@ export class Hud {
   private readonly holdScaleNode = document.createTextNode('');
   private readonly holdMassNode = document.createTextNode('');
   private holdShown = false;
+  private stampTimer = 0;
   private lastScaleQ = Number.NaN;
   private lastMassQ = Number.NaN;
   private lastScale = 1;
@@ -173,6 +175,10 @@ export class Hud {
       if (this.holdShown) {
         this.holdShown = false;
         this.holdEl.classList.remove('is-on');
+        // what it is now stays for a moment: that is its real size from here on
+        this.holdEl.classList.add('is-set');
+        clearTimeout(this.stampTimer);
+        this.stampTimer = window.setTimeout(() => this.holdEl.classList.remove('is-set'), 620);
         this.setVignette(0);
         // Drop / rotate hints are meaningless once the prop is released.
         if (this.hintKind === 'hold') this.hideHints();
@@ -181,6 +187,7 @@ export class Hud {
     }
     if (!this.holdShown) {
       this.holdShown = true;
+      this.holdEl.classList.remove('is-set');
       this.holdEl.classList.add('is-on');
     }
     const sq = Math.round(info.scale * 100);

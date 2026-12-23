@@ -52,6 +52,11 @@ export class GrabSystem {
   t = 0;
   /** Whether the current placement is collision-free (false ⇒ can't drop here). */
   placementFree = true;
+  /**
+   * What happened, for the effects around the object (src/ui/world). Nothing in the game reads it: `refused` counts
+   * attempts to put it down (or pick it up) that failed, `sentBack` the times a barrier returned it, from where.
+   */
+  readonly notes = { refused: 0, prop: null as Prop | null, sentBack: 0, from: new THREE.Vector3(), fromScale: 1 };
   /** Last search: first crosshair hit distance and smallest droppable distance. */
   private hitT = Infinity;
   private dropT = 0;
@@ -127,10 +132,14 @@ export class GrabSystem {
     const prop = hit ? this.props.byCollider(hit.collider) : undefined;
     if (!prop) return 'none';
     if (!prop.grabbable) {
+      this.notes.refused++;
+      this.notes.prop = prop;
       if (!silent) { this.hooks.audio.play('deny'); this.hooks.ui.toast(MSG_FIXED, { kind: 'warn', ms: 2200 }); }
       return 'fixed';
     }
     if (this.player.isStandingOn(prop.collider)) {
+      this.notes.refused++;
+      this.notes.prop = prop;
       if (!silent) { this.hooks.audio.play('deny'); this.hooks.ui.toast(MSG_STANDING, { kind: 'warn', ms: 2400 }); }
       return 'standing';
     }
@@ -319,6 +328,8 @@ export class GrabSystem {
     if (!prop) return false;
     this.solve(eye, dir, camYaw);
     if (!this.placementFree) {
+      this.notes.refused++;
+      this.notes.prop = prop;
       this.hooks.audio.play('deny');
       this.hooks.ui.toast(MSG_NO_ROOM, { kind: 'warn', ms: 1800 });
       return false;
@@ -335,6 +346,10 @@ export class GrabSystem {
   reject(): void {
     const prop = this.held;
     if (!prop) return;
+    this.notes.sentBack++;
+    this.notes.prop = prop;
+    this.notes.from.copy(prop.curPos);
+    this.notes.fromScale = this.scale;
     this.release(prop, this.restPos, this.restQuat, this.restScale);
   }
 
@@ -342,6 +357,7 @@ export class GrabSystem {
   clear(): void {
     this.held = null;
     this.shape = null;
+    this.notes.prop = null;
   }
 
   private release(prop: Prop, pos: THREE.Vector3, quat: THREE.Quaternion, scale: number): void {

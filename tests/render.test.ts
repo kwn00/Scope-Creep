@@ -1,15 +1,16 @@
 /** Render module: everything that can be checked without a GPU. */
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
+import { exposureFor, inverseLook, meter, viewBlock } from '../src/render/direct';
 import { adaptation, DEFAULT_GRADE, whiteBalance } from '../src/render/grade';
 import { lodReady, MeshChunks } from '../src/render/chunks';
-import { buildLods, seamLock } from '../src/render/lod';
-import { MAX_FEATURE_LEVEL, QualityGovernor } from '../src/render/governor';
-import { wrapFragmentSource } from '../src/render/gbuffer';
+import { DepthPicture, type OccluderBox } from '../src/render/occlusion';
+import { ATTRS, buildLods, patched, seamLock } from '../src/render/lod';
+import { ChangeWatch, liveLamp, wrapFragmentSource } from '../src/render/gbuffer';
 import { NOISE_SIZE, blueNoiseBytes, noisePhase } from '../src/render/noise';
 import { jitterAt, jitterPhases } from '../src/render/passes/taa';
 import { QUALITY_PROFILES } from '../src/render/quality';
-import { filmic } from '../src/render/tonemap';
+import { addsLight, filmic, greyLook, LOOK, multipliesLight, VIEW_BLOCK, VIEW_FLOATS } from '../src/render/tonemap';
 
 const lum = (c: readonly number[]) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
 
@@ -144,70 +145,6 @@ describe('G-buffer shader wrapper', () => {
   });
 });
 
-describe('quality governor', () => {
-  const run = (g: QualityGovernor, ms: number, seconds: number) => {
-    for (let t = 0; t < seconds * 1000; t += ms) g.update(ms);
-  };
-  it('lowers resolution first, then features, one level at a time', () => {
-    const g = new QualityGovernor(0.6);
-    let lastLevel = 0;
-    for (let t = 0; t < 20000; t += 40) {
-      g.update(40);
-      if (g.featureLevel > 0) expect(g.scale).toBeCloseTo(0.6, 5);
-      expect(g.featureLevel - lastLevel).toBeLessThanOrEqual(1);
-      lastLevel = g.featureLevel;
-    }
-    expect(g.featureLevel).toBe(MAX_FEATURE_LEVEL);
-  });
-  it('stays at full quality on a machine that holds 60 Hz, and ignores a hitch', () => {
-    const g = new QualityGovernor(0.6);
-    run(g, 16.7, 20);
-    g.update(400);
-    g.update(3000);
-    run(g, 16.7, 2);
-    expect(g.scale).toBe(1);
-    expect(g.featureLevel).toBe(0);
-  });
-  it('recovers when the load goes away, without oscillating', () => {
-    const g = new QualityGovernor(0.6);
-    run(g, 40, 20);
-    expect(g.featureLevel).toBeGreaterThan(0);
-    run(g, 8, 900);
-    expect(g.scale).toBe(1);
-    expect(g.featureLevel).toBe(0);
-    // a machine that is only fast enough without the features must settle, not flip-flop
-    const h = new QualityGovernor(0.6);
-    let flips = 0;
-    let last = 0;
-    for (let i = 0; i < 60 * 300; i++) {
-      h.update(h.featureLevel >= 1 && h.scale < 0.95 ? 16.7 : 30);
-      if (h.featureLevel !== last) flips++;
-      last = h.featureLevel;
-    }
-    expect(flips).toBeLessThan(14);
-  });
-});
-
-describe('governor started from a measurement', () => {
-  it('leaves fast machines alone and starts slow ones lower', () => {
-    const g = new QualityGovernor(0.6);
-    g.prime(6);
-    expect(g.state).toMatchObject({ scale: 1, featureLevel: 0 });
-    g.prime(16);
-    expect(g.scale).toBeLessThan(1);
-    expect(g.scale).toBeGreaterThan(0.6);
-    expect(g.featureLevel).toBe(0);
-    g.prime(45);
-    expect(g.scale).toBe(0.6);
-    expect(g.featureLevel).toBeGreaterThan(0);
-  });
-  it('still recovers when the measurement was too pessimistic', () => {
-    const g = new QualityGovernor(0.6);
-    g.prime(45);
-    for (let i = 0; i < 60 * 90; i++) g.update(8);
-    expect(g.state).toMatchObject({ scale: 1, featureLevel: 0 });
-  });
-});
 
 describe('chromatic adaptation', () => {
   const apply = (m: number[], c: readonly number[]) => [0, 1, 2].map((r) => m[r * 3] * c[0] + m[r * 3 + 1] * c[1] + m[r * 3 + 2] * c[2]);
@@ -228,6 +165,37 @@ describe('chromatic adaptation', () => {
     expect(spread(part)).toBeLessThan(spread([...warm]) * 0.5);
     expect(part[0]).toBeGreaterThan(part[1]); // still warm, still in the same order
     expect(part[1]).toBeGreaterThan(part[2]);
+  });
+});
+
+describe('look of the direct path', () => {
+  it('fills the uniform block in std140 order: colour matrix by columns, then five vectors', () => {
+    const out = new Float32Array(VIEW_FLOATS);
+    viewBlock(out, { ...DEFAULT_GRADE, contrast: 1.4, pivot: 0.3, saturation: 1.1, vignette: 0.2, lift: [0.01, 0.02, 0.03] }, [1, 2, 3, 4, 5, 6, 7, 8, 9], 1, 200, 100);
+    expect([...out.slice(0, 12)]).toEqual([2, 8, 14, 0, 4, 10, 16, 0, 6, 12, 18, 0]);
+    const f = (i: number, n: number) => [...out.slice(i, i + n)].map((v) => Math.round(v * 1000) / 1000);
+    expect(f(12, 4)).toEqual([1.4, 0.3, 1.1, 0.2]);
+    expect(f(16, 8)).toEqual([1, 1, 1, 0, 1, 1, 1, 0]);
+    expect(f(24, 8)).toEqual([0.01, 0.02, 0.03, 0, 0.005, 0.01, 2, 0]);
+    // 3 columns + 5 vectors of 4 floats, in the order of the GLSL block
+    expect(VIEW_BLOCK.match(/\b(mat3|vec4) scv\w+/g)).toEqual(['mat3 scvWhite', 'vec4 scvLook', 'vec4 scvShadow', 'vec4 scvHigh', 'vec4 scvLift', 'vec4 scvScreen']);
+    expect(THREE.ShaderChunk.tonemapping_pars_fragment).toContain(VIEW_BLOCK);
+  });
+  it('meters a finished picture: reads back the light that was drawn, whatever the exposure was', () => {
+    const g = { ...DEFAULT_GRADE, contrast: 1.36, pivot: 0.28, lift: [0.01, 0.01, 0.02] as const };
+    const inverse = inverseLook(g);
+    const srgb = (v: number) => Math.round(255 * (v < 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055));
+    for (const scene of [0.03, 0.2, 0.9]) for (const ev of [-0.5, 0, 0.8]) {
+      const px = new Uint8Array(32 * 18 * 4).fill(srgb(greyLook(scene * 2 ** ev, g)));
+      expect(Math.abs(meter(px, 32, 18, inverse, ev) - Math.log2(scene))).toBeLessThan(0.12);
+    }
+  });
+  it('opens up in the dark, closes in bright light, within the limits of the preset', () => {
+    const g = { ...DEFAULT_GRADE, autoKey: 0.3, autoStrength: 0.5, autoMaxEv: 0.9 };
+    expect(exposureFor(g, Math.log2(0.3))).toBeCloseTo(0, 6);
+    expect(exposureFor(g, Math.log2(0.15))).toBeCloseTo(0.5, 6);
+    expect(exposureFor(g, -9)).toBe(0.9);
+    expect(exposureFor(g, 3)).toBe(-0.9);
   });
 });
 
@@ -270,37 +238,139 @@ describe('static meshes in pieces', () => {
     return out;
   };
 
-  it('draw every triangle exactly once, get coarser with distance and leave no trace', async () => {
+  /** Looks along the row, with nothing in the way. */
+  const looking = (x: number, yaw: number): { camera: THREE.PerspectiveCamera; picture: DepthPicture } => {
+    const camera = new THREE.PerspectiveCamera(75, 16 / 9, 0.03, 400);
+    camera.position.set(x, 1, 0);
+    camera.rotation.y = yaw;
+    camera.updateMatrixWorld();
+    const picture = new DepthPicture();
+    picture.begin(camera);
+    return { camera, picture };
+  };
+
+  it('draw every triangle in view exactly once, nearest first, get coarser with distance and leave no trace', async () => {
     await lodReady();
     const m = row();
     const parent = new THREE.Group().add(m);
     parent.updateMatrixWorld(true);
     const all = triangles(m.geometry.index!.array, 0, m.geometry.index!.count).sort();
-    const chunks = new MeshChunks([m], 'high', true);
-    const pieces = m.children as THREE.Mesh[];
-    expect(pieces.length).toBeGreaterThan(3);
-    expect(pieces.flatMap((p) => triangles(p.geometry.index!.array, p.geometry.drawRange.start, p.geometry.drawRange.count)).sort()).toEqual(all);
-    for (const p of pieces) expect(p.geometry.boundingSphere!.radius).toBeLessThan(16);
+    const chunks = new MeshChunks('t1', [m], 'high', true);
     expect(m.layers.mask).toBe(0);
+    expect(m.children).toHaveLength(1); // one object, however many pieces
+    expect(chunks.stats.pieces).toBeGreaterThan(6);
+    const drawn = (): Array<[number, number]> => chunks.picked()[0].ranges;
+    const index = (): ArrayLike<number> => chunks.picked()[0].index.array;
+    const P = m.geometry.getAttribute('position');
+    const x = ([start, count]: [number, number]): number => {
+      let s = Infinity;
+      for (let i = start; i < start + count; i++) s = Math.min(s, P.getX(index()[i]));
+      return s;
+    };
 
-    const camera = new THREE.PerspectiveCamera(75, 16 / 9, 0.03, 400);
-    camera.position.set(-1.5, 1, 0);
-    camera.updateMatrixWorld();
-    chunks.update(camera, 1080);
-    const count = (p: THREE.Mesh): number => p.geometry.drawRange.count;
-    const sorted = [...pieces].sort((a, b) => a.geometry.boundingBox!.min.x - b.geometry.boundingBox!.min.x);
-    expect(count(sorted[sorted.length - 1])).toBeLessThan(count(sorted[0]) * 0.6);
+    const far = looking(-1.5, -Math.PI / 2);
+    chunks.update(far.camera, 1080, far.picture);
+    expect(drawn()).toHaveLength(chunks.stats.pieces);
+    const near = drawn().map(x);
+    for (let i = 1; i < near.length; i++) expect(near[i]).toBeGreaterThan(near[i - 1]);
     // the coarse index lists stay inside the shared buffer and its vertices
-    for (const p of pieces) {
-      const { start, count: n } = p.geometry.drawRange;
-      const I = p.geometry.index!;
-      expect(start + n).toBeLessThanOrEqual(I.count);
-      for (let i = start; i < start + n; i++) expect(I.getX(i)).toBeLessThan(m.geometry.getAttribute('position').count);
-    }
+    for (const [start, count] of drawn()) for (let i = start; i < start + count; i++) expect(index()[i]).toBeLessThan(P.count);
+    const total = (): number => drawn().reduce((n, [, c]) => n + c / 3, 0);
+    const coarse = total();
+
+    // a picture so large that every pixel counts wants the original: every triangle once
+    chunks.update(far.camera, 1e7, far.picture);
+    expect(drawn().flatMap(([s, c]) => triangles(index(), s, c)).sort()).toEqual(all);
+    expect(coarse).toBeLessThan(total() * 0.8);
+    // looking away: nothing
+    const away = looking(-1.5, Math.PI / 2);
+    chunks.update(away.camera, 1080, away.picture);
+    expect(drawn()).toHaveLength(0);
+
     chunks.dispose();
     expect(m.children).toHaveLength(0);
     expect(m.layers.mask).toBe(1);
     expect(m.geometry.getAttribute('position')).toBeDefined();
+  });
+
+  it('are left out behind a wall, end at walls, and come back at once after a restart', async () => {
+    await lodReady();
+    const m = row();
+    m.updateMatrixWorld(true);
+    // a wall across the row at x = 21, and one beside it
+    const walls: OccluderBox[] = [
+      { c: [21, 1.5, 0], h: [0.1, 1.5, 3], r: null },
+      { c: [33, 1.5, 9], h: [0.1, 1.5, 3], r: null },
+    ];
+    const first = new MeshChunks('t2', [m], 'high', true, walls);
+    const v = looking(12, -Math.PI / 2);
+    for (const w of walls) v.picture.box(w);
+    first.update(v.camera, 1080, v.picture);
+    const ranges = first.picked()[0].ranges;
+    expect(ranges.length).toBeGreaterThan(0);
+    expect(first.stats.hidden).toBeGreaterThan(0);
+    const I = first.picked()[0].index.array;
+    const P = m.geometry.getAttribute('position');
+    for (const [s, c] of ranges) for (let i = s; i < s + c; i++) expect(P.getX(I[i])).toBeLessThan(21.6);
+    // the shadow map draws all triangles from the shared buffer
+    const caster = m.userData.scCaster as THREE.BufferGeometry;
+    expect(caster.drawRange.count).toBe(m.geometry.index!.count);
+    first.dispose();
+    expect(m.userData.scCaster).toBeUndefined();
+    const again = new MeshChunks('t2', [m], 'high', false, walls); // no worker here: nothing left to do for one
+    expect(again.stats).toMatchObject({ recalled: 1, ready: true });
+    again.update(v.camera, 1080, v.picture);
+    expect(again.picked()[0].ranges).toEqual(ranges);
+    await again.settled;
+    again.dispose();
+  });
+
+  it('never lose a face: what the simplifier drops comes back', async () => {
+    // a rail whose front the coarse version has lost; its top is there, and so is the back, which faces the other way
+    const box = new THREE.BoxGeometry(2, 0.06, 0.02);
+    const P = box.getAttribute('position').array as Float32Array;
+    const whole = Uint32Array.from(box.index!.array);
+    const without = Uint32Array.from([...whole.slice(0, 24), ...whole.slice(30)]); // 24 … 29: + z
+    expect(triangles(patched(P, whole, without, 0.004), 0, 36).sort()).toEqual(triangles(whole, 0, 36).sort());
+    expect(patched(P, whole, whole, 0.004)).toHaveLength(36); // nothing comes back where nothing is missing
+
+    // and for real: many thin things in one mesh, through the whole machinery
+    await lodReady();
+    let seed = 11;
+    const rnd = (): number => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+    const pos: number[] = [], att: number[] = [], idx: number[] = [];
+    for (let k = 0; k < 220; k++) {
+      const g = k % 3 ? new THREE.BoxGeometry(0.3 + rnd(), 0.01 + rnd() * 0.07, 0.004 + rnd() * 0.03, 6, 1, 1) : new THREE.SphereGeometry(0.03 + rnd() * 0.1, 20, 12);
+      g.rotateY(rnd() * 6).translate(rnd() * 3, rnd() * 2, rnd() * 3);
+      const base = pos.length / 3;
+      const n = g.getAttribute('normal');
+      pos.push(...(g.getAttribute('position').array as unknown as number[]));
+      for (let i = 0; i < n.count; i++) att.push(n.getX(i), n.getY(i), n.getZ(i), 0.8, 0.8, 0.8, 0);
+      for (const i of g.index!.array) idx.push(i + base);
+    }
+    const position = new Float32Array(pos);
+    const index = new Uint32Array(idx);
+    const { levels: [levels] } = buildLods({ id: 0, position, attributes: new Float32Array(att), index, pieces: [{ start: 0, count: index.length }] });
+    expect(att.length / ATTRS).toBe(pos.length / 3);
+    expect(levels.length).toBeGreaterThan(0);
+    const at = new THREE.BufferAttribute(position, 3);
+    const read = (ix: Uint32Array, i: number): { t: THREE.Triangle; n: THREE.Vector3 } => {
+      const t = new THREE.Triangle().setFromAttributeAndIndices(at, ix[i], ix[i + 1], ix[i + 2]);
+      return { t, n: t.getNormal(new THREE.Vector3()) };
+    };
+    const m = new THREE.Vector3(), q = new THREE.Vector3();
+    for (const l of levels) {
+      expect(l.index.length).toBeLessThan(index.length * 0.76);
+      const drawn = Array.from({ length: l.index.length / 3 }, (_, i) => read(l.index, i * 3));
+      const tol = l.error * 1.5 + 0.0006;
+      for (let i = 0; i < index.length; i += 3 * 31) {
+        const o = read(index, i);
+        if (o.t.getArea() < 1e-8) continue;
+        o.t.getMidpoint(m);
+        const there = drawn.some((u) => u.n.dot(o.n) > 0.29 && u.t.closestPointToPoint(m, q).distanceTo(m) <= tol);
+        expect(there, `triangle ${i / 3} at error ${l.error}`).toBe(true);
+      }
+    }
   });
 
   it('keep the seam between two colours in place on every level', async () => {
@@ -338,8 +408,86 @@ describe('static meshes in pieces', () => {
     const small = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
     const glass = row();
     (glass.material as THREE.Material).transparent = true;
-    const c = new MeshChunks([small, glass], 'low', true);
+    const c = new MeshChunks('t3', [small, glass], 'low', true);
     expect(c.stats.meshes).toBe(0);
     c.dispose();
+  });
+});
+
+describe('lamps that show a state', () => {
+  const run = (f: (t: number) => number, from: number, to: number, fps: number): number => {
+    const w = new ChangeWatch();
+    let n = 0;
+    for (let i = Math.round((from - 1) * fps); i < to * fps; i++) { const on = w.update([f(i / fps), 0.2]); if (on && i >= from * fps) n++; }
+    return n / ((to - from) * fps);
+  };
+
+  it('count as changing from the start of a change to a few frames after it, at any frame rate', () => {
+    const fade = (t: number) => 2.6 * Math.min(1, Math.max(0, t / 0.6));
+    for (const fps of [30, 60, 144]) {
+      expect(run(fade, 0.06, 0.6, fps)).toBeGreaterThan(0.95);
+      expect(run(fade, -1, -0.02, fps)).toBe(0);
+      expect(run(fade, 1.4, 3, fps)).toBe(0);
+    }
+  });
+
+  it('do not count as changing while they only breathe', () => {
+    expect(run((t) => 0.94 + 0.06 * Math.sin(t * 3.3), 0, 6, 60)).toBe(0);
+  });
+
+  it('keep the shader changes and the program of the material they are made from apart from others', () => {
+    const plain = new THREE.MeshBasicMaterial(), a = liveLamp(new THREE.MeshBasicMaterial()), b = new THREE.MeshBasicMaterial();
+    b.onBeforeCompile = (s) => { s.fragmentShader += '// b'; };
+    liveLamp(b);
+    const s = { uniforms: {} as Record<string, unknown>, vertexShader: '', fragmentShader: '#include <common>\n' };
+    b.onBeforeCompile(s as unknown as THREE.WebGLProgramParametersWithUniforms, null as unknown as THREE.WebGLRenderer);
+    expect(s.fragmentShader).toContain('// b');
+    expect(s.fragmentShader).toContain('uniform float scLive;');
+    expect(s.uniforms.scLive).toEqual({ value: 0 });
+    expect(new Set([plain, a, b].map((m) => m.customProgramCacheKey())).size).toBe(3);
+  });
+});
+
+describe('light laid over the picture on tier low', () => {
+  const srgb = (v: number) => (v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055);
+  const show = (c: readonly number[]) => {
+    const y = Math.max(lum(c), 1e-5), x = Math.log2(y / LOOK.pivot), reach = x < 0 ? LOOK.reach : LOOK.reachUp;
+    const g = 2 ** ((LOOK.contrast - 1) * reach * Math.tanh(x / reach));
+    return filmic(c.map((v) => Math.max(0, y * g + (v * g - y * g) * LOOK.saturation)) as [number, number, number]).map(srgb);
+  };
+
+  it('looks like light added before the exposure, where adding display values would give white', () => {
+    let white = 0, off = 0, plain = 0, n = 0;
+    for (const wall of [0.03, 0.15, 0.45]) {
+      for (const beam of [[10, 2.9, 1.9], [2.4, 0.75, 0.5], [0.9, 0.14, 0.09], [0.2, 0.01, 0.005]]) {
+        const want = show(beam.map((v) => v + wall)), behind = show([wall, wall, wall]), s = show(beam);
+        const got = s.map((v, i) => Math.min(1, v + behind[i] * (1 - 0.5 * (lum(s) + Math.min(...s)))));
+        got.forEach((v, i) => {
+          off += Math.abs(v - want[i]);
+          plain += Math.abs(Math.min(1, s[i] + behind[i]) - want[i]);
+          n++;
+          expect(Math.abs(v - want[i])).toBeLessThan(0.25);
+        });
+        white += s.every((v, i) => v + behind[i] >= 1) ? 1 : 0;
+      }
+    }
+    expect(off / n).toBeLessThan(0.05);
+    expect(off).toBeLessThan(plain * 0.6);
+    expect(white).toBeGreaterThan(3); // what plain adding would do
+  });
+
+  it('is appended inside main(), once with a tone curve', () => {
+    const body = (extra: string) => `void main() {\n  if ( true ) { gl_FragColor = vec4( 1.0 ); }${extra}\n}\n`;
+    const a = addsLight(new THREE.ShaderMaterial({ fragmentShader: body('\n  #include <tonemapping_fragment>') }));
+    const b = addsLight(new THREE.ShaderMaterial({ fragmentShader: body('') }), true);
+    const c = multipliesLight(new THREE.ShaderMaterial({ fragmentShader: body('') }));
+    for (const m of [a, b, c]) {
+      expect(m.fragmentShader.split('{').length).toBe(m.fragmentShader.split('}').length);
+      expect(m.fragmentShader.trimEnd().endsWith('#endif\n}')).toBe(true);
+    }
+    expect(a.fragmentShader.split('<tonemapping_fragment>')).toHaveLength(2);
+    expect(b.fragmentShader.split('<tonemapping_fragment>')).toHaveLength(2);
+    expect(c.fragmentShader).not.toContain('<tonemapping_fragment>');
+    expect([a.blendSrc, c.blendSrc]).toEqual([THREE.OneFactor, THREE.DstColorFactor]);
   });
 });

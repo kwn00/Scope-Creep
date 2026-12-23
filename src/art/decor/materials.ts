@@ -6,13 +6,14 @@
  * shared `decorTime` uniform.
  */
 import * as THREE from 'three';
-import { hasAsset, assetUrl } from '../../assets';
+import { loadBinary } from '../../assets';
 import type { LevelDef, MaterialName } from '../../types';
 import { addSetProvider, getMaterial, materialTier, onMaterialQuality } from '../materials';
 import { onSetChange, requestSet, setInfo, setState, type SetId } from '../pbr/library';
 import { bindSurface, specSets, SurfaceMaterial, unbindSurface, type SurfaceSpec } from '../pbr/surface';
 import { markShared } from '../util';
-import { labelTexture, printTexture, screenTexture } from './atlas';
+import type { Steps } from '../../render/slices';
+import { labelTexture, printSteps, printTexture, screenTexture } from './atlas';
 import type { Slot as KitSlot } from './kit';
 import { blobTex, fabricTex, grainTex, leafTex, louverTex, peelTex, perfTex, rugTex, soilTex, stoneTex, type TexSet } from './textures';
 
@@ -203,6 +204,13 @@ function std(p: THREE.MeshStandardMaterialParameters): THREE.MeshStandardMateria
 
 const mats = new Map<DecorSlot, THREE.Material>();
 
+/**
+ * Letters, lights, screens and prints lie half a millimetre above what carries them: too little to tell apart from afar.
+ * A constant offset (0.7 mm at 9 m, 4 mm at 20 m), none that grows with the slope: that would pull lamps through the lip
+ * that hides them.
+ */
+const ON_TOP = { polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -8 } as const;
+
 function make(slot: DecorSlot): THREE.Material {
   if (SURFACES[slot]) {
     const mat = new SurfaceMaterial({ vertexColors: true });
@@ -244,7 +252,7 @@ function make(slot: DecorSlot): THREE.Material {
       return m;
     }
     case 'glow': {
-      const m = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide });
+      const m = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, ...ON_TOP });
       m.onBeforeCompile = (s) => {
         s.uniforms.uDecorTime = decorTime;
         s.vertexShader = s.vertexShader
@@ -269,9 +277,9 @@ function make(slot: DecorSlot): THREE.Material {
     }
     case 'screen':
       // white on a screen is as bright as paper in the same room, not a lamp: the text stays readable in the sun
-      return new THREE.MeshBasicMaterial({ color: SCREEN, vertexColors: true, map: screenTexture() });
+      return new THREE.MeshBasicMaterial({ color: SCREEN, vertexColors: true, map: screenTexture(), ...ON_TOP });
     case 'print':
-      return std({ map: printTexture(), roughness: 0.72, metalness: 0 });
+      return std({ map: printTexture(), roughness: 0.72, metalness: 0, ...ON_TOP });
     case 'blob': {
       const t = blobTex();
       return new THREE.MeshBasicMaterial({
@@ -335,8 +343,12 @@ export function setDecorBlobStrength(detail: number): void {
 const KIT_SLOTS: readonly DecorSlot[] = ['paint', 'plastic', 'gloss', 'fabric', 'wood', 'metal', 'chrome', 'clear', 'glow', 'screen', 'print', 'leaf', 'stone', 'perf', 'cardboard', 'rug', 'louver', 'soil', 'blob'];
 
 /** Build every slot material + atlas now (e.g. behind a loading bar). */
-export function preloadDecorMaterials(): void {
-  for (const s of KIT_SLOTS) slotMaterial(s);
+export function* preloadDecorMaterials(): Steps {
+  yield* printSteps();
+  for (const s of KIT_SLOTS) {
+    slotMaterial(s);
+    yield;
+  }
 }
 
 /** Texture sets of a list of slots. */
@@ -349,12 +361,12 @@ export function slotTextureSets(slots: Iterable<string>): SetId[] {
   return [...out];
 }
 
-/** Material names in the header of a (gzipped) decor GLB; reads only as much of the file as needed. */
+/** Material names in the header of a (gzipped) decor GLB; unpacks only as much of the file as needed. */
 async function glbSlots(path: string): Promise<string[] | null> {
-  if (!hasAsset(path) || typeof DecompressionStream === 'undefined') return null;
-  const res = await fetch(assetUrl(path));
-  if (!res.ok || !res.body) return null;
-  const raw = new Uint8Array(await res.arrayBuffer());
+  if (typeof DecompressionStream === 'undefined') return null;
+  const file = await loadBinary(path);
+  if (!file) return null;
+  const raw = new Uint8Array(file);
   const gz = raw[0] === 0x1f && raw[1] === 0x8b;
   const src = new Blob([raw]).stream();
   const reader = (gz ? src.pipeThrough(new DecompressionStream('gzip')) : src).getReader() as ReadableStreamDefaultReader<Uint8Array>;

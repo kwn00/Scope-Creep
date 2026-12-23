@@ -29,6 +29,9 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const TOOL = path.join(ROOT, 'tools/lightbaker');
 const VALUED = ['--quality', '--dist', '--threads', '--raw', '--out', '--size', '--exposure'];
 const args = process.argv.slice(2);
+/** A misspelt option (or --help) must not start an hour of work. */
+const odd = args.find((a) => a.startsWith('--') && !['dist', 'export-only', 'exposure', 'no-export', 'no-pack', 'out', 'preview', 'quality', 'raw', 'size', 'threads', 'views', 'cam', 'mode'].includes(a.slice(2)));
+if (odd) { console.error(`unknown option ${odd}: the options are explained at the head of this script`); process.exit(2); }
 const has = (n) => args.includes(n);
 const opt = (n, d) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : d; };
 const RAW = path.resolve(opt('--raw', path.join(ROOT, '.bake')));

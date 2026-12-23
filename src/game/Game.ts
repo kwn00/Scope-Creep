@@ -16,14 +16,22 @@ import { Input, type Actions, type MoveInput } from './input';
 import { Player } from './player';
 import { PropSystem } from './props';
 import { GrabSystem, type GrabResult } from './grab';
-import { buildStaticWorld, type StaticWorld } from './staticWorld';
+import { staticSteps, type StaticWorld } from './staticWorld';
 import { createElement, DoorElement, Phase, SignalBus, type ElementCtx, type GameElement } from './elements';
 import { DEG, DisposeBin, clamp, forwardFromYawPitch } from './util';
-import { buildExterior, type ExteriorHandle } from '../art/exterior';
+import { exteriorSteps, sealBackdrop, sealedExterior, type ExteriorHandle } from '../art/exterior';
+import { releaseCube } from '../art/exterior/capture';
+import { forgetCloudTexture } from '../art/exterior/glsl';
+import { forgetEnvironment } from '../art/environment';
+import { setAtlasLimit } from '../art/signs';
 import { buildDetail, type DetailHandle } from './detail';
 import { LevelLighting } from '../lighting/level';
+import { GI } from '../lighting/shader';
 import { lodReady } from '../render/chunks';
-import { QualityGovernor, RenderPipeline, installGBuffer, qualityProfile, renderDirect, supportsHdr, type FrameInfo, type GradeParams, type PipelineStats } from '../render';
+import { Occlusion } from '../render/occlusion';
+import { run, runInSlices, type Steps } from '../render/slices';
+import { bufferSteps, compileSteps, firstUseSteps, gpuDone, linked } from '../render/warm';
+import { DirectView, GpuTimer, QualityGovernor, RenderPipeline, gpuName, installGBuffer, qualityProfile, supportsHdr, timeFrame, type FrameInfo, type GovernorState, type GradeParams, type Measurement, type PipelineStats } from '../render';
 
 export type GameMode = 'idle' | 'attract' | 'playing' | 'paused' | 'complete';
 
@@ -36,6 +44,8 @@ export interface GameEvents {
   onRestartKey?(): void;
   /** Esc without pointer lock, or window blur, while playing. */
   onPauseRequest?(): void;
+  /** The GPU was taken away (true), or is back and everything is drawn again (false). */
+  onContextLost?(lost: boolean): void;
 }
 
 export interface GameOptions {
@@ -44,6 +54,15 @@ export interface GameOptions {
   audio: AudioEngine;
   testMode: boolean;
 }
+
+/** Texture slots of three's materials. */
+const MAPS = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'alphaMap', 'aoMap', 'bumpMap', 'clearcoatNormalMap'] as const;
+
+/** Shows a phase of loading, begun at `t`, in the browser's profiler and in scripts/gfx/startup.mjs. */
+const mark = (name: string, t: number): void => { try { performance.measure(`load:${name}`, { start: t }); } catch { /* old browsers */ } };
+
+/** Lowest internal resolution, as a share of what the tier starts with. */
+const MIN_SCALE = 0.6;
 
 const MSG_RESPAWN: Txt = { en: 'HR walked you back to the start. Mind the gap.', ko: '인사팀이 처음 자리로 데려다줬어요. 발밑 조심하세요.' };
 
@@ -55,6 +74,14 @@ function selectTier(q: Quality): void {
   setArtTier(q);
   setArtQuality('high');
   setDecorQuality('high');
+}
+
+/** Pictures that are kept across levels and exist only on the GPU: gone with its context. */
+function forgetDrawn(renderer: THREE.WebGLRenderer): void {
+  releaseCube(renderer);
+  forgetCloudTexture();
+  forgetEnvironment(renderer);
+  LevelLighting.forgetProbes();
 }
 
 interface LevelRuntime {
@@ -91,6 +118,12 @@ export class Game {
    */
   suspended = false;
 
+  /**
+   * Called for every picture after everything has its pose and before the light looks at it: effects may add to what
+   * is seen (src/ui/world/fx.ts), never to what happens.
+   */
+  decorate: ((dt: number) => void) | null = null;
+
   /** Level timer (seconds of simulated play). */
   time = 0;
   timerRunning = false;
@@ -117,7 +150,15 @@ export class Game {
   private resizeObs: ResizeObserver | null = null;
   /** HDR post pipeline (null on 'low' or without half-float render targets). */
   private pipeline: RenderPipeline | null = null;
-  private readonly dynres = new QualityGovernor(0.6);
+  /** Draws straight to the canvas when there is no pipeline. */
+  private readonly direct: DirectView;
+  private readonly dynres = new QualityGovernor(MIN_SCALE);
+  /** GPU time of the frames of play; null in test mode. */
+  private timer: GpuTimer | null = null;
+  /** Main thread time of the last frame (ms). */
+  private cpuMs = 0;
+  /** Nothing can be drawn: the browser has taken the GPU away. */
+  private lost = false;
   /** What the pipeline needs to know about a frame (reused every frame). */
   private readonly frameInfo: FrameInfo = {};
   private readonly dynamic: THREE.Object3D[] = [];
@@ -148,14 +189,27 @@ export class Game {
     this.settings = opts.settings;
     this.realtime = !opts.testMode;
     // the exporter of the light bake wants the plain meshes, screenshots want the same picture every time
-    if (opts.testMode) LevelLighting.pieces = new URLSearchParams(window.location.search).has('bake') ? 'off' : 'sync';
+    if (opts.testMode) {
+      // the baker wants the meshes as they are, comparisons (scripts/gfx/compare.mjs --ref) a picture nothing was simplified or left out in
+      const query = new URLSearchParams(window.location.search);
+      LevelLighting.pieces = query.has('bake') || query.get('pieces') === 'off' ? 'off' : 'sync';
+    }
 
-    this.camera = new THREE.PerspectiveCamera(opts.settings.fov, 16 / 9, 0.03, 400);
+    // near: as far out as a jump under a lintel allows; depth precision (prints, letters, inlays on surfaces) grows with it
+    this.camera = new THREE.PerspectiveCamera(opts.settings.fov, 16 / 9, 0.05, 400);
     this.camera.rotation.order = 'YXZ';
     selectTier(opts.settings.quality);
     this.renderer = this.createRenderer(opts.settings.quality);
+    this.direct = new DirectView(this.renderer);
     initLoaders(this.renderer);
-    container.appendChild(this.renderer.domElement);
+    setAtlasLimit(this.renderer.capabilities.maxTextureSize);
+    const canvas = this.renderer.domElement;
+    container.appendChild(canvas);
+    if (!opts.testMode) this.timer = new GpuTimer(this.renderer.getContext() as WebGL2RenderingContext);
+    // three listens first: it keeps the context restorable and sets itself up again
+    canvas.addEventListener('webglcontextlost', () => this.onLost());
+    canvas.addEventListener('webglcontextrestored', () => this.onRestored());
+    document.addEventListener('visibilitychange', () => this.dynres.interrupt());
     this.buildPipeline();
 
     this.input = new Input(container);
@@ -217,7 +271,7 @@ export class Game {
     const P = qualityProfile(q);
     const w = Math.max(1, this.container.clientWidth || window.innerWidth);
     const h = Math.max(1, this.container.clientHeight || window.innerHeight);
-    const budget = Math.sqrt(P.maxPixels / (w * h));
+    const budget = Math.sqrt(P.maxOutput / (w * h));
     return Math.max(0.5, Math.min(window.devicePixelRatio || 1, P.maxPixelRatio, budget));
   }
 
@@ -231,15 +285,16 @@ export class Game {
     if (profile.post && supportsHdr(this.renderer)) {
       try {
         this.pipeline = new RenderPipeline(this.renderer, q);
-        if (this.rt) this.pipeline.setGrade(this.rt.env.grade);
       } catch (err) {
         console.warn('[render] post pipeline unavailable, rendering directly', err);
         this.pipeline = null;
       }
     }
+    if (this.rt) this.setGrade(this.rt.env.grade);
     // the temporal resolve sees every texel over a few frames: sample sharper mips than a single frame could
     setTextureLodBias(this.pipeline ? -0.5 : 0);
-    this.dynres.reset();
+    this.startScale = 0; // set with the size of the canvas
+    this.resizePipeline();
   }
 
   /** Fit canvas, camera and render targets to the window and to the renderer's pixel ratio. */
@@ -260,11 +315,26 @@ export class Game {
     this.dirty = true;
   }
 
-  private resizePipeline(): void {
-    if (!this.pipeline) return;
-    const pr = this.renderer.getPixelRatio();
-    this.pipeline.setSize(Math.floor(this.cssW * pr), Math.floor(this.cssH * pr));
+  private setGrade(g: GradeParams): void {
+    this.pipeline?.setGrade(g);
+    this.direct.setGrade(g);
   }
+
+  private resizePipeline(): void {
+    const pr = this.pipeline ? this.renderer.getPixelRatio() : 1;
+    const w = Math.floor(this.cssW * pr);
+    const h = Math.floor(this.cssH * pr);
+    // a canvas larger than the tier's budget is drawn at a lower internal resolution and filled by the temporal filter
+    const start = this.pipeline ? Math.min(1, Math.sqrt(qualityProfile(this.settings.quality).maxPixels / Math.max(1, w * h))) : 1;
+    if (Math.abs(start - this.startScale) > 0.02) {
+      this.startScale = start;
+      this.dynres.configure(MIN_SCALE * start, start);
+      this.applyRenderScale(this.dynres.scale);
+    }
+    this.pipeline?.setSize(w, h);
+  }
+  /** Internal resolution the tier starts with on this canvas. */
+  private startScale = 0;
 
   /** Apply a dynamic-resolution scale: pipeline tiers scale their internal targets, 'low' its pixels. */
   private applyRenderScale(scale: number): void {
@@ -280,20 +350,27 @@ export class Game {
     }
   }
 
+  /** Drawn straight to the screen (tier low): no HDR buffer for effects to add light to. */
+  get toScreen(): boolean {
+    return this.pipeline === null;
+  }
+
   /** Current internal render scale (dynamic resolution; 1 = full). */
   get renderScale(): number {
     return this.dynres.scale;
   }
 
   /** Render diagnostics for probes / debugging. */
-  renderDebug(): { quality: Quality; scale: number; frameMs: number; pixelRatio: number; pipeline: PipelineStats | null; lighting: LevelLighting['stats'] | null; calls: number; triangles: number } {
+  renderDebug(): { quality: Quality; scale: number; frameMs: number; governor: GovernorState; cpuMs: number; pixelRatio: number; pipeline: PipelineStats | null; lighting: LevelLighting['stats'] | null; calls: number; triangles: number } {
     return {
       quality: this.settings.quality,
       scale: this.dynres.scale,
       frameMs: Math.round(this.dynres.frameMs * 10) / 10,
+      governor: this.dynres.state,
+      cpuMs: Math.round(this.cpuMs * 10) / 10,
       pixelRatio: this.renderer.getPixelRatio(),
       pipeline: this.pipeline ? this.pipeline.stats() : null,
-      lighting: this.rt?.lighting.stats ?? null,
+      lighting: this.rt?.lighting?.stats ?? null, // (null while a level is being built)
       calls: this.renderer.info.render.calls,
       triangles: this.renderer.info.render.triangles,
     };
@@ -306,7 +383,7 @@ export class Game {
 
   /** Debug: override parts of the current preset's pipeline look (tuning aid). */
   debugGrade(partial: Partial<GradeParams>): void {
-    if (this.rt && this.pipeline) this.pipeline.setGrade({ ...this.rt.env.grade, ...partial });
+    if (this.rt) this.setGrade({ ...this.rt.env.grade, ...partial });
     this.dirty = true;
   }
 
@@ -316,8 +393,8 @@ export class Game {
     this.dirty = true;
   }
 
-  /** Lights, exterior, shadow map and reflection probes for the current level and tier. */
-  private lightLevel(): void {
+  /** Lights and exterior for the current level and tier; captureLevel() follows. */
+  private *lightLevel(): Steps {
     const rt = this.rt;
     if (!rt) return;
     const q = this.settings.quality;
@@ -331,43 +408,103 @@ export class Game {
       grade: def.visual?.grade,
       bounds: stat.bounds,
     });
-    rt.exterior = buildExterior(this.scene, this.renderer, preset, stat.bounds, q);
+    yield;
+    const { open, portals } = stat.layout;
+    let t = performance.now();
+    const windows = open || portals.length > 0 || def.solids.some((s) => s.material === 'skyWindow' && s.visible !== false);
+    rt.exterior = windows ? yield* exteriorSteps(this.scene, this.renderer, preset, stat.bounds, q) : sealedExterior(this.renderer);
+    mark('city', t);
     rt.env.matchExterior();
-    lighting.start(rt.env.sun, rt.props.list);
-    this.pipeline?.setGrade(rt.env.grade);
+    lighting.sunlight(rt.env.sun, rt.props.list);
+    sealBackdrop(!stat.layout.open);
+    this.setGrade(rt.env.grade);
+    this.lampsOn?.();
+    yield;
+    t = performance.now();
+    yield lighting.settled; // the shadow map draws from the buffers of the pieces the workers make
+    mark('pieces', t);
   }
 
-  /** Pictures of the finished level for its reflections (and, without a bake, for its fill light). */
-  private captureLevel(): void {
+  /** Called when the lights of a level are set up: from then on its shaders can be built. */
+  private lampsOn: (() => void) | null = null;
+
+  /** The shadow map, then pictures of the finished level for its reflections (and, without a bake, for its fill light). */
+  private *captureLevel(): Steps<true> {
     const rt = this.rt;
-    if (!rt) return;
-    rt.lighting.capture();
+    if (!rt) return true;
+    yield* rt.lighting.shadows();
+    yield;
+    yield* rt.lighting.capture();
     const s = rt.def.spawn.pos;
     rt.env.captureProbe(new THREE.Vector3(s[0], s[1] + CONFIG.EYE_HEIGHT, s[2]), rt.props.list.map((p) => p.mesh));
+    return true;
   }
 
-  /** Compile the level's shaders in parallel where the browser can; resolves when they are ready. */
-  private async precompile(): Promise<void> {
+  /** Send the level's textures to the GPU one by one, not all with the first frame. */
+  private *upload(): Steps<true> {
+    const seen = new Set<THREE.Texture>();
+    const take = (v: unknown): void => {
+      const t = v as THREE.Texture | null;
+      if (t?.isTexture && !(t as unknown as { isRenderTargetTexture?: boolean }).isRenderTargetTexture && !(t as THREE.DepthTexture).isDepthTexture) seen.add(t);
+    };
+    const mats = new Set<THREE.Material>();
+    this.scene.traverse((o) => {
+      const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+      if (Array.isArray(m)) for (const x of m) mats.add(x);
+      else if (m) mats.add(m);
+    });
+    for (const m of mats) {
+      const M = m as THREE.MeshPhysicalMaterial & { uniforms?: Record<string, THREE.IUniform>; scUniforms?: Record<string, THREE.IUniform> };
+      for (const k of MAPS) take(M[k]);
+      for (const u of [M.uniforms, M.scUniforms]) if (u) for (const k in u) take(u[k]?.value);
+    }
+    for (const u of Object.values(GI)) take(u.value);
+    for (const t of seen) {
+      try {
+        this.renderer.initTexture(t);
+      } catch {
+        /* not complete yet: uploaded when it is drawn */
+      }
+      yield;
+    }
+    return true;
+  }
+
+  /** Materials of what others add to the picture (title scene, effects while playing). */
+  extras: () => THREE.Material[] = () => [];
+
+  /** Have the driver start on all of the level's shaders (render/warm.ts). */
+  private *compile(): Steps<true> {
     const r = this.renderer;
-    if (!r.extensions.has('KHR_parallel_shader_compile')) return; // compiling ahead would only block here
-    const jobs: Promise<unknown>[] = [];
+    const { camera, scene, pipeline } = this;
     const target = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, depthBuffer: false });
     try {
+      const own = this.rt?.lighting.warmScene();
+      if (own) yield* compileSteps(r, { root: own, camera, target });
       // programs differ between render targets (linear) and the canvas (tone-mapped, 'low' only)
-      r.setRenderTarget(target);
-      jobs.push(r.compileAsync(this.scene, this.camera));
-      r.setRenderTarget(null);
-      if (!this.pipeline) {
-        r.toneMapping = THREE.CustomToneMapping;
-        jobs.push(r.compileAsync(this.scene, this.camera));
-      }
-      await Promise.race([Promise.all(jobs), new Promise((res) => setTimeout(res, 30000))]);
+      yield* compileSteps(r, { root: scene, camera, target });
+      if (pipeline) {
+        yield* compileSteps(r, { root: pipeline.warmScene(this.describeFrame(), false), camera, target });
+        const more = new THREE.Scene();
+        const dot = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(9), 3));
+        for (const m of [...this.extras(), pipeline.hookMaterial]) more.add(new THREE.Mesh(dot, m));
+        yield* compileSteps(r, { root: more, scene, camera, target }); // they are drawn within the level: its lights are part of the program
+        yield* compileSteps(r, { root: pipeline.warmScene(this.frameInfo, true), camera, target: null });
+      } else yield* compileSteps(r, { root: scene, camera, target: null, toneMapping: THREE.CustomToneMapping });
     } catch (err) {
       console.warn('[render] shader warm-up failed', err);
     } finally {
-      r.setRenderTarget(null);
       target.dispose();
     }
+    return true;
+  }
+
+  /** What a level needs on the GPU before it can be drawn: fills the time in which building it waits for others. */
+  private *ahead(lit: Promise<void>): Steps<true> {
+    yield* this.upload();
+    yield lit;
+    yield* this.compile();
+    return true;
   }
 
   // ───────────────────────────── lifecycle ─────────────────────────────
@@ -430,54 +567,131 @@ export class Game {
    * Synchronous: right for a restart. The first load of a level is smoother with loadAsync().
    */
   load(def: LevelDef): void {
-    this.build(def);
-    this.captureLevel();
+    this.building = null;
+    run(this.build(def));
+    run(this.captureLevel());
     releaseTextures(def.id);
   }
 
-  /** Like load(), but shaders compile in the background before anything is drawn. False: superseded. */
-  async loadAsync(def: LevelDef): Promise<boolean> {
-    this.build(def);
-    const rt = this.rt;
+  /** The load that is under way (its own object, so that a newer one can tell). */
+  private building: object | null = null;
+  /** The tier was changed while a level was being built. */
+  private tierPending = false;
+
+  /** A level is being built: `runtime` is not complete yet. */
+  get loading(): boolean {
+    return this.building !== null;
+  }
+
+  /**
+   * Like load(), but in slices, with the shaders compiled in the background before anything is drawn. `dress` adds
+   * objects to the finished level before it is lit; `progress` gets 0 … 1. False: superseded.
+   */
+  async loadAsync(def: LevelDef, o: { dress?: (rt: Readonly<LevelRuntime>) => void; progress?: (f: number) => void } = {}): Promise<boolean> {
+    const mine = (this.building = {});
+    const alive = (): boolean => this.building === mine;
     this.warming++;
+    const ahead = this.ahead(new Promise((r) => { this.lampsOn = r; }));
     try {
-      await this.precompile();
+      let t = performance.now();
+      if ((await runInSlices(this.build(def, o.dress), { alive, meanwhile: ahead })) === undefined) return false;
+      mark('build', t);
+      o.progress?.(0.45);
+      t = performance.now();
+      await runInSlices(ahead, { alive }); // what is left of it, if anything
+      if (!alive()) return false;
+      if ((await runInSlices(this.upload(), { alive })) === undefined) return false; // what has come since
+      await linked(this.renderer);
+      if (!alive()) return false;
+      await runInSlices(firstUseSteps(this.renderer), { alive });
+      if (!alive()) return false;
+      mark('shaders', t);
+      o.progress?.(0.7);
+      t = performance.now();
+      if ((await runInSlices(this.captureLevel(), { alive })) === undefined) return false;
+      mark('reflections', t);
+      releaseTextures(def.id); // the previous level is gone: its textures leave the GPU (they stay in memory)
+      o.progress?.(0.85);
+      t = performance.now();
+      // the first frame asks the driver questions, and an answer waits for all that is still under way: better wait here, where the page stays alive
+      await gpuDone(this.renderer.getContext() as WebGL2RenderingContext, 90000);
+      if (!alive()) return false;
+      await this.calibrate();
+      if (!alive()) return false;
+      mark('timing', t);
+      o.progress?.(1);
     } finally {
+      ahead.return(true); // not finished when a newer load took over
       this.warming--;
+      if (alive()) this.building = null;
     }
-    if (this.rt !== rt) return false;
-    this.captureLevel();
-    releaseTextures(def.id); // the previous level is gone: its textures leave the GPU (they stay in memory)
-    this.calibrate();
+    if (this.tierPending) {
+      this.tierPending = false;
+      this.applyQuality();
+    }
     return true;
   }
 
   /** Tier (and canvas size) that has been measured on this machine. */
   private calibrated = '';
+  /** What that measurement said; the app picks the tier from it (render/autoTier.ts). */
+  measured: Measurement | null = null;
+
+  /** The tier was changed on a loaded level: time it again. */
+  async recalibrate(): Promise<void> {
+    this.warming++;
+    try {
+      await this.calibrate();
+    } finally {
+      this.warming--;
+    }
+  }
+
+  /** Name of the GPU, where the browser tells. */
+  get gpu(): string {
+    return gpuName(this.renderer.getContext() as WebGL2RenderingContext);
+  }
+
+  /** The current tier is more than this machine can draw in time, whatever is switched off. */
+  get overloaded(): boolean {
+    return this.dynres.exhausted;
+  }
 
   /**
    * Time a few real frames behind the loading bar and start the governor from there: a machine that cannot hold
    * the tier begins at a lower resolution instead of stuttering its way down. Once per tier and window size.
    */
-  private calibrate(): void {
+  private async calibrate(): Promise<void> {
     const key = `${this.settings.quality}|${this.cssW}x${this.cssH}`;
-    if (this.testMode || this.calibrated === key || !this.rt || !qualityProfile(this.settings.quality).dynamicRes) return;
-    this.calibrated = key;
-    const gl = this.renderer.getContext();
-    const px = new Uint8Array(4);
-    const times: number[] = [];
-    const t0 = performance.now();
-    // reading a pixel back waits for the GPU; the first frames still upload textures and compile
-    for (let i = 0; i < 12 && (i < 3 || performance.now() - t0 < 400); i++) {
+    const { rt, timer } = this;
+    if (this.testMode || this.calibrated === key || !rt || !qualityProfile(this.settings.quality).dynamicRes || document.hidden) return;
+    const full = this.startScale || 1;
+    const gpu: number[] = [];
+    timer?.poll();
+    const wall = await timeFrame(async (scale) => {
+      this.applyRenderScale(scale);
       const t = performance.now();
+      if (scale === full) timer?.begin();
       this.renderFrame(1 / 60);
-      this.renderer.setRenderTarget(null);
-      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
-      times.push(performance.now() - t);
-    }
-    const steady = times.slice(Math.min(3, times.length - 1)).sort((a, b) => a - b);
-    this.dynres.prime(steady[steady.length >> 1]);
+      timer?.end();
+      const own = performance.now() - t;
+      await gpuDone(this.renderer.getContext() as WebGL2RenderingContext);
+      // in play the next frame is prepared while this one is drawn: what counts is the longer of the two
+      const ms = Math.max(own, performance.now() - t - own);
+      const g = timer?.poll();
+      if (g) gpu.push(g);
+      return this.rt !== rt || this.lost ? null : ms;
+    }, full);
+    if (wall === null) return;
+    this.calibrated = key;
+    const mid = (a: number[]): number => a.sort((x, y) => x - y)[a.length >> 1];
+    // draw and wait, one after the other, is more than a frame of play takes: the GPU's own time where it is known
+    const ms = gpu.length >= 3 ? Math.min(wall, Math.max(mid(gpu), wall * 0.4)) : wall;
+    this.dynres.prime(ms);
     this.applyRenderScale(this.dynres.scale);
+    const c = this.renderer.domElement;
+    const shown = c.width * c.height;
+    this.measured = { tier: this.settings.quality, ms, shown, drawn: shown * full ** 2 };
   }
 
   /** A level whose files are fetched during play, once things are calm (the next one). */
@@ -492,7 +706,8 @@ export class Game {
   /** > 0 while shaders compile: nothing is drawn. */
   private warming = 0;
 
-  private build(def: LevelDef): void {
+  /** Yields wherever the work can be interrupted; the return value only says that it is complete. */
+  private *build(def: LevelDef, dress?: (rt: Readonly<LevelRuntime>) => void): Steps<true> {
     this.unload();
     selectTier(this.settings.quality);
     const world = new RAPIER.World({ x: 0, y: CONFIG.GRAVITY, z: 0 });
@@ -502,17 +717,22 @@ export class Game {
     root.name = `level:${def.id}`;
     this.scene.add(root);
     const bin = new DisposeBin();
-    const stat = buildStaticWorld(world, def);
+    // from here on unload() can take down whatever exists already
+    const rt = (this.rt = { def, world, root, bin, elements: [], doors: [], killY: def.killY ?? -20 } as unknown as LevelRuntime);
+    yield;
+    const stat = (rt.stat = yield* staticSteps(world, def));
     root.add(stat.group);
-    const props = new PropSystem(world, root, this.audio);
-    const player = new Player(world, props, this.audio);
+    yield;
+    const props = (rt.props = new PropSystem(world, root, this.audio));
+    const player = (rt.player = new Player(world, props, this.audio));
     const [sx, sy, sz] = def.spawn.pos;
     player.teleport(sx, sy, sz, def.spawn.yaw * DEG, (def.spawn.pitch ?? 0) * DEG);
-    const grab = new GrabSystem(world, props, player, { ui: this.ui, audio: this.audio });
-    const signals = new SignalBus();
-    for (const p of def.props) props.add(p);
-
-    const rtPartial = { def, world, root, bin, stat, props, player, grab, signals } as LevelRuntime;
+    const grab = (rt.grab = new GrabSystem(world, props, player, { ui: this.ui, audio: this.audio }));
+    const signals = (rt.signals = new SignalBus());
+    for (const p of def.props) {
+      props.add(p);
+      yield;
+    }
     const ctx: ElementCtx = {
       world, root, signals, player, props, grab, bin,
       ui: this.ui,
@@ -520,20 +740,20 @@ export class Game {
       complete: () => this.completeLevel(),
       isComplete: () => this.complete,
     };
-    const elements = def.elements.map((e) => createElement(ctx, e, def));
+    const elements: GameElement[] = rt.elements;
+    for (const e of def.elements) {
+      elements.push(createElement(ctx, e, def));
+      yield;
+    }
     // Stable sort by phase: producers → consumers → triggers → static.
     const ordered = elements.map((e, i) => ({ e, i })).sort((a, b) => a.e.phase - b.e.phase || a.i - b.i).map((x) => x.e);
     // Visual-only layer: automatic architectural detail.
-    const detail = buildDetail(def, 'high');
+    const detail = (rt.detail = buildDetail(def, 'high'));
     root.add(detail.group);
-
-    this.rt = Object.assign(rtPartial, {
-      elements: ordered,
-      doors: ordered.filter((e): e is DoorElement => e instanceof DoorElement),
-      detail,
-      lighting: new LevelLighting(def, root, stat.layout, this.renderer, this.scene, this.settings.quality),
-      killY: def.killY ?? -20,
-    });
+    yield;
+    rt.elements = ordered;
+    rt.doors = ordered.filter((e): e is DoorElement => e instanceof DoorElement);
+    const lighting = (rt.lighting = new LevelLighting(def, root, stat.layout, this.renderer, this.scene, this.settings.quality));
 
     this.time = 0;
     this.timerRunning = false;
@@ -552,27 +772,37 @@ export class Game {
     props.afterStep(CONFIG.FIXED_DT);
     // Prime signals silently: producers evaluate once, then consumers (doors) snap to their state.
     for (const el of ordered) if (el.phase === Phase.Produce) el.update?.(CONFIG.FIXED_DT);
-    for (const el of ordered) el.prime?.();
-    this.rt.lighting.bind();
+    for (const el of ordered) {
+      if (el.primeSteps) yield* el.primeSteps();
+      else el.prime?.();
+      yield;
+    }
+    dress?.(rt);
+    lighting.setOccluders(stat.walls, rt.doors.flatMap((d) => d.occluders));
+    yield* lighting.binding();
+    yield* bufferSteps(this.renderer, root);
     this.mode = 'attract';
     this.dirty = true;
     this.updateCamera(1);
-    this.lightLevel();
+    yield;
+    yield* this.lightLevel();
+    return true;
   }
 
   unload(): void {
-    const rt = this.rt;
+    // parts may be missing: a build can be interrupted by the next one
+    const rt = this.rt as (Partial<LevelRuntime> & Pick<LevelRuntime, 'elements' | 'bin' | 'root' | 'world'>) | null;
     if (!rt) return;
     this.rt = null;
-    rt.lighting.dispose(); // first: gives every mesh its own material and geometry back
+    rt.lighting?.dispose(); // first: gives every mesh its own material and geometry back
     for (const el of rt.elements) el.dispose?.();
-    rt.grab.clear();
-    rt.props.dispose();
-    rt.player.dispose();
-    rt.stat.dispose();
-    rt.detail.dispose();
-    rt.exterior.dispose();
-    rt.env.dispose();
+    rt.grab?.clear();
+    rt.props?.dispose();
+    rt.player?.dispose();
+    rt.stat?.dispose();
+    rt.detail?.dispose();
+    rt.exterior?.dispose();
+    rt.env?.dispose();
     rt.bin.dispose();
     this.scene.remove(rt.root);
     rt.world.free();
@@ -586,6 +816,7 @@ export class Game {
     this.input.enabled = this.mode === 'playing';
     this.acc = 0;
     this.last = performance.now();
+    this.dynres.interrupt();
     if (armTimer && !this.timerRunning && !this.complete) this.input.armFirstInput();
   }
 
@@ -620,6 +851,10 @@ export class Game {
    * reflection probes and the view outside. The level's geometry is the same on every tier.
    */
   private applyQuality(): void {
+    if (this.building) {
+      this.tierPending = true; // when the level is complete
+      return;
+    }
     const q = this.settings.quality;
     selectTier(q);
     this.basePixelRatio = this.pixelRatioFor(q);
@@ -630,8 +865,8 @@ export class Game {
       rt.exterior.dispose();
       rt.env.dispose();
       rt.lighting.setQuality(q);
-      this.lightLevel();
-      this.captureLevel();
+      run(this.lightLevel());
+      run(this.captureLevel());
     }
     this.resize();
   }
@@ -721,10 +956,11 @@ export class Game {
   // ───────────────────────────── frame ─────────────────────────────
 
   private frame(now: number): void {
+    const began = performance.now();
     const rawMs = now - this.last;
     const frameDt = clamp(rawMs / 1000, 0, 0.1);
     this.last = now;
-    if (this.suspended || this.warming > 0) return;
+    if (this.suspended || this.warming > 0 || this.lost) return;
     this.renderClock += frameDt;
     this.frameCount++;
     const rt = this.rt;
@@ -759,9 +995,9 @@ export class Game {
     if (this.testMode) return;
     // Paused: the scene sits still under a blurred overlay; ~15 fps keeps ambient animation alive.
     if (this.mode === 'paused' && !this.dirty && this.frameCount % 4 !== 0) return;
-    // Dynamic resolution follows the real frame interval of realtime play only.
-    if (this.mode === 'playing' && this.realtime && qualityProfile(this.settings.quality).dynamicRes) {
-      if (this.dynres.update(rawMs)) this.applyRenderScale(this.dynres.scale);
+    // Dynamic resolution follows the frames of play and of the title scene, never those of a hidden page.
+    if (this.mode !== 'paused' && this.realtime && !document.hidden && qualityProfile(this.settings.quality).dynamicRes) {
+      if (this.dynres.update(rawMs, this.timer?.poll() ?? null, this.cpuMs)) this.applyRenderScale(this.dynres.scale);
     }
     if (this.upcoming && this.mode === 'playing') {
       // a quarter of a minute in, and only while frames are on time: decoding costs a little
@@ -772,11 +1008,40 @@ export class Game {
         void this.prepare(next);
       }
     }
+    this.timer?.begin();
     this.renderFrame(frameDt, alpha);
+    this.timer?.end();
+    this.cpuMs = performance.now() - began;
+  }
+
+  // ───────────────────────────── a lost GPU ─────────────────────────────
+
+  /** Driver reset, a laptop switching GPUs, too many pages: the browser takes the context away and mostly gives it back. */
+  private onLost(): void {
+    this.lost = true;
+    this.timer?.forget();
+    if (this.mode === 'playing') this.events.onPauseRequest?.();
+    this.events.onContextLost?.(true);
+  }
+
+  /** Textures and buffers upload themselves again; everything that was drawn once has to be drawn again. */
+  private onRestored(): void {
+    this.lost = false;
+    try {
+      forgetDrawn(this.renderer);
+      this.calibrated = '';
+      this.applyQuality();
+      this.renderFrame(0);
+      this.events.onContextLost?.(false);
+    } catch (err) {
+      console.error('[render] could not recover from the lost context', err);
+      this.lost = true;
+    }
   }
 
   /** Render one frame now (also used by the debug API). */
   renderFrame(frameDt = 0, alpha = 1): void {
+    if (this.lost) return;
     const rt = this.rt;
     this.dirty = false;
     if (!rt) {
@@ -790,6 +1055,7 @@ export class Game {
     rt.props.render(alpha);
     rt.grab.render(eye, dir, yaw, alpha);
     for (const el of rt.elements) el.render?.(frameDt, this.renderClock);
+    this.decorate?.(frameDt);
     rt.lighting.update(this.camera);
     rt.exterior.update(this.camera, frameDt);
     if (this.mode === 'playing') {
@@ -835,8 +1101,28 @@ export class Game {
     return f;
   }
 
+  /** Debug: run a render of the player's view with the same things left out as in play. */
+  seen(fn: () => void): void {
+    this.rt?.lighting.update(this.camera);
+    Occlusion.begin();
+    try {
+      fn();
+    } finally {
+      Occlusion.end();
+    }
+  }
+
   /** Final draw: through the HDR pipeline when the tier has one, else straight to the canvas. */
   private draw(frameDt: number): void {
+    Occlusion.begin();
+    try {
+      this.drawView(frameDt);
+    } finally {
+      Occlusion.end();
+    }
+  }
+
+  private drawView(frameDt: number): void {
     if (this.pipeline) {
       this.camera.updateMatrixWorld();
       const f = this.describeFrame();
@@ -845,11 +1131,13 @@ export class Game {
         console.warn('[render] pipeline failed on this GPU, rendering directly from now on');
         this.pipeline.dispose();
         this.pipeline = null;
-        renderDirect(this.renderer, this.scene, this.camera);
+        this.drawDirect(frameDt);
       }
-    } else {
-      renderDirect(this.renderer, this.scene, this.camera);
-    }
+    } else this.drawDirect(frameDt);
+  }
+
+  private drawDirect(frameDt: number): void {
+    this.direct.render(this.scene, this.camera, frameDt, this.rt?.lighting.illuminantAt(this.camera.position) ?? null, this.testMode);
   }
 
   private updateCamera(alpha: number): void {
@@ -921,6 +1209,7 @@ export class Game {
     this.resizeObs?.disconnect();
     this.pipeline?.dispose();
     this.pipeline = null;
+    this.direct.dispose();
     this.renderer.dispose();
   }
 }

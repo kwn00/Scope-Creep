@@ -2,8 +2,9 @@
  * Thin G-buffer written by the forward pass itself (multiple render targets, no prepass).
  *
  *   location 0  RGBA16F  scene colour (linear HDR)
- *   location 1  RGBA16F  xy = view-space normal (octahedral, signed) · z = roughness (< 0 ⇒ unlit, −2 ⇒ a
- *                        picture of the distance: skyWindow panes) ·
+ *   location 1  RGBA16F  xy = view-space normal (octahedral, signed) · z = roughness (< 0 ⇒ unlit; −2 ⇒ a
+ *                        picture of the distance, x = 1 / its view depth: skyWindow panes; −3 ⇒ a display
+ *                        whose picture changes, see liveDisplay(), liveLamp()) ·
  *                        w = linear view depth (m)
  *   location 2  RGBA8    rgb = √(specular reflectance F·G of the probe term) · a = share of the
  *                        pixel's light that is indirect (what ambient occlusion may darken)
@@ -44,7 +45,8 @@ const STANDARD_WRITE = /* glsl */ `
     scKeep = 1.0 - fogFactor;
   #endif
   vec3 scN = normal;
-  float scR = material.roughness;
+  // what the normal turns within a pixel widens a highlight, but does not turn the edge of a metal bar into plaster
+  float scR = min( material.roughness, max( roughnessFactor, 0.045 ) + 0.25 );
   // reflectance of the environment term: what one unit of reflected radiance adds to this pixel
   vec3 scS = mix( material.specularColor, material.diffuseColor, material.metalness ) * material.dfg.x + material.specularF90 * material.dfg.y;
   vec3 scP = reflectedLight.indirectSpecular;
@@ -67,9 +69,25 @@ const STANDARD_WRITE = /* glsl */ `
 #endif
 `;
 
+/**
+ * Specular anti-aliasing (Tokuyoshi, Kaplanyan 2019): what the final normal, bumps included, turns within a pixel widens
+ * the highlight. Otherwise beads, brushed bars and rough plaster seen at a flat angle sparkle from frame to frame. three
+ * does it for the smooth normal only. Tilted at most to roughness 0.65: beyond that nothing mirrors any more.
+ */
+const SPECULAR_AA = /* glsl */ `
+{
+  vec3 scNx = dFdx( normal ), scNy = dFdy( normal );
+  float scA = material.roughness * material.roughness;
+  material.roughness = min( sqrt( sqrt( scA * scA + min( 0.3 * ( dot( scNx, scNx ) + dot( scNy, scNy ) ), 0.18 ) ) ), 1.0 );
+}
+`;
+
 (function patchChunks(): void {
   const chunks = THREE.ShaderChunk as unknown as Record<string, string>;
   if (!chunks.dithering_fragment.includes('SC_GBUFFER')) chunks.dithering_fragment += STANDARD_WRITE;
+  const line = 'material.roughness = min( material.roughness, 1.0 );';
+  if (chunks.lights_physical_fragment.includes(line)) chunks.lights_physical_fragment = chunks.lights_physical_fragment.replace(line, `${line}\n${SPECULAR_AA}`);
+  else console.warn('[render] three.js changed its roughness code: no specular anti-aliasing');
 })();
 
 /** Give a final GLSL ES 3.00 fragment source (as three assembles it) the G-buffer outputs. */
@@ -105,8 +123,68 @@ void main() {
   if (!(dot(abs(pc_fragColor.rgb), vec3(1.0)) < 1.0e5)) pc_fragColor.rgb = vec3(0.0);
   if (!(dot(abs(sc_gNormal.xyz), vec3(1.0)) < 8.0)) sc_gNormal.xyz = vec3(0.0, 0.0, 1.0);
   if (!(dot(abs(sc_gRadiance.rgb), vec3(1.0)) < 1.0e5)) { sc_gSpec.rgb = vec3(0.0); sc_gRadiance.rgb = vec3(0.0); }
+  #ifdef SC_LIVE
+    if (SC_LIVE > 0.5) sc_gNormal.xyz = vec3(0.0, 0.0, -3.0);
+  #endif
 }
 `;
+}
+
+/** A display with changing digits or running text: the temporal filter must not mix the old picture into the new one. */
+export function liveDisplay<T extends THREE.Material>(m: T): T {
+  m.defines = { ...m.defines, SC_LIVE: '1.0' };
+  return m;
+}
+
+/** Tells whether numbers are changing fast enough (about half their size per second) for an old picture to show. */
+export class ChangeWatch {
+  private readonly seen: number[] = [];
+  private hold = 0;
+
+  /** Once per frame. True while they change and for a few frames after. */
+  update(now: ArrayLike<number>): boolean {
+    let moved = false;
+    for (let i = 0; i < now.length; i++) {
+      const v = now[i], s = this.seen[i] ?? v;
+      if (Math.abs(v - s) > 0.08 * (Math.abs(s) + 0.1)) moved = true;
+      this.seen[i] = s + (v - s) * 0.1;
+    }
+    this.hold = moved ? 6 : Math.max(0, this.hold - 1);
+    return this.hold > 0;
+  }
+}
+
+/**
+ * A lamp or light strip that shows a state. While its colour or one of the `watched` values changes it counts as a live display,
+ * else the old colour stays behind in single pixels; the rest of the time it is filtered like everything else, so that
+ * a thin line of light far away holds still. Call it after the material has got its own shader changes.
+ */
+export function liveLamp<T extends THREE.Material & { color: THREE.Color }>(m: T, watched: readonly { value: number | THREE.Color }[] = []): T {
+  const live = { value: 0 };
+  const watch = new ChangeWatch();
+  const now: number[] = [];
+  let frame = -1;
+  const inner = m.onBeforeCompile, key = m.customProgramCacheKey();
+  m.defines = { ...m.defines, SC_LIVE: 'scLive' };
+  m.onBeforeCompile = (s, r) => {
+    inner.call(m, s, r);
+    s.uniforms.scLive = live;
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform float scLive;');
+  };
+  m.customProgramCacheKey = () => `${key}|live`;
+  m.onBeforeRender = (r) => {
+    if (r.info.render.frame === frame) return; // several meshes, one material
+    frame = r.info.render.frame;
+    let n = 0;
+    const put = (v: number | THREE.Color): void => {
+      if (typeof v === 'number') now[n++] = v;
+      else { now[n++] = v.r; now[n++] = v.g; now[n++] = v.b; }
+    };
+    put(m.color);
+    for (const w of watched) put(w.value);
+    live.value = watch.update(now) ? 1 : 0;
+  };
+  return m;
 }
 
 const installed = new WeakSet<object>();

@@ -1,6 +1,6 @@
 /**
  * Temporal HDR renderer (tiers medium / high / ultra; 'low' draws straight to the canvas with the same
- * tone curve, see renderDirect()).
+ * look, see direct.ts).
  *
  *   opaque objects ──▶ G-buffer (4 targets, jittered, internal resolution)          gbuffer.ts
  *        │  half-res depth / normals ─▶ ambient occlusion ─▶ reflections            passes/half, ao, ssr
@@ -21,28 +21,30 @@
  * the lit target (sharing the depth buffer) bound. Transparent objects therefore never write the
  * G-buffer, are never occluded by AO, and see a finished background behind them.
  *
- * Estimated GPU cost, Apple M1 (2.6 TFLOPS, tile-based), 'high' at 2.8 MP (≈ 2230×1255), passes only:
+ * Estimated GPU cost, Apple M1 (2.6 TFLOPS, tile-based), 'high' at 2.8 MP drawn (≈ 2230×1255), passes only. Counted, never
+ * measured on hardware; docs/GRAPHICS.md §9 has the same passes per frame, scripts/gfx/frame.mjs recounts them:
  *
  *   pass                    size     fetches/px   ≈ ms    samplers
  *   half depth/normal/col.  ½        3 + 4         0.15    3 / 1  (+ mip generation 0.1)
  *   AO 3×4, sun contact,    ½        24 + 8 + 20   0.8     3      (contact: only where the sun can reach)
  *     blur
- *   reflections             ½        ≤ 44 (glossy px only) + ≤ 68   1.0   5 / 6
- *   lighting composite      1        16            0.6     8
- *   volumetric 14 + blur    ½        15 + 28       0.8     3–5
+ *   reflections             ½        2 + 1 (rough px), ≤ 46 + ≤ 125 (glossy)   0.3–1.0   5 / 7
+ *   lighting composite      1        15–20         0.6     8
+ *   volumetric 14 + blur    ½        23 + 28       0.8     3–5
  *     lamp beams (≤ 8)      ½        0 (≈ 120 ALU per beam a ray meets) 0–0.35
  *     mist                  ½        9             0–0.1
  *     apply                 1        9             0.25    3
  *   dust motes              640 points             < 0.05  2 (vertex shader)
- *   glass reflections       panes    ≤ 26          0–0.4   2
+ *   glass reflections       panes    ≤ 30          0–0.4   2
  *   motion vectors          1        –             0–0.1   0
- *   temporal resolve        1        25–29         1.0     6
+ *   temporal resolve        1 (out)  30            1.0     6
  *   bloom 7 levels          ½ …      13 + 9        0.35    1
  *   exposure                1×1      55            0.01    2
- *   output                  1        13            0.5     5
- *                                                  ≈ 5.6–6.4 ms, + scene pass with 4 targets ≈ 2–3.5 ms
- *                                                  (pieces and levels of detail, chunks.ts: a quarter to a
- *                                                  half of the triangles of the levels as they are built)
+ *   output                  1 (out)  13            0.5     5
+ *                                                  ≈ 5–6.4 ms, + scene pass with 4 targets ≈ 2–3.5 ms
+ *
+ * (out) = at the size of the canvas, up to 4.2 MP at 'high' on a dense display; everything else at the internal size, which
+ * the governor lowers first when a machine is too slow (governor.ts).
  */
 import * as THREE from 'three';
 import type { Quality } from '../types';
@@ -62,6 +64,7 @@ import { TAAPass, jitterAt, jitterPhases } from './passes/taa';
 import { VelocityPass } from './passes/velocity';
 import { VolumetricPass, type LightCone, type LightVolume } from './passes/volumetric';
 import { qualityProfile, type QualityProfile } from './quality';
+import { gpuDone } from './warm';
 import './tonemap';
 
 export { DEFAULT_GRADE, type GradeParams } from './grade';
@@ -115,13 +118,6 @@ export function supportsHdr(renderer: THREE.WebGLRenderer): boolean {
   return ext.has('EXT_color_buffer_half_float') || ext.has('EXT_color_buffer_float');
 }
 
-/** Tier 'low' and the last-resort fallback: one pass, the game's own tone curve. */
-export function renderDirect(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera): void {
-  renderer.toneMapping = THREE.CustomToneMapping;
-  renderer.setRenderTarget(null);
-  renderer.render(scene, camera);
-}
-
 /** Sub-frames of a test-mode render. */
 function testSamples(): number {
   try {
@@ -146,7 +142,7 @@ const PASS_OF: Record<string, 'ssr' | 'glass' | 'volumetric' | 'dust' | 'ao' | '
 export class RenderPipeline {
   readonly quality: Quality;
   readonly profile: QualityProfile;
-  /** Set when a pass that cannot be skipped failed: the caller should fall back to renderDirect(). */
+  /** Set when a pass that cannot be skipped failed: the caller should fall back to DirectView. */
   broken = false;
   private readonly renderer: THREE.WebGLRenderer;
   private readonly fs = new FullScreen();
@@ -211,8 +207,6 @@ export class RenderPipeline {
   private readonly sunView = new THREE.Vector4();
   private readonly prevDir = new THREE.Vector3();
   private readonly aoFade = new THREE.Vector2(45, 90);
-  private prevInW = 1;
-  private prevInH = 1;
 
   constructor(renderer: THREE.WebGLRenderer, quality: Quality) {
     this.renderer = renderer;
@@ -306,6 +300,46 @@ export class RenderPipeline {
     };
   }
 
+  /** Of the object that switches from opaque to transparent; it rides in the level's scene. */
+  get hookMaterial(): THREE.Material { return this.hook.material as THREE.Material; }
+
+  /**
+   * Everything this level's frames are drawn with besides its own materials, including what the governor may switch to:
+   * compiled ahead while the loading bar is up, no shader has to be built in the middle of play. `canvas`: what draws to the canvas
+   * (another program), else what draws into render targets. The caller does not own the materials.
+   */
+  warmScene(info: FrameInfo, canvas: boolean): THREE.Scene {
+    const list: THREE.Material[] = [];
+    if (canvas) list.push(this.output.material);
+    else {
+      const P = this.profile;
+      const G = this.grade;
+      const haze = !!G.haze && G.haze.density > 0;
+      const vol = !!this.vol && haze;
+      const ao = !!this.ao && G.ao > 0;
+      const ssr = !!this.ssr && G.ssr > 0;
+      if (this.half) list.push(...this.half.materials);
+      if (this.ao && ao) list.push(...this.ao.materials(P.aoSlices, P.aoSteps), ...this.ao.materials(1, 3));
+      if (this.ssr && ssr) list.push(...this.ssr.materials);
+      // governor levels: all on · no reflections · analytic haze
+      list.push(this.lighting.material(ao, ssr, haze && !vol), this.lighting.material(ao, false, haze && !vol), this.lighting.material(ao, false, haze));
+      if (this.vol && vol) {
+        const sun = !!info.sun?.light.visible && G.shafts > 0;
+        list.push(...this.vol.materials(sun, !!info.volume, (info.cones?.length ?? 0) > 0, !!G.mist && G.mist.density > 0));
+      }
+      if (this.dust && info.sun?.light.visible && G.dust > 0) list.push(this.dust.material(!!info.volume));
+      if (this.glass && ssr) list.push(this.glass.material);
+      list.push(this.velocity.material, this.taa.material, this.exposure.material);
+      if (this.bloom) list.push(...this.bloom.materials);
+    }
+    const scene = new THREE.Scene();
+    // what moves has normals, and three builds another program for that
+    const solid = this.hook.geometry.clone();
+    solid.setAttribute('normal', solid.getAttribute('position'));
+    for (const m of new Set(list)) scene.add(new THREE.Mesh(m === this.velocity.material ? solid : this.hook.geometry, m));
+    return scene;
+  }
+
   // ───────────────────────────── configuration ─────────────────────────────
 
   /** Debug output: 0 final · 1 AO · 2 bloom · 3 normals · 4 SSR · 5 light shafts · 6 motion · 7 roughness · 8 indirect share. */
@@ -338,9 +372,9 @@ export class RenderPipeline {
     this.applySize();
   }
 
-  /** Internal render scale (dynamic resolution), clamped to [0.5, 1]. History survives the change. */
+  /** Internal render scale (dynamic resolution), clamped to [0.35, 1]. History survives the change. */
   setScale(scale: number): void {
-    const s = THREE.MathUtils.clamp(scale, 0.5, 1);
+    const s = THREE.MathUtils.clamp(scale, 0.35, 1);
     if (Math.abs(s - this.scale) < 1e-3) return;
     this.scale = s;
     this.applySize();
@@ -412,15 +446,20 @@ export class RenderPipeline {
     r.setRenderTarget(prevTarget);
 
     if (!this.checked) {
-      // one synchronous check of the very first frame: an unexpected GL error means "do not trust this path"
+      // The very first frame is checked: an unexpected GL error means "do not trust this path". The answer has to wait for all the GPU
+      // still has to do, seconds after a load on a cold start: ask when it is done, unless the caller wants this very frame.
       this.checked = true;
-      const gl = r.getContext();
-      const err = gl.getError();
-      if (err !== gl.NO_ERROR && err !== gl.CONTEXT_LOST_WEBGL) {
-        console.warn(`[render] GL error 0x${err.toString(16)} in the first frame`);
-        if (err === gl.INVALID_FRAMEBUFFER_OPERATION) this.broken = true;
-      }
+      const gl = r.getContext() as WebGL2RenderingContext;
+      if (info.testMode) this.checkErrors(gl);
+      else void gpuDone(gl, 60000).then(() => this.checkErrors(gl));
     }
+  }
+
+  private checkErrors(gl: WebGL2RenderingContext): void {
+    const err = gl.getError();
+    if (err === gl.NO_ERROR || err === gl.CONTEXT_LOST_WEBGL) return;
+    console.warn(`[render] GL error 0x${err.toString(16)} in the first frame`);
+    if (err === gl.INVALID_FRAMEBUFFER_OPERATION) this.broken = true;
   }
 
   private detectCut(camera: THREE.PerspectiveCamera, dt: number, cut: boolean): void {
@@ -510,16 +549,13 @@ export class RenderPipeline {
     this.taa.render(r, this.fs, {
       current: this.lit, depth: this.depth, normal: this.main.textures[1],
       velocity: this.velocity.active ? this.velocity.target.texture : null,
-      prevZ: this.halfHistory && !this.reset ? this.half.prevZ : null,
-      prevInW: this.prevInW, prevInH: this.prevInH,
+      near: camera.near, far: camera.far,
       reproject: this.reproject, jitter: this.jitter, exposure: this.grade.exposure,
       reset: this.reset, accumulate,
     });
 
     this.prevVP.copy(this.vp);
     this.prevHalfMap.copy(this.halfMap);
-    this.prevInW = w;
-    this.prevInH = h;
     this.halfHistory = this.useAO || this.useSSR || useVol; // nobody drew the half-res depth otherwise
   }
 
@@ -550,7 +586,7 @@ export class RenderPipeline {
     }
     if (useSSR && this.ssr && this.half.color) {
       this.ssr.render(r, this.fs, {
-        z: this.half.z, n: this.half.n, prevZ: this.half.prevZ, halfColor: this.half.color.texture, color: this.main.textures[0],
+        z: this.half.z, n: this.half.n, prevZ: this.half.prevZ, prevN: this.half.prevN, halfColor: this.half.color.texture, color: this.main.textures[0],
         proj: this.proj, halfMap: this.halfMap, prevHalfMap: this.prevHalfMap, projection: camera.projectionMatrix, viewToPrev: this.viewToPrev,
         near: camera.near, far: camera.far, phase: this.phase, blend: cur.blend, fullW: w, fullH: h,
       });
@@ -559,7 +595,7 @@ export class RenderPipeline {
       main: this.main, z: needHalf ? this.half.z : null, n: needHalf ? this.half.n : null,
       ao: useAO && this.ao ? this.ao.texture : null, ssr: useSSR && this.ssr ? this.ssr.texture : null,
       proj: this.proj, halfMap: this.halfMap, halfW: this.half.width, halfH: this.half.height, camWorld: camera.matrixWorld,
-      haze: cur.useHaze ? this.grade.haze : null, aoStrength: this.grade.ao, ssrStrength: Math.min(1, this.grade.ssr),
+      haze: cur.useHaze ? this.grade.haze : null, aoStrength: this.grade.ao, ssrStrength: Math.min(1, this.grade.ssr), ssrRoughest: this.ssr?.roughest ?? 0,
     });
     // the lit target stays bound: the transparent objects that follow blend onto it
   }
@@ -614,16 +650,9 @@ export class RenderPipeline {
     const rt = this.taa.output;
     const buf = new Uint16Array(4);
     this.renderer.readRenderTargetPixels(rt, Math.floor(x), rt.height - 1 - Math.floor(y), 1, 1, buf);
-    const f = THREE.DataUtils.fromHalfFloat;
-    return [f(buf[0]), f(buf[1]), f(buf[2])].map((v) => Math.round(v * 1000) / 1000) as [number, number, number];
-  }
-
-  /** Debug: the whole resolved HDR frame as half floats (RGBA, bottom row first) — look development. */
-  readFrame(): { width: number; height: number; data: Uint16Array } {
-    const rt = this.taa.output;
-    const data = new Uint16Array(rt.width * rt.height * 4);
-    this.renderer.readRenderTargetPixels(rt, 0, 0, rt.width, rt.height, data);
-    return { width: rt.width, height: rt.height, data };
+    const [r, g, b] = [0, 1, 2].map((k) => THREE.DataUtils.fromHalfFloat(buf[k]));
+    const k = 1 / (Math.max(1 - 0.2126 * r - 0.7152 * g - 0.0722 * b, 0.0025) * this.grade.exposure);
+    return [r, g, b].map((v) => Math.round(v * k * 1000) / 1000) as [number, number, number];
   }
 
   /** Debug: current automatic exposure correction in stops (a readback: never call this per frame). */

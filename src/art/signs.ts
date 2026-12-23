@@ -30,6 +30,7 @@ import { canvas2d, prng, softRectTexture } from './geom';
 import { barcode, brandMark, canPen, coffeeRing, type Ctx, grain, hole, paper, pen, penWidth, type Rng, scribble, stamp } from './sign/paint';
 import { drawScene, posterScene } from './sign/posters';
 import { bend, canStroke, strokeLine } from './sign/strokes';
+import { run, type Steps } from '../render/slices';
 import { ACCENTS, fitText, FONT_MONO, FONT_SANS, hashString, hexToRgb, mixHex, roundRect, setLetterSpacing, textWidth, toTexture, wrapText } from './util';
 
 const TAU = Math.PI * 2;
@@ -1010,13 +1011,30 @@ export function signModel(o: SignInput): SignModel | null {
 /** Size of a level's painting: uncompressed, 5.3 bytes per texel with its mip levels (33 MB). */
 const MAX_TEXELS = 6.3e6;
 
+/** Largest texture side of this GPU, as far as atlases are concerned. */
+let atlasSide = 4096;
+export function setAtlasLimit(maxTextureSize: number): void {
+  atlasSide = Math.max(1024, Math.min(4096, maxTextureSize));
+}
+
 /** Paints sheets side by side into one canvas texture. */
 export class SignAtlas {
-  readonly texture: THREE.CanvasTexture | null;
+  texture: THREE.CanvasTexture | null = null;
   readonly uv: SheetUV[] = [];
   readonly size: [number, number] = [0, 0];
 
-  constructor(sheets: readonly Sheet[], max = 4096) {
+  constructor(sheets: readonly Sheet[], max = atlasSide) {
+    run(this.paint(sheets, max));
+  }
+
+  /** The same, sheet by sheet: a floor full of paper takes a second or more to paint. */
+  static *steps(sheets: readonly Sheet[]): Steps<SignAtlas> {
+    const a = new SignAtlas([]);
+    yield* a.paint(sheets, atlasSide);
+    return a;
+  }
+
+  private *paint(sheets: readonly Sheet[], max: number): Steps {
     const PAD = 10;
     const place = (k: number): { at: Array<[number, number, number, number]>; w: number; h: number } => {
       const items = sheets.map((s, i) => {
@@ -1049,12 +1067,11 @@ export class SignAtlas {
     let p = place(k);
     while ((p.h > max || p.w * p.h > MAX_TEXELS * 1.02) && k > 0.2) p = place((k *= 0.94));
     const c = sheets.length ? canvas2d(p.w, p.h) : null;
-    this.size = [p.w, p.h];
-    if (!c) {
-      this.texture = null;
-      return;
-    }
-    sheets.forEach((s, i) => {
+    this.size[0] = p.w;
+    this.size[1] = p.h;
+    if (!c) return;
+    for (let i = 0; i < sheets.length; i++) {
+      const s = sheets[i];
       const [x, y, w, h] = p.at[i];
       const g = c.ctx;
       g.save();
@@ -1069,13 +1086,29 @@ export class SignAtlas {
         console.warn('[signs] a sheet could not be painted', err);
       }
       g.restore();
-      // repeat the border pixels in the gutter, so that no mip level mixes neighbours
-      g.drawImage(c.canvas, x, y, 1, h, x - PAD, y, PAD, h);
-      g.drawImage(c.canvas, x + w - 1, y, 1, h, x + w, y, PAD, h);
-      g.drawImage(c.canvas, x - PAD, y, w + 2 * PAD, 1, x - PAD, y - PAD, w + 2 * PAD, PAD);
-      g.drawImage(c.canvas, x - PAD, y + h - 1, w + 2 * PAD, 1, x - PAD, y + h, w + 2 * PAD, PAD);
       this.uv[i] = [x / p.w, 1 - (y + h) / p.h, (x + w) / p.w, 1 - y / p.h];
-    });
+      yield;
+    }
+    // Repeat the border pixels in the gutter, so that no mip level mixes neighbours. From a copy: a canvas that is drawn onto itself
+    // is copied as a whole every time, a hundred times twenty megabytes.
+    const from = canvas2d(p.w, p.h);
+    if (from) {
+      from.ctx.drawImage(c.canvas, 0, 0);
+      const g = c.ctx;
+      const edge = (sx: number, sy: number, sw: number, sh: number, x: number, y: number, w: number, h: number): void => g.drawImage(from.canvas, sx, sy, sw, sh, x, y, w, h);
+      for (const [x, y, w, h] of p.at) {
+        const r = x + w, b = y + h;
+        edge(x, y, 1, h, x - PAD, y, PAD, h);
+        edge(r - 1, y, 1, h, r, y, PAD, h);
+        edge(x, y, w, 1, x, y - PAD, w, PAD);
+        edge(x, b - 1, w, 1, x, b, w, PAD);
+        edge(x, y, 1, 1, x - PAD, y - PAD, PAD, PAD);
+        edge(r - 1, y, 1, 1, r, y - PAD, PAD, PAD);
+        edge(x, b - 1, 1, 1, x - PAD, b, PAD, PAD);
+        edge(r - 1, b - 1, 1, 1, r, b, PAD, PAD);
+      }
+      from.canvas.width = from.canvas.height = 1; // its memory goes now, not some day
+    }
     this.texture = toTexture(c.canvas, { repeat: false });
     this.texture.name = 'signs';
   }

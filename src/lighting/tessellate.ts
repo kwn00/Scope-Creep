@@ -4,14 +4,60 @@
  * triangles always agree. Pure and deterministic.
  */
 import * as THREE from 'three';
+import { run, type Steps } from '../render/slices';
 
 const MAX_PASSES = 7;
+
+/** Edge (lower vertex, higher vertex) → vertex in its middle, for one pass. */
+class EdgeTable {
+  private keys = new Uint32Array(0);
+  private values = new Int32Array(0);
+  private mask = 0;
+
+  /** Empty it, with room for `n` edges. */
+  begin(n: number): void {
+    let size = 1024;
+    while (size < n * 2) size *= 2;
+    if (size > this.values.length) {
+      this.keys = new Uint32Array(size * 2);
+      this.values = new Int32Array(size);
+    }
+    this.mask = this.values.length - 1;
+    this.values.fill(-1);
+  }
+
+  private slot(lo: number, hi: number): number {
+    let h = (Math.imul(lo, 0x9e3779b1) ^ Math.imul(hi, 0x85ebca6b)) >>> 0;
+    h = (h ^ (h >>> 15)) & this.mask;
+    while (this.values[h] >= 0 && (this.keys[h * 2] !== lo || this.keys[h * 2 + 1] !== hi)) h = (h + 1) & this.mask;
+    return h;
+  }
+
+  find(lo: number, hi: number): number {
+    return this.values[this.slot(lo, hi)];
+  }
+
+  put(lo: number, hi: number, v: number): void {
+    const h = this.slot(lo, hi);
+    this.keys[h * 2] = lo;
+    this.keys[h * 2 + 1] = hi;
+    this.values[h] = v;
+  }
+}
 
 /**
  * Returns `geo` itself when it is fine already, else a new geometry with every attribute interpolated.
  * `maxEdge` is in the units of the geometry (metres: level geometry is not scaled).
  */
 export function tessellate(geo: THREE.BufferGeometry, maxEdge: number): THREE.BufferGeometry {
+  return run(tessellateSteps(geo, maxEdge));
+}
+
+/** Triangles between two places where the work may be interrupted. */
+const STRIDE = 16384;
+
+/** The same work with pauses. */
+export function* tessellateSteps(geo: THREE.BufferGeometry, maxEdge: number): Steps<THREE.BufferGeometry> {
   const P = geo.getAttribute('position') as THREE.BufferAttribute | undefined;
   if (!P || !(P.array instanceof Float32Array) || (P as unknown as { isInterleavedBufferAttribute?: boolean }).isInterleavedBufferAttribute) return geo;
   const limit = maxEdge * maxEdge;
@@ -39,76 +85,132 @@ export function tessellate(geo: THREE.BufferGeometry, maxEdge: number): THREE.Bu
   const names = Object.keys(geo.attributes);
   const src = names.map((n) => geo.attributes[n] as THREE.BufferAttribute);
   if (src.some((a) => (a as unknown as { isInterleavedBufferAttribute?: boolean }).isInterleavedBufferAttribute)) return geo;
-  const data = src.map((a) => Array.from(a.array as Float32Array));
-  const pos = data[names.indexOf('position')];
+  // Positions decide which edges are split: they are kept in full precision, everything else follows from the two ends
+  // of the edge a vertex sits on, in the order the vertices were made.
+  let pos = new Float64Array(Math.ceil(px.length * 1.5));
+  pos.set(px);
+  let ends = new Uint32Array(count0 + 1024);
   let count = count0;
-  const mid = (cache: Map<number, number>, a: number, b: number): number => {
+  const table = new EdgeTable();
+  const mid = (a: number, b: number): number => {
     const lo = Math.min(a, b);
     const hi = Math.max(a, b);
-    const key = lo * 4194304 + hi;
-    let m = cache.get(key);
-    if (m === undefined) {
-      m = count++;
-      cache.set(key, m);
-      for (let k = 0; k < data.length; k++) {
-        const s = src[k].itemSize;
-        const d = data[k];
-        for (let c = 0; c < s; c++) d[m * s + c] = (d[lo * s + c] + d[hi * s + c]) / 2;
-      }
+    const found = table.find(lo, hi);
+    if (found >= 0) return found;
+    const m = count++;
+    table.put(lo, hi, m);
+    if (m * 3 + 3 > pos.length) {
+      const p = new Float64Array(pos.length * 2);
+      p.set(pos);
+      pos = p;
     }
+    const e = (m - count0) * 2;
+    if (e + 2 > ends.length) {
+      const q = new Uint32Array(ends.length * 2);
+      q.set(ends);
+      ends = q;
+    }
+    ends[e] = lo;
+    ends[e + 1] = hi;
+    for (let c = 0; c < 3; c++) pos[m * 3 + c] = (pos[lo * 3 + c] + pos[hi * 3 + c]) / 2;
     return m;
   };
-  let tris: number[] = Array.from(index);
+  let tris: Uint32Array = Uint32Array.from(index);
   for (let pass = 0; pass < MAX_PASSES; pass++) {
-    const cache = new Map<number, number>();
-    const next: number[] = [];
-    let split = false;
-    for (let i = 0; i < tris.length; i += 3) {
-      const a = tris[i], b = tris[i + 1], c = tris[i + 2];
-      const ab = d2(pos, a, b) > limit, bc = d2(pos, b, c) > limit, ca = d2(pos, c, a) > limit;
-      const n = (ab ? 1 : 0) + (bc ? 1 : 0) + (ca ? 1 : 0);
-      if (n === 0) {
-        next.push(a, b, c);
-        continue;
-      }
-      split = true;
-      if (n === 3) {
-        const x = mid(cache, a, b), y = mid(cache, b, c), z = mid(cache, c, a);
-        next.push(a, x, z, x, b, y, z, y, c, x, y, z);
-      } else if (n === 1) {
-        if (ab) { const x = mid(cache, a, b); next.push(a, x, c, x, b, c); }
-        else if (bc) { const y = mid(cache, b, c); next.push(b, y, a, y, c, a); }
-        else { const z = mid(cache, c, a); next.push(c, z, b, z, a, b); }
+    // how long are the three edges of every triangle?
+    const flags = new Uint8Array(tris.length / 3);
+    let cuts = 0;
+    let size = 0;
+    for (let t = 0; t < flags.length; t++) {
+      const a = tris[t * 3], b = tris[t * 3 + 1], c = tris[t * 3 + 2];
+      const ab = d2(pos, a, b) > limit ? 1 : 0, bc = d2(pos, b, c) > limit ? 1 : 0, ca = d2(pos, c, a) > limit ? 1 : 0;
+      flags[t] = ab | (bc << 1) | (ca << 2);
+      if (t % STRIDE === STRIDE - 1) yield;
+      cuts += ab + bc + ca;
+      size += 1 + ab + bc + ca;
+    }
+    if (!cuts) break;
+    table.begin(cuts);
+    const next = new Uint32Array(size * 3);
+    let o = 0;
+    const push = (a: number, b: number, c: number): void => {
+      next[o++] = a;
+      next[o++] = b;
+      next[o++] = c;
+    };
+    for (let t = 0; t < flags.length; t++) {
+      const a = tris[t * 3], b = tris[t * 3 + 1], c = tris[t * 3 + 2];
+      const f = flags[t];
+      if (t % STRIDE === STRIDE - 1) yield;
+      if (f === 0) push(a, b, c);
+      else if (f === 7) {
+        const x = mid(a, b), y = mid(b, c), z = mid(c, a);
+        push(a, x, z);
+        push(x, b, y);
+        push(z, y, c);
+        push(x, y, z);
+      } else if (f === 1) {
+        const x = mid(a, b);
+        push(a, x, c);
+        push(x, b, c);
+      } else if (f === 2) {
+        const y = mid(b, c);
+        push(b, y, a);
+        push(y, c, a);
+      } else if (f === 4) {
+        const z = mid(c, a);
+        push(c, z, b);
+        push(z, a, b);
       } else {
         // two long edges meet in one corner: cut it off, split the rest along the shorter diagonal
-        const [p, q, r] = !ab ? [c, a, b] : !bc ? [a, b, c] : [b, c, a]; // p = corner shared by the long edges
-        const x = mid(cache, p, q), y = mid(cache, p, r);
-        next.push(p, x, y);
-        if (d2(pos, x, r) <= d2(pos, y, q)) next.push(x, q, r, x, r, y);
-        else next.push(x, q, y, q, r, y);
+        const p = !(f & 1) ? c : !(f & 2) ? a : b; // corner shared by the long edges
+        const q = !(f & 1) ? a : !(f & 2) ? b : c;
+        const r = !(f & 1) ? b : !(f & 2) ? c : a;
+        const x = mid(p, q), y = mid(p, r);
+        push(p, x, y);
+        if (d2(pos, x, r) <= d2(pos, y, q)) {
+          push(x, q, r);
+          push(x, r, y);
+        } else {
+          push(x, q, y);
+          push(q, r, y);
+        }
       }
     }
     tris = next;
-    if (!split) break;
+    yield;
   }
 
   const out = new THREE.BufferGeometry();
   for (let k = 0; k < names.length; k++) {
     const a = src[k];
-    const C = (a.array as Float32Array).constructor as new (d: number[]) => THREE.TypedArray;
-    const arr = new C(data[k]);
-    if (names[k] === 'normal') {
-      const f = arr as Float32Array;
-      for (let i = count0; i < count; i++) {
-        const l = Math.hypot(f[i * 3], f[i * 3 + 1], f[i * 3 + 2]) || 1;
-        f[i * 3] /= l;
-        f[i * 3 + 1] /= l;
-        f[i * 3 + 2] /= l;
+    const size = a.itemSize;
+    const from = a.array as Float32Array;
+    const arr = new (from.constructor as new (n: number) => Float32Array)(count * size);
+    if (names[k] === 'position') for (let i = 0; i < count * 3; i++) arr[i] = pos[i];
+    else {
+      arr.set(from);
+      const whole = !(from instanceof Float32Array);
+      for (let m = count0, e = 0; m < count; m++, e += 2) {
+        const lo = ends[e] * size, hi = ends[e + 1] * size;
+        for (let c = 0; c < size; c++) {
+          const v = (arr[lo + c] + arr[hi + c]) / 2;
+          arr[m * size + c] = whole ? Math.trunc(v) : v;
+        }
       }
     }
-    out.setAttribute(names[k], new THREE.BufferAttribute(arr, a.itemSize, a.normalized));
+    if (names[k] === 'normal') {
+      for (let i = count0; i < count; i++) {
+        const l = Math.hypot(arr[i * 3], arr[i * 3 + 1], arr[i * 3 + 2]) || 1;
+        arr[i * 3] /= l;
+        arr[i * 3 + 1] /= l;
+        arr[i * 3 + 2] /= l;
+      }
+    }
+    out.setAttribute(names[k], new THREE.BufferAttribute(arr, size, a.normalized));
+    yield;
   }
-  out.setIndex(new THREE.BufferAttribute(count > 65535 ? new Uint32Array(tris) : new Uint16Array(tris), 1));
+  out.setIndex(new THREE.BufferAttribute(count > 65535 ? tris : new Uint16Array(tris), 1));
   out.boundingBox = geo.boundingBox ? geo.boundingBox.clone() : null;
   out.boundingSphere = geo.boundingSphere ? geo.boundingSphere.clone() : null;
   return out;
@@ -146,12 +248,12 @@ export class RefineCache {
   }
 
   /** Like tessellate(). The result belongs to the cache: do not dispose or change it. */
-  get(geo: THREE.BufferGeometry, maxEdge: number): THREE.BufferGeometry {
+  *get(geo: THREE.BufferGeometry, maxEdge: number): Steps<THREE.BufferGeometry> {
     const key = contentKey(geo);
     if (this.fine.has(key)) return geo;
     let g = this.made.get(key);
     if (!g) {
-      g = tessellate(geo, maxEdge);
+      g = yield* tessellateSteps(geo, maxEdge);
       if (g === geo) this.fine.add(key);
       else this.made.set(key, g);
     }

@@ -10,6 +10,8 @@ import { setArtQuality, warmArtCaches } from './geom';
 import { preloadMaterialsAsync, setMaterialQuality } from './materials';
 import { warmPropTemplates } from './props';
 import { preloadDecorMaterials, setDecorQuality } from './decor';
+import { driftSteps } from './pbr/surface';
+import { runInSlices, type Steps } from '../render/slices';
 
 export {
   applyBoxUVs, defaultUvScale, getMaterial, getMaterialQuality, levelMaterials, levelTextureSets, materialCastsShadow, materialStats,
@@ -46,7 +48,8 @@ const nextTask = (): Promise<void> => new Promise((res) => setTimeout(res, 0));
 export async function warmArt(onProgress?: (f: number) => void): Promise<void> {
   let matDone = 0;
   let mainDone = 0;
-  const steps: Array<() => void> = [
+  const steps: Array<() => void | Steps<unknown>> = [
+    driftSteps, // the first materials of a level want it
     warmArtCaches,
     ...(Object.keys(PROP_CATALOG) as PropKind[]).map((k) => () => warmPropTemplates([k])),
     preloadDecorMaterials,
@@ -59,7 +62,8 @@ export async function warmArt(onProgress?: (f: number) => void): Promise<void> {
   for (const step of steps) {
     await nextTask();
     try {
-      step();
+      const s = step();
+      if (s) await runInSlices(s);
     } catch (err) {
       console.warn('[art] warm-up step failed', err);
     }

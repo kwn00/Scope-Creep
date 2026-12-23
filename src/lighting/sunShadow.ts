@@ -15,6 +15,7 @@
  * Works as `light.shadow` for three's own shading and the light shafts too.
  */
 import * as THREE from 'three';
+import type { Steps } from '../render/slices';
 import type { Portal } from './layout';
 import { DUMMY, GI, setShadowTaps } from './shader';
 
@@ -48,6 +49,27 @@ const depthMaterial = (side: THREE.Side): THREE.MeshBasicMaterial => {
   return m;
 };
 
+/**
+ * Take the colour attachment off a render target: 16 MB for each 4096² map, and nobody ever reads it. The framebuffer
+ * stays complete with its depth texture alone.
+ */
+function depthOnly(r: THREE.WebGLRenderer, rt: THREE.WebGLRenderTarget): THREE.WebGLRenderTarget {
+  const gl = r.getContext() as WebGL2RenderingContext;
+  const prev = r.getRenderTarget();
+  r.setRenderTarget(rt); // three allocates everything and selects its draw buffer once
+  const held = (r.properties.get(rt.texture) as { __webglTexture?: WebGLTexture }).__webglTexture ?? null;
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
+  gl.drawBuffers([gl.NONE]);
+  if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE || gl.isContextLost()) gl.deleteTexture(held);
+  else {
+    // a driver that insists on it
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, held, 0);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+  }
+  r.setRenderTarget(prev);
+  return rt;
+}
+
 export class SunShadow {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly light: THREE.DirectionalLight;
@@ -59,6 +81,8 @@ export class SunShadow {
   private readonly tiles: THREE.WebGLRenderTarget;
   private readonly tilePass: { scene: THREE.Scene; cam: THREE.OrthographicCamera; mat: THREE.ShaderMaterial; geo: THREE.BufferGeometry };
   private readonly solid: THREE.Material;
+  /** Leaves out what stands between the sun and a backdrop panel. */
+  private readonly peel: THREE.ShaderMaterial;
   private casters: Caster[] = [];
   private readonly size: number;
   private readonly opts: SunShadowOptions;
@@ -115,15 +139,15 @@ export class SunShadow {
         depth.minFilter = depth.magFilter = THREE.LinearFilter;
       }
       const rt = new THREE.WebGLRenderTarget(this.size, this.size, {
-        // three always wants a colour attachment: one byte is the smallest
+        // three always wants a colour attachment: one byte is the smallest, and it is taken off again (depthOnly)
         format: THREE.RedFormat, type: THREE.UnsignedByteType, generateMipmaps: false,
         minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthTexture: depth, stencilBuffer: false,
       });
       rt.texture.name = `${name}:unused`;
       return rt;
     };
-    this.fixed = target('sc:sunStatic', true);
-    this.live = target('sc:sunDepth', true);
+    this.fixed = depthOnly(renderer, target('sc:sunStatic', true) as THREE.WebGLRenderTarget);
+    this.live = depthOnly(renderer, target('sc:sunDepth', true) as THREE.WebGLRenderTarget);
     const t = this.size / 4;
     this.tiles = new THREE.WebGLRenderTarget(t, t, {
       depthBuffer: false, generateMipmaps: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
@@ -131,6 +155,17 @@ export class SunShadow {
     this.tiles.texture.name = 'sc:sunTiles';
 
     this.solid = depthMaterial(THREE.DoubleSide);
+    this.peel = new THREE.ShaderMaterial({
+      name: 'sc:sunCasterPeel',
+      glslVersion: THREE.GLSL3,
+      uniforms: { tPortal: { value: null }, uSlack: { value: 0 } },
+      vertexShader: 'void main() { gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 ); }',
+      fragmentShader: `precision highp sampler2D; uniform sampler2D tPortal; uniform float uSlack;
+        layout(location = 0) out highp vec4 pc_fragColor;
+        void main() { if ( gl_FragCoord.z < texelFetch( tPortal, ivec2( gl_FragCoord.xy ), 0 ).r + uSlack ) discard; pc_fragColor = vec4( 1.0 ); }`,
+      side: THREE.DoubleSide,
+    });
+    this.peel.colorWrite = false;
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
     const mat = new THREE.ShaderMaterial({
@@ -205,11 +240,52 @@ export class SunShadow {
 
   private proxyOf(src: THREE.Mesh): THREE.Mesh {
     // perforated sheet and chair mesh cast as solid: their holes are smaller than a texel of the map
-    const proxy = new THREE.Mesh(src.geometry, this.solid);
+    const proxy = new THREE.Mesh((src.userData.scCaster as THREE.BufferGeometry | undefined) ?? src.geometry, this.solid);
     proxy.matrixAutoUpdate = false;
     proxy.matrixWorldAutoUpdate = false;
     proxy.matrixWorld.copy(src.matrixWorld);
     return proxy;
+  }
+
+  /** Something to draw with each of the map's programs, for building them ahead (render/warm.ts). */
+  warmScene(): THREE.Scene {
+    const scene = new THREE.Scene();
+    const { geo, mat } = this.tilePass;
+    const solid = geo.clone().setAttribute('normal', geo.getAttribute('position')); // another program for three
+    scene.add(new THREE.Mesh(geo, mat), new THREE.Mesh(geo, this.solid), new THREE.Mesh(solid, this.solid));
+    if (this.opts.portals.length) scene.add(new THREE.Mesh(geo, this.peel), new THREE.Mesh(solid, this.peel));
+    return scene;
+  }
+
+  /**
+   * Send the still casters' buffers to the GPU one by one, by drawing a triangle of each into a single texel (nothing is written). Else the first
+   * update() sends all of them in one go: a hundred megabytes in a big level.
+   */
+  *uploads(): Steps {
+    const r = this.renderer;
+    const one = new THREE.Scene();
+    one.matrixWorldAutoUpdate = false;
+    for (const proxy of this.staticScene.children) {
+      const prev = { target: r.getRenderTarget(), face: r.getActiveCubeFace(), mip: r.getActiveMipmapLevel(), autoClear: r.autoClear, shadow: r.shadowMap.enabled };
+      r.shadowMap.enabled = false;
+      r.autoClear = false;
+      this.tiles.scissor.set(0, 0, 1, 1);
+      this.tiles.scissorTest = true;
+      one.children[0] = proxy; // borrowed
+      const g = (proxy as THREE.Mesh).geometry;
+      const { start, count } = g.drawRange;
+      g.setDrawRange(start, 3);
+      try {
+        r.setRenderTarget(this.tiles);
+        r.render(one, this.cam);
+      } finally {
+        g.setDrawRange(start, count);
+        r.autoClear = prev.autoClear;
+        r.shadowMap.enabled = prev.shadow;
+        r.setRenderTarget(prev.target, prev.face, prev.mip);
+      }
+      yield;
+    }
   }
 
   private readonly rect = new THREE.Box2();
@@ -270,7 +346,6 @@ export class SunShadow {
       const w = region.max.x - region.min.x;
       const h = region.max.y - region.min.y;
       if (w > 0 && h > 0) {
-        r.initRenderTarget(this.live as THREE.WebGLRenderTarget);
         r.copyTextureToTexture(this.fixed.depthTexture!, this.live.depthTexture!, region, region.min);
         const live = this.live as THREE.WebGLRenderTarget;
         live.scissor.set(region.min.x, region.min.y, w, h);
@@ -323,17 +398,9 @@ export class SunShadow {
       r.render(s, this.cam);
       for (const g of geos) g.dispose();
       m.dispose();
-      peel = new THREE.ShaderMaterial({
-        name: 'sc:sunCasterPeel',
-        glslVersion: THREE.GLSL3,
-        uniforms: { tPortal: { value: depth }, uSlack: { value: 0.006 / GI.scSunSize.value.z } },
-        vertexShader: 'void main() { gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 ); }',
-        fragmentShader: `precision highp sampler2D; uniform sampler2D tPortal; uniform float uSlack;
-          layout(location = 0) out highp vec4 pc_fragColor;
-          void main() { if ( gl_FragCoord.z < texelFetch( tPortal, ivec2( gl_FragCoord.xy ), 0 ).r + uSlack ) discard; pc_fragColor = vec4( 1.0 ); }`,
-        side: THREE.DoubleSide,
-      });
-      peel.colorWrite = false;
+      peel = this.peel;
+      peel.uniforms.tPortal.value = depth;
+      peel.uniforms.uSlack.value = 0.006 / GI.scSunSize.value.z;
     }
     // 2. everything that does not move
     fixed.scissorTest = false;
@@ -343,7 +410,7 @@ export class SunShadow {
     if (peel) this.staticScene.overrideMaterial = peel;
     r.render(this.staticScene, this.cam);
     this.staticScene.overrideMaterial = null;
-    peel?.dispose();
+    if (peel) peel.uniforms.tPortal.value = null;
     portalRt?.depthTexture?.dispose();
     portalRt?.dispose();
     this.stats.staticMs = Math.round(performance.now() - t0);
@@ -379,6 +446,7 @@ export class SunShadow {
     }
     this.tiles.dispose();
     this.solid.dispose();
+    this.peel.dispose();
     this.tilePass.mat.dispose();
     this.tilePass.geo.dispose();
     this.staticScene.clear();

@@ -93,6 +93,8 @@ export class DepthOfField {
     this.mesh = screenObject('title:dof', this.blend, 1e6, (r, camera, rt) => this.run(r, camera, rt));
   }
 
+  get materials(): THREE.Material[] { return [this.prep, this.blur, this.blend]; }
+
   attach(scene: THREE.Scene): void {
     scene.add(this.mesh);
   }

@@ -11,7 +11,7 @@ import { hashText } from './layout';
 import { resolveLighting } from './presets';
 
 /** Raise when the exporter or the baker changes what light looks like (lamp fluxes, material classes…). */
-export const BAKE_REVISION = 3;
+export const BAKE_REVISION = 4;
 
 export interface BakeInputs {
   revision: number;

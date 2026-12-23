@@ -17,6 +17,8 @@ import { createUI, type GraphicsPrefs, type ScopeUI, type ScopeUIEvents } from '
 import { prefersReducedMotion } from './ui/dom';
 import { BeautyShot } from './ui/world/beauty';
 import { WorldFx } from './ui/world/fx';
+import { LiftRide } from './ui/world/ride';
+import type { LevelResult } from './types';
 import { RenderScale, applyLook, switchLook } from './ui/world/tuning';
 import { createAudio } from './audio';
 import { createLeaderboard, isOfflineReason, submitReasonText } from './net/leaderboard';
@@ -26,7 +28,7 @@ import { initPhysics } from './game/physics';
 import { Game } from './game/Game';
 import { createDebugAPI } from './game/debug';
 import { loadSave, writeSave, recordCompletion, sanitizeSettings, sanitizeName, type SaveData } from './storage';
-import { detectQuality, isQuality } from './render';
+import { detectQuality, isQuality, pickTier, reconsider, readTier, stillValid, writeTier } from './render';
 import { warmArt } from './art';
 import { loadManifest } from './assets';
 import { loadTitle, TITLE_ID, TITLE_MODULE } from './title/attach';
@@ -34,7 +36,7 @@ import { poseAt } from './title/path';
 import { titleSetReady } from './title/set';
 import { TitleStage } from './title/stage';
 import type {
-  AudioEngine, EndingSummary, LeaderboardClient, LevelMeta, LevelModule, ScopeDebugAPI, Settings, SolveStep,
+  AudioEngine, EndingSummary, LeaderboardClient, LevelMeta, LevelModule, Quality, ScopeDebugAPI, Settings, SolveStep,
   Txt,
 } from './types';
 
@@ -51,6 +53,19 @@ const MSG_CAPTURE: Txt = {
   en: 'Click anywhere to capture the mouse and look around.',
   ko: '화면을 클릭하면 마우스로 시점을 움직일 수 있어요.',
 };
+
+const MSG_LOST: Txt = {
+  en: 'The graphics driver took a break. The picture usually comes back by itself in a few seconds.',
+  ko: '그래픽 드라이버가 잠깐 멈췄어요. 보통 몇 초 안에 화면이 저절로 돌아와요.',
+};
+const MSG_LOST_LONG: Txt = {
+  en: 'The graphics driver did not come back. Your progress is saved: reload the page to go on.',
+  ko: '그래픽 드라이버가 돌아오지 않았어요. 진행 상황은 저장돼 있으니 페이지를 새로고침해 주세요.',
+};
+const MSG_RELOAD: Txt = { en: 'Reload', ko: '새로고침' };
+
+/** Next tier down. */
+const LOWER: Record<Quality, Quality> = { ultra: 'high', high: 'medium', medium: 'low', low: 'low' };
 
 const SILENT_AUDIO: AudioEngine = {
   unlock() {}, play() {}, setScaling() {}, setMusic() {}, setMasterVolume() {}, setPaused() {},
@@ -94,9 +109,12 @@ class App implements ScopeUIEvents {
   private stage!: TitleStage;
   private beauty!: BeautyShot;
   private fx!: WorldFx;
+  private ride!: LiftRide;
   private scale!: RenderScale;
   private api!: ScopeDebugAPI;
   private state: AppState = 'boot';
+  /** The graphics tier was found by measuring and may be changed by it; false: the player has chosen. */
+  private autoTier = false;
   private current: LevelModule | null = null;
   /**
    * Last completed run and its leaderboard status. `sentName` is the name it was last accepted
@@ -170,6 +188,7 @@ class App implements ScopeUIEvents {
       report(0.3);
       // Test mode renders the tier from ?q= (default 'high' so e2e screenshots show the full pipeline).
       const q = this.params.get('q');
+      this.autoTier = !this.testMode && this.tierIsOurs();
       const settings = this.testMode ? { ...this.save.settings, quality: isQuality(q) ? q : 'high' as const } : this.save.settings;
       this.game = new Game(stage, { settings, ui: this.ui, audio: this.audio, testMode: this.testMode });
       this.game.suspended = true;
@@ -189,12 +208,15 @@ class App implements ScopeUIEvents {
       onLockChange: (locked) => this.onLockChange(locked),
       onRestartKey: () => this.restartInPlace(),
       onPauseRequest: () => this.pauseGame(),
+      onContextLost: (lost) => this.onContextLost(lost),
     };
     this.stage = new TitleStage(this.game);
     this.stage.onSlow = () => this.ui.titleStill();
     this.beauty = new BeautyShot(this.game);
     this.fx = new WorldFx(this.game);
+    this.ride = new LiftRide(this.game);
     this.scale = new RenderScale(this.game);
+    this.game.extras = () => (this.state === 'title' ? this.stage.materials : this.fx.materials);
     if (!this.testMode) {
       const g = this.ui.graphics();
       this.fx.setMotionBlur(g.motionBlur);
@@ -215,17 +237,103 @@ class App implements ScopeUIEvents {
     await Promise.race([Promise.all(jobs), wait(4000)]);
   }
 
-  private fatal(): void {
+  /** A sheet over everything that says why there is no picture. */
+  private notice(text: Txt, background: string, reload = false): HTMLElement {
     const msg = document.createElement('div');
+    msg.setAttribute('role', 'alert');
     Object.assign(msg.style, {
-      position: 'fixed', inset: '0', display: 'grid', placeItems: 'center', color: '#f3efe6', zIndex: '100',
-      font: '600 18px/1.5 system-ui, sans-serif', textAlign: 'center', padding: '24px', background: '#0e1216',
+      position: 'fixed', inset: '0', display: 'grid', placeContent: 'center', justifyItems: 'center', gap: '20px', color: '#f3efe6', zIndex: '100',
+      font: '600 18px/1.5 system-ui, sans-serif', textAlign: 'center', padding: '24px', background,
     });
-    msg.textContent = tx({
-      en: 'Scope Creep needs WebGL 2 and WebAssembly. Please try a recent desktop Chrome, Edge, Firefox or Safari.',
-      ko: 'Scope Creep을 실행하려면 WebGL 2와 WebAssembly가 필요해요. 최신 데스크톱 Chrome, Edge, Firefox, Safari에서 다시 시도해 주세요.',
-    });
+    const p = document.createElement('p');
+    Object.assign(p.style, { margin: '0', maxWidth: '34em' });
+    p.textContent = tx(text);
+    msg.appendChild(p);
+    if (reload) {
+      const b = document.createElement('button');
+      b.className = 'sc-btn sc-btn--primary';
+      b.type = 'button';
+      b.textContent = tx(MSG_RELOAD);
+      b.addEventListener('click', () => location.reload());
+      msg.appendChild(b);
+    }
     this.root.appendChild(msg);
+    return msg;
+  }
+
+  private fatal(): void {
+    this.notice({
+      en: 'Scope Creep needs WebGL 2 and WebAssembly. Please try a recent desktop Chrome, Edge, Firefox or Safari, and check that hardware acceleration is switched on.',
+      ko: 'Scope Creep을 실행하려면 WebGL 2와 WebAssembly가 필요해요. 최신 데스크톱 Chrome, Edge, Firefox, Safari에서 하드웨어 가속이 켜져 있는지 확인하고 다시 시도해 주세요.',
+    }, '#0e1216');
+  }
+
+  private lostSheet: HTMLElement | null = null;
+  private lostTimer = 0;
+
+  /** The browser has taken the GPU away: say so if it lasts, and offer a reload when it does not come back. */
+  private onContextLost(lost: boolean): void {
+    clearTimeout(this.lostTimer);
+    this.lostSheet?.remove();
+    this.lostSheet = null;
+    if (!lost) return;
+    const show = (text: Txt, reload: boolean): void => {
+      this.lostSheet?.remove();
+      this.lostSheet = this.notice(text, 'rgba(14,18,22,0.92)', reload);
+    };
+    this.lostTimer = window.setTimeout(() => {
+      show(MSG_LOST, false);
+      this.lostTimer = window.setTimeout(() => show(MSG_LOST_LONG, true), 9000);
+    }, 700);
+  }
+
+  // ───────────────────────────── graphics tier ─────────────────────────────
+
+  /** Did we choose the saved tier, or the player? (Saves from before this was written down: compare with our guess.) */
+  private tierIsOurs(): boolean {
+    const r = readTier();
+    if (r) return r.by === 'auto';
+    const ours = this.save.settings.quality === detectQuality();
+    writeTier({ by: ours ? 'auto' : 'player', tier: this.save.settings.quality });
+    return ours;
+  }
+
+  /**
+   * A level has just been timed (Game.calibrate): is this the right tier for the machine? Runs behind the loading bar,
+   * once per GPU and window size. Resolves when a better one is in place.
+   */
+  private async settleTier(): Promise<void> {
+    for (let round = 0; round < 2 && this.autoTier; round++) {
+      const m = this.game.measured;
+      if (!m || m.tier !== this.save.settings.quality) return;
+      const r = readTier();
+      const known = round === 0 && r?.tier === m.tier && stillValid(r, this.game.gpu, m.shown) ? r : null;
+      const tier = known ? reconsider(known, m) : pickTier(m);
+      if (known && tier === known.tier) return;
+      writeTier({ by: 'auto', tier, gpu: this.game.gpu, shown: m.shown, ms: Math.round(m.ms * 10) / 10 });
+      if (tier === m.tier) return;
+      this.useTier(tier);
+      await this.game.recalibrate();
+      if (tier === 'low') return;
+    }
+  }
+
+  private useTier(quality: Quality): void {
+    this.save.settings = { ...this.save.settings, quality };
+    writeSave(this.save);
+    this.ui.setQuality(quality);
+    this.game.applySettings(this.save.settings);
+    applyLook(this.game, this.ui.graphics());
+    this.scale.apply();
+  }
+
+  /** The last level ran at the lowest setting of its tier and still stuttered: take the tier below from now on. */
+  private stepDown(): void {
+    const q = this.save.settings.quality;
+    if (!this.autoTier || !this.running || !this.game.overloaded || q === 'low') return;
+    writeTier({ by: 'auto', tier: LOWER[q], failed: true, gpu: this.game.gpu, shown: this.game.renderer.domElement.width * this.game.renderer.domElement.height });
+    this.game.unload(); // about to be replaced: do not light it again for the new tier
+    this.useTier(LOWER[q]);
   }
 
   // ───────────────────────────── helpers ─────────────────────────────
@@ -234,8 +342,8 @@ class App implements ScopeUIEvents {
     return id === TITLE_ID ? TITLE_MODULE : this.all.find((m) => m.level.id === id);
   }
 
-  private build(m: LevelModule): Promise<boolean> {
-    return m === TITLE_MODULE ? loadTitle(this.game) : this.game.loadAsync(m.level);
+  private build(m: LevelModule, progress?: (f: number) => void): Promise<boolean> {
+    return m === TITLE_MODULE ? loadTitle(this.game, { progress }) : this.game.loadAsync(m.level, { progress });
   }
 
   private continueLevel(): LevelModule | null {
@@ -253,7 +361,7 @@ class App implements ScopeUIEvents {
 
   /** Is `m` loaded and untouched? */
   private isFresh(m: LevelModule): boolean {
-    return this.current === m && this.game.level?.id === m.level.id && this.game.steps === 0 && !this.game.complete;
+    return this.current === m && !this.game.loading && this.game.level?.id === m.level.id && this.game.steps === 0 && !this.game.complete;
   }
 
   /** Download a level's files (once; what fails falls back inside the modules). */
@@ -284,17 +392,21 @@ class App implements ScopeUIEvents {
   private async loadLevel(m: LevelModule, progress: (f: number) => void = (f) => this.ui.setLoading(f)): Promise<boolean> {
     const ticket = ++this.ticket;
     if (this.isFresh(m)) return true;
+    this.stepDown();
     const bar = (f: number): void => { if (ticket === this.ticket) progress(f); };
     bar(0.05);
-    await this.prepare(m, (f) => bar(0.05 + 0.65 * f));
+    await this.prepare(m, (f) => bar(0.05 + 0.55 * f));
     if (ticket !== this.ticket) return false;
-    bar(0.75);
-    await nextPaint(); // building blocks the main thread: let the bar show first
+    bar(0.6);
+    await nextPaint(); // let the bar show first
     if (ticket !== this.ticket) return false;
     this.current = m;
-    const done = await this.build(m);
+    const done = await this.build(m, (f) => bar(0.6 + 0.3 * f));
     if (!done || ticket !== this.ticket) return false;
-    bar(0.92);
+    bar(0.9);
+    await this.settleTier();
+    if (ticket !== this.ticket) return false;
+    bar(0.94);
     this.game.attract();
     applyLook(this.game, this.ui.graphics());
     this.game.renderFrame(); // compiles what is left while the screen is still covered
@@ -399,8 +511,10 @@ class App implements ScopeUIEvents {
     this.game.suspended = false;
     this.ui.showPlaying(metaOf(m));
     this.audio.setPaused(false);
+    const fresh = this.game.steps === 0;
     this.game.play(true);
     this.fx.play(true);
+    if (fresh) this.fx.arrive();
     // the next level's files arrive while this one is being solved
     this.game.preloadWhilePlaying(this.nextOf(m)?.level ?? null);
     const ok = await this.game.input.requestLock();
@@ -425,6 +539,7 @@ class App implements ScopeUIEvents {
     if (!m || this.state !== 'playing') return;
     this.reload(m);
     this.game.play(true);
+    this.fx.arrive();
     this.ui.showPlaying(metaOf(m));
   }
 
@@ -444,8 +559,6 @@ class App implements ScopeUIEvents {
     const m = this.current;
     if (!m || this.state === 'test') return;
     this.state = 'complete';
-    this.game.input.exitLock();
-    this.fx.play(false);
     this.prefetch(this.nextOf(m));
     const isDev = m.level.order < 1;
     let prevBest: number | null = null;
@@ -456,11 +569,18 @@ class App implements ScopeUIEvents {
       isNewBest = rec.isNewBest;
       writeSave(this.save);
     }
-    this.ui.showLevelComplete(
-      { level: metaOf(m), timeMs, bestMs: prevBest, isNewBest, hasNext: !!this.nextOf(m) },
-      this.save.playerName,
-    );
     this.pending = { levelId: m.level.id, timeMs, busy: false, sentName: null };
+    void this.leave(m, { level: metaOf(m), timeMs, bestMs: prevBest, isNewBest, hasNext: !!this.nextOf(m) }, isDev);
+  }
+
+  /** The lift takes the player away, then the results. */
+  private async leave(m: LevelModule, result: LevelResult, isDev: boolean): Promise<void> {
+    this.ui.leaving();
+    await this.ride.start();
+    if (this.state !== 'complete' || this.current !== m || !this.game.complete) return;
+    this.game.input.exitLock();
+    this.fx.play(false);
+    this.ui.showLevelComplete(result, this.save.playerName);
     void this.showRoom(m);
     if (!this.lb.enabled || isDev) {
       this.ui.setLeaderboard(m.level.id, 'offline');
@@ -615,6 +735,10 @@ class App implements ScopeUIEvents {
   onSettingsChanged(raw: Settings): void {
     const s = sanitizeSettings(raw);
     const langChanged = s.lang !== this.save.settings.lang;
+    if (s.quality !== this.save.settings.quality) {
+      this.autoTier = false;
+      writeTier({ by: 'player', tier: s.quality });
+    }
     this.save.settings = s;
     writeSave(this.save);
     if (langChanged) {

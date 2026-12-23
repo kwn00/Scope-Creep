@@ -49,7 +49,8 @@
 import * as THREE from 'three';
 import { addPatch, copyPatches } from './gpu';
 import { setInfo, setTextures, trackClone, type SetId, type SetInfo, type SetTextures } from './library';
-import { fbmNoise } from './drift';
+import { run, type Steps } from '../../render/slices';
+import { fbmSteps } from './drift';
 import { ribTexture, type RibProfile } from './ribs';
 
 // ───────────────────────────── shared uniforms ─────────────────────────────
@@ -69,11 +70,15 @@ export function textureLodBias(): number {
 let driftTex: THREE.DataTexture | null = null;
 /** 256² tiling noise: R broad drift · G mottling · B roughness drift · A one smooth octave (offset index). */
 export function driftTexture(): THREE.DataTexture {
-  if (driftTex) return driftTex;
-  driftTex = fbmNoise(256);
-  driftTex.name = 'sc:drift';
-  driftTex.userData.shared = true;
-  return driftTex;
+  return driftTex ?? run(driftSteps());
+}
+/** The same in slices (boot). */
+export function* driftSteps(): Steps<THREE.DataTexture> {
+  const t = yield* fbmSteps(256);
+  if (driftTex) return driftTex; // someone could not wait
+  t.name = 'sc:drift';
+  t.userData.shared = true;
+  return (driftTex = t);
 }
 
 // ───────────────────────────── GLSL ─────────────────────────────

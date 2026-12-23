@@ -7,14 +7,17 @@
  *
  * Look: the viewpoint is a metal and glass inlay in the floor with an eye of light in it, throwing a slowly turning
  * iris of light on the floor and a soft shaft into the air. The pieces are shards of the real prop with
- * glowing cut edges (which go out as the view lines up, so nothing betrays the seams). Solving pulls sparks
- * together and ends in a flash that lights the floor.
+ * glowing cut edges (which go out as the view lines up, so nothing betrays the seams). Solving locks them one after
+ * the other, from the middle outwards: each snaps home with a line of light round its cut, sparks are drawn in, and when
+ * the last one sits a short clean flash runs over the whole thing and across the floor.
  */
 import * as THREE from 'three';
 import { CONFIG } from '../../config';
 import { buildPropMesh } from '../../art';
 import { prng, qualityLevel } from '../../art/geom';
 import { tx } from '../../i18n';
+import { liveLamp } from '../../render/gbuffer';
+import { addsLight, multipliesLight } from '../../render/tonemap';
 import type { IllusionDef } from '../../types';
 import { PROP_CATALOG } from '../../catalog';
 import { halfExtentY } from '../physics';
@@ -26,7 +29,9 @@ import { Phase, type ElementCtx, type GameElement } from './types';
 const HOLD_TIME = 0.3;
 const ASSEMBLE_TIME = 0.4;
 /** Seconds the flash takes to die away. */
-const FLASH_TIME = 0.85;
+const FLASH_TIME = 0.62;
+/** Share of the assembly that one piece needs to snap home. */
+const SNAP = 0.42;
 const BLUE = new THREE.Color('#58b4ff');
 const _p = new THREE.Vector3();
 
@@ -36,6 +41,9 @@ interface Fragment {
   phase: number;
   speed: number;
   materials: THREE.Material[];
+  /** When it starts to move (share of the assembly), and the light in its cuts while it locks (0‥1). */
+  start: number;
+  lock: { value: number };
 }
 
 export class IllusionElement implements GameElement {
@@ -58,8 +66,8 @@ export class IllusionElement implements GameElement {
   private readonly eyeV = new THREE.Vector3();
   /** Marker brightness: 1 while there is something to solve, fades out afterwards. */
   private lit = 1;
-  /** Shared by every fragment material (glint strength, time, assemble flash). */
-  private readonly fx = { uGlint: { value: 0 }, uTime: { value: 0 }, uFlash: { value: 0 }, uSeam: { value: 1 } };
+  /** Shared by every fragment material (glint strength, time, light in the seams). */
+  private readonly fx = { uGlint: { value: 0 }, uTime: { value: 0 }, uSeam: { value: 1 } };
   private readonly quality: number;
   private readonly marker: StaticModel;
   private readonly eyeMat: THREE.MeshBasicMaterial;
@@ -100,12 +108,10 @@ export class IllusionElement implements GameElement {
       return mesh;
     };
     const glsl = (vertexShader: string, fragmentShader: string, uniforms: Record<string, THREE.IUniform>, multiply = false): THREE.ShaderMaterial =>
-      bin.add(new THREE.ShaderMaterial({
-        vertexShader, fragmentShader, uniforms, transparent: true, depthWrite: false, side: THREE.DoubleSide,
-        blending: multiply ? THREE.CustomBlending : THREE.AdditiveBlending,
-        blendSrc: THREE.DstColorFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
+      bin.add((multiply ? multipliesLight : addsLight)(new THREE.ShaderMaterial({
+        vertexShader, fragmentShader, uniforms, transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true,
         polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
-      }));
+      })));
 
     // ── the marker
     const still = new Mesher();
@@ -113,7 +119,7 @@ export class IllusionElement implements GameElement {
     still.at([0, 0, 0], [-Math.PI / 2, 0, 0], () => inlay(still));
     eye.at([this.V.x, floorY, this.V.z], [-Math.PI / 2, 0, 0], () => eyeOfLight(eye));
     this.marker = new StaticModel(ctx.root, still, placement([this.V.x, floorY, this.V.z]));
-    this.eyeMat = bin.add(new THREE.MeshBasicMaterial({ vertexColors: true }));
+    this.eyeMat = bin.add(liveLamp(new THREE.MeshBasicMaterial({ vertexColors: true })));
     add(eye.geometry('eye')!, this.eyeMat, 0);
     const floor = (w: number, x: number, y: number, z: number): THREE.BufferGeometry => new THREE.PlaneGeometry(w, w).rotateX(-Math.PI / 2).translate(x, y + 0.0065, z);
     this.iris = glsl(FLOOR_VERT, IRIS_FRAG, { uColor: { value: BLUE.clone() }, uTime: { value: 0 }, uLit: { value: 1 } }, true);
@@ -204,7 +210,10 @@ export class IllusionElement implements GameElement {
         // Alternate near/far so neighbours visibly separate.
         const t = rand();
         const factor = (c + r) % 2 === 0 ? s0 + (s1 - s0) * (0.55 + 0.45 * t) : s0 + (s1 - s0) * 0.45 * t;
-        this.fragments.push(this.makeFragment(source, planes, factor, rand));
+        const f = this.makeFragment(source, planes, factor, rand);
+        const mu = (colEdges[c] + colEdges[c + 1] - u0 - u1) / (u1 - u0), mv = (rowEdges[r] + rowEdges[r + 1] - v0 - v1) / (v1 - v0);
+        f.start = clamp(Math.hypot(mu, mv) / 1.3 + 0.12 * Math.sin(f.phase), 0, 1) * (1 - SNAP);
+        this.fragments.push(f);
       }
     }
     // Never drawn: the whole prop waits here so that its shaders are compiled with the rest of the level
@@ -218,6 +227,7 @@ export class IllusionElement implements GameElement {
   private makeFragment(source: THREE.Object3D, planes: THREE.Plane[], factor: number, rand: () => number): Fragment {
     const clone = source.clone(true);
     const materials: THREE.Material[] = [];
+    const lock = { value: 0 };
     clone.traverse((o) => {
       const mesh = o as THREE.Mesh;
       if (!mesh.isMesh) return;
@@ -232,7 +242,7 @@ export class IllusionElement implements GameElement {
         if (std.emissive) {
           std.emissive = new THREE.Color('#2f7dff');
           std.emissiveIntensity = 0.03;
-          if (this.quality >= 1) this.addGlint(std);
+          if (this.quality >= 1) this.addGlint(std, lock);
         }
         materials.push(this.ctx.bin.add(cm));
         return cm;
@@ -244,7 +254,7 @@ export class IllusionElement implements GameElement {
     const group = new THREE.Group();
     group.add(clone);
     this.root.add(group);
-    const frag: Fragment = { group, factor, phase: rand() * Math.PI * 2, speed: 0.6 + rand() * 0.8, materials };
+    const frag: Fragment = { group, factor, phase: rand() * Math.PI * 2, speed: 0.6 + rand() * 0.8, materials, start: 0, lock };
     this.applyFactor(frag, factor);
     return frag;
   }
@@ -259,17 +269,17 @@ export class IllusionElement implements GameElement {
    * Fragment material: the prop's own surface plus light in the cuts. The cutting planes are the piece's clipping
    * planes, so their distance in the shader gives a thin glowing edge without any geometry; seen from
    * behind (into the hollow piece) there is a glowing core. `uSeam` puts all of it out when the eye is on the
-   * spot, `uFlash` floods the pieces while they come together.
+   * spot, `uLock` is the line of light round a piece while it snaps home (each has its own).
    */
-  private addGlint(m: THREE.MeshStandardMaterial): void {
+  private addGlint(m: THREE.MeshStandardMaterial, lock: { value: number }): void {
     const fx = this.fx;
     m.onBeforeCompile = (shader) => {
       shader.uniforms.uGlint = fx.uGlint;
       shader.uniforms.uIllTime = fx.uTime;
-      shader.uniforms.uFlash = fx.uFlash;
+      shader.uniforms.uLock = lock;
       shader.uniforms.uSeam = fx.uSeam;
       shader.fragmentShader = shader.fragmentShader
-        .replace('void main() {', 'uniform float uGlint;\nuniform float uIllTime;\nuniform float uFlash;\nuniform float uSeam;\nvoid main() {')
+        .replace('void main() {', 'uniform float uGlint;\nuniform float uIllTime;\nuniform float uLock;\nuniform float uSeam;\nvoid main() {')
         .replace('#include <emissivemap_fragment>', /* glsl */ `#include <emissivemap_fragment>
         {
           const vec3 holo = vec3( 0.10, 0.42, 1.0 );
@@ -291,9 +301,9 @@ export class IllusionElement implements GameElement {
             diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.03, 0.07, 0.14 ), 0.85 * uSeam );
             totalEmissiveRadiance += holo * ( 0.10 + 0.22 * bleed ) * uSeam;
           }
-          // coming together: the cuts blaze like a weld and light the print around them
-          totalEmissiveRadiance += vec3( 0.55, 0.86, 1.0 ) * ( edge * 6.0 + bleed * 1.3 ) * uFlash;
-          totalEmissiveRadiance += ( diffuseColor.rgb * 0.7 + holo * 0.3 ) * uFlash * uFlash;
+          // snapping home: one line along the cut, never wider than a few pixels, so the print stays readable
+          float fine = exp( - cut * cut / ( px * px * 0.3 + 4e-7 ) );
+          totalEmissiveRadiance += ( vec3( 0.5, 0.84, 1.0 ) * fine * 2.6 + holo * exp( - cut / ( 0.01 + px * 1.5 ) ) * 0.3 ) * uLock;
         }`);
     };
     m.customProgramCacheKey = () => 'illusion-glint';
@@ -364,12 +374,16 @@ export class IllusionElement implements GameElement {
     const dist = eye.distanceTo(this.V);
     // Fragments drift slightly — but settle as the player approaches the viewpoint.
     const bob = smoothstep(this.tolDist * 1.2, this.tolDist * 4, dist);
-    const a = this.assemble >= 0 ? easeInOutCubic(this.assemble) : 0;
+    const A = this.assemble;
     for (const f of this.fragments) {
       const wobble = 1 + 0.02 * bob * Math.sin(time * f.speed + f.phase);
       const base = f.factor * wobble;
-      this.applyFactor(f, base + (1 - base) * a);
+      // pulled in ever faster, stopped hard: no easing at the end, that is what makes it a click
+      const t = A >= 0 ? clamp((A - f.start) / SNAP, 0, 1) : 0;
+      this.applyFactor(f, base + (1 - base) * t * t * t);
+      f.lock.value = t >= 1 ? Math.exp(-(A - f.start - SNAP) * 11) : t * t * 0.35;
     }
+    const a = A >= 0 ? easeInOutCubic(A) : 0;
     // glint: grows as the eye nears the viewpoint and the view lines up with the reward
     forwardFromYawPitch(this.ctx.player.yaw, this.ctx.player.pitch, this.fwd);
     const align = this.fwd.dot(this.toC.copy(this.C).sub(eye).normalize());
@@ -379,7 +393,6 @@ export class IllusionElement implements GameElement {
     this.fx.uGlint.value = this.glint + 0.06 * Math.sin(time * 3.1);
     // on the spot the cuts go dark: the pieces must look whole from there
     this.fx.uSeam.value = smoothstep(this.tolDist * 0.35, this.tolDist * 2.2, dist) * (1 - a);
-    this.fx.uFlash.value = this.assemble >= 0 ? this.assemble : 0;
     this.light(eye, time);
   }
 
@@ -545,14 +558,14 @@ varying float vY;
 void main() {
   float r = length( vP );
   float k = 1.0 - uT;
-  float grow = 0.35 + 0.65 * sqrt( uT );
-  float core = exp( - r * r / ( 0.035 * grow ) ) * k * k * k * 7.0;
-  float halo = exp( - r * 4.2 / grow ) * k * k * 1.5;
-  // lens-like streaks
+  // a click, not an explosion: over before the eye has adapted, and the thing itself is there at once
+  float quick = exp( - uT * 17.0 );
+  float core = exp( - r * r / 0.02 ) * quick * 2.6;
+  float halo = exp( - r * 4.6 ) * exp( - uT * 9.0 ) * 0.5;
   vec2 a = abs( vP );
-  float star = ( exp( - a.y * 60.0 ) * exp( - a.x * 3.4 ) + exp( - a.x * 70.0 ) * exp( - a.y * 5.0 ) ) * k * k * k * 2.6;
-  float ring = exp( - pow( ( r - 0.12 - uT * 0.7 ) / 0.035, 2.0 ) ) * k * k * 0.7;
-  // light has no lower edge: it dies out towards the floor, where the shock ring takes over
+  float star = ( exp( - a.y * 90.0 ) * exp( - a.x * 3.2 ) + 0.5 * exp( - a.x * 110.0 ) * exp( - a.y * 6.0 ) ) * exp( - uT * 9.0 ) * 2.4;
+  float ring = exp( - pow( ( r - 0.16 - 0.66 * ( 1.0 - k * k * k ) ) / ( 0.006 + 0.012 * uT ), 2.0 ) ) * k * k * 0.7;
+  // light has no lower edge: it dies out towards the floor, where the ring on the ground takes over
   float soft = smoothstep( uFloor - uSize * 0.05, uFloor + uSize * 1.1, vY ) * ( 1.0 - smoothstep( 0.8, 1.0, r ) );
   vec3 col = vec3( 1.0, 0.97, 0.9 ) * core + vec3( 0.35, 0.72, 1.0 ) * ( halo + ring ) + vec3( 0.6, 0.85, 1.0 ) * star;
   gl_FragColor = vec4( col * soft, 1.0 );
@@ -568,9 +581,9 @@ varying vec2 vP;
 void main() {
   float r = length( vP );
   float k = 1.0 - uT;
-  float glow = exp( - r * 5.0 ) * k * k * 9.0;
-  float d = ( r - 0.1 - 0.75 * sqrt( uT ) ) / 0.05;
-  float ring = exp( - d * d ) * k * k * 3.0;
+  float glow = exp( - r * 5.0 ) * exp( - uT * 6.0 ) * 10.0;
+  float d = ( r - 0.1 - 0.8 * ( 1.0 - k * k * k ) ) / ( 0.02 + 0.03 * uT );
+  float ring = exp( - d * d ) * k * k * 3.4;
   gl_FragColor = vec4( vec3( 0.55, 0.85, 1.0 ) * ( glow + ring ) * ( 1.0 - smoothstep( 0.8, 1.0, r ) ), 1.0 );
 }
 `;
@@ -597,7 +610,7 @@ void main() {
   vA = burst ? pow( 1.0 - uOut, 1.6 ) : sin( 3.1416 * clamp( uIn * 1.1, 0.0, 1.0 ) ) * 0.8;
   vA *= 0.6 + 0.4 * sin( seed.w * 40.0 + ( uIn + uOut ) * 30.0 );
   vec4 mv = viewMatrix * vec4( p, 1.0 );
-  gl_PointSize = max( 1.6, ( 0.010 + 0.016 * seed.w ) * projectionMatrix[ 1 ][ 1 ] * 540.0 / max( 0.2, - mv.z ) );
+  gl_PointSize = max( 1.6, ( 0.006 + 0.009 * seed.w ) * projectionMatrix[ 1 ][ 1 ] * 540.0 / max( 0.2, - mv.z ) );
   gl_Position = projectionMatrix * mv;
 }
 `;

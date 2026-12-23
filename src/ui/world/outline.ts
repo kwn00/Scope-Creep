@@ -1,7 +1,7 @@
 /**
- * A clean line around the object the crosshair can pick up. The object is drawn as a flat mask (only where it is
+ * A clean line around one object: what the crosshair can pick up, what is growing or shrinking in the player's hands,
+ * what was just let go (the line runs outwards and fades). The object is drawn as a flat mask (only where it is
  * really visible), then the pixels just outside the mask are painted. Works on the part of the screen it covers.
- * It says nothing the crosshair does not say already.
  */
 import * as THREE from 'three';
 import { makeTarget, passMaterial } from '../../render/fullscreen';
@@ -34,6 +34,8 @@ uniform sampler2D tMask;
 uniform vec4 uRect;
 uniform vec2 uStep;    // line width in uv
 uniform vec4 uTint;    // colour, strength
+uniform vec4 uWave;    // colour, strength of the line that runs outwards
+uniform vec2 uFront;   // where it is, how wide (in line widths)
 ${ON_GLSL}
 void main() {
   if (uOn < 0.5) discard;
@@ -45,9 +47,24 @@ void main() {
     float t = float(i) * 0.52359878;
     a = max(a, texture(tMask, uv + vec2(cos(t), sin(t)) * uStep).r);
   }
-  if (a < 0.02) discard;
-  oColor = vec4(uTint.rgb, a * uTint.a);
+  vec4 o = vec4(uTint.rgb * uTint.a, uTint.a) * a;
+  if (uWave.a > 0.004) {
+    // how far away the object is, in rings: the front is where the outer ring touches it and the inner one does not
+    float far = 0.0, near = 0.0;
+    for (int i = 0; i < 20; i++) {
+      float t = float(i) * 0.31415927;
+      vec2 d = vec2(cos(t), sin(t)) * uStep;
+      far += texture(tMask, uv + d * uFront.x).r;
+      near = max(near, texture(tMask, uv + d * max(uFront.x - uFront.y, 0.5)).r);
+    }
+    float w = min(1.0, far * 0.34) * (1.0 - 0.82 * near) * uWave.a;
+    o = vec4(uWave.rgb * w, w) + o * (1.0 - w);
+  }
+  if (o.a < 0.01) discard;
+  oColor = o;
 }`;
+
+const IVORY = [1, 0.9, 0.74] as const;
 
 export class Outline {
   readonly object: THREE.Mesh;
@@ -58,14 +75,24 @@ export class Outline {
   });
   private readonly line = passMaterial('outline:line', LINE_FRAG.replace('in vec2 vUv;', ''), {
     tMask: { value: this.mask.texture }, uRect: { value: new THREE.Vector4(0, 0, 1, 1) }, uStep: { value: new THREE.Vector2() }, uTint: { value: new THREE.Vector4(1, 0.93, 0.8, 0) },
-  }, {}, { transparent: true, blending: THREE.NormalBlending });
+    uWave: { value: new THREE.Vector4() }, uFront: { value: new THREE.Vector2(1, 1) },
+  }, {}, {
+    transparent: true, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+    blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
+  });
   private readonly scene = new THREE.Scene();
   private readonly box = new THREE.Box3();
   private readonly v = new THREE.Vector3();
-  private readonly clear = new THREE.Color();
+  private readonly clearWas = new THREE.Color();
   private target: THREE.Object3D | null = null;
   private strength = 0;
   private radiance = 1.4;
+  private readonly tint = new THREE.Vector3(1, 0.9, 0.74);
+  private readonly wantTint = new THREE.Vector3(1, 0.9, 0.74);
+  private readonly waveTint = new THREE.Vector3(1, 0.9, 0.74);
+  private waveT = 1;
+  private waveLen = 0.34;
+  private waveObj: THREE.Object3D | null = null;
 
   constructor() {
     this.line.vertexShader = `out vec2 vUv;\n${LINE_VERT.replace('void main() {', 'void main() {\n  vUv = uv;')}`;
@@ -74,17 +101,47 @@ export class Outline {
     this.object = screenObject('outline:object', this.line, 8e5, (r, camera, rt) => this.run(r, camera, rt));
   }
 
-  /** The object to mark (null: fade out). `white`: scene radiance that shows as paper white. */
-  update(target: THREE.Object3D | null, white: number, dt: number): void {
-    if (target) this.target = target;
-    this.radiance = white;
-    this.strength += ((target ? 1 : 0) - this.strength) * Math.min(1, dt * 18);
-    if (this.strength < 0.02 && !target) {
-      this.strength = 0;
-      this.target = null;
+  /**
+   * The object to mark (null: fade out) and how strongly. `white`: scene radiance that shows as paper white.
+   */
+  update(target: THREE.Object3D | null, white: number, dt: number, strength = 1, tint: readonly [number, number, number] = IVORY): void {
+    const wave = this.waveObj;
+    if (wave && (this.waveT += dt / this.waveLen) >= 1) this.waveObj = null;
+    // one object at a time: the one that was just let go comes first
+    const t = this.waveObj ?? target;
+    if (t && t !== this.target) {
+      if (this.target) this.strength *= 0.3;
+      this.target = t;
+      this.tint.set(...tint);
     }
-    this.object.visible = this.strength > 0;
+    const want = t && t === target ? strength : 0;
+    this.radiance = white;
+    this.wantTint.set(...tint);
+    this.tint.lerp(this.wantTint, Math.min(1, dt * 14));
+    this.strength += (want - this.strength) * Math.min(1, dt * 18);
+    if (this.strength < 0.02 && want <= 0) {
+      this.strength = 0;
+      if (!this.waveObj) this.target = null;
+    }
+    this.object.visible = this.target !== null && (this.strength > 0 || this.waveObj !== null);
   }
+
+  /** A line that leaves the object's outline and runs outwards. */
+  pulse(o: THREE.Object3D, tint: readonly [number, number, number] = IVORY, seconds = 0.34): void {
+    this.waveObj = o;
+    this.waveT = 0;
+    this.waveLen = seconds;
+    this.waveTint.set(...tint);
+  }
+
+  clear(): void {
+    this.target = this.waveObj = null;
+    this.strength = 0;
+    this.waveT = 1;
+    this.object.visible = false;
+  }
+
+  get materials(): THREE.Material[] { return [this.maskMat, this.line]; }
 
   private run(r: THREE.WebGLRenderer, camera: THREE.PerspectiveCamera, rt: THREE.WebGLRenderTarget | null): boolean {
     const t = this.target;
@@ -102,13 +159,21 @@ export class Outline {
       this.v.applyMatrix4(camera.projectionMatrix);
       x0 = Math.min(x0, this.v.x); x1 = Math.max(x1, this.v.x); y0 = Math.min(y0, this.v.y); y1 = Math.max(y1, this.v.y);
     }
-    const px = Math.max(1.5, h / 480);
+    const px = Math.max(1.3, h / 560);
     const u = this.line.uniforms;
-    const mx = (px + 2) * 2 / w, my = (px + 2) * 2 / h;
+    // the running line: fast at first, thin at the end
+    const T = this.waveObj === t ? Math.min(1, this.waveT) : 1;
+    const front = 1.2 + 6.3 * (1 - (1 - T) ** 2.2);
+    (u.uFront.value as THREE.Vector2).set(front, 1.35 + 0.5 * T);
+    const edge = px * (T < 1 ? front : 1) + 2;
+    const mx = edge * 2 / w, my = edge * 2 / h;
     (u.uRect.value as THREE.Vector4).set((x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 2 + mx, (y1 - y0) / 2 + my);
     (u.uStep.value as THREE.Vector2).set(px / w, px / h);
-    const k = rt ? this.radiance : 1; // tier low draws straight to the screen: a display colour then
-    (u.uTint.value as THREE.Vector4).set(k, 0.9 * k, 0.74 * k, 0.92 * this.strength);
+    // tier low draws straight to the screen: display colours then, and coverage that looks like the same amount of light
+    const k = rt ? this.radiance : 1, p = rt ? 1 : 0.4545, q = rt ? 1 : 0.6;
+    const c = this.tint, v = this.waveTint;
+    (u.uTint.value as THREE.Vector4).set(c.x ** p * k, c.y ** p * k, c.z ** p * k, 0.92 * this.strength ** q);
+    (u.uWave.value as THREE.Vector4).set(v.x ** p * k, v.y ** p * k, v.z ** p * k, T < 1 ? (0.8 * (1 - T) ** 1.5) ** q : 0);
     if (this.mask.width !== w || this.mask.height !== h) this.mask.setSize(w, h);
     const m = this.maskMat.uniforms;
     m.tDepth.value = rt?.depthTexture ?? null;
@@ -117,13 +182,13 @@ export class Outline {
     this.scene.children = [t];
     const auto = r.autoClear;
     const alpha = r.getClearAlpha();
-    r.getClearColor(this.clear);
+    r.getClearColor(this.clearWas);
     r.autoClear = false;
     r.setRenderTarget(this.mask);
     r.setClearColor(0x000000, 0);
     r.clear(true, false, false);
     r.render(this.scene, camera);
-    r.setClearColor(this.clear, alpha);
+    r.setClearColor(this.clearWas, alpha);
     r.autoClear = auto;
     this.scene.children = [];
     m.tDepth.value = null;

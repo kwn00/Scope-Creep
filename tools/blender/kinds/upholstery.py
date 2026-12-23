@@ -21,8 +21,32 @@ def _welted_pad(k: Kit, slot, col, w, h, d, r, at, *, puff=0.008, res=0.08, wrin
         k.add(slot, c, at=at, color=col.shade(dark))
 
 
+def _square_up(c: soft.Cushion, size: float, keep=0.3) -> soft.Cushion:
+    """A filled square bag pulls its sides in and leaves four pointed ears: a star. Feathers push the sides out again:
+    bring the outline most of the way back to a square with round corners (`keep` = share of the ears that stays)."""
+    rim = c.seams[0]
+    ang = np.arctan2(rim[:, 2], rim[:, 0])
+    order = np.argsort(ang)
+    a, r = ang[order], np.hypot(rim[:, 0], rim[:, 2])[order]
+    a, r = np.concatenate([a - 2 * np.pi, a, a + 2 * np.pi]), np.tile(r, 3)
+    half = size / 2
+
+    def fn(p):
+        th, rad = np.arctan2(p[:, 2], p[:, 0]), np.hypot(p[:, 0], p[:, 2])
+        now = np.interp(th, a, r)
+        want = half * 0.955 / (np.abs(np.cos(th)) ** 7 + np.abs(np.sin(th)) ** 7) ** (1 / 7)
+        t = np.clip(rad / now, 0, 1.1)
+        f = 1 + (want / now - 1) * (1 - keep) * t ** 2
+        q = p.copy()
+        q[:, 0] *= f
+        q[:, 2] *= f
+        return q
+    return c.map(fn)
+
+
 def throw_pillow(k: Kit, at, rot, size=0.42, slot='fabric', col=C.mustard, seed=1) -> None:
     c = soft.cushion(size, size * 0.34, size, res=size / 15, corner=0.03, pressure=3.0, pucker=0.05, slack=0.02, knife=True, bend=0.3, seed=seed % 3)
+    c = _square_up(c, size)
     with k.frame(at=at, rot=rot):
         with k.frame(rot=(90, 0, 0)):
             k.add(slot, c.geo, color=col, crevice=0.8)

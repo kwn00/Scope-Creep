@@ -11,6 +11,8 @@ import * as THREE from 'three';
 import { loadKtx2, registerPreloader } from '../../assets';
 import { slotTextureSets } from '../../art/decor/materials';
 import { available, requestSet } from '../../art/pbr/library';
+import { liveLamp } from '../../render/gbuffer';
+import { addsLight, multipliesLight } from '../../render/tonemap';
 import type { LevelDef } from '../../types';
 import { MergeBatch } from './decor';
 import type { Mesher } from './kit';
@@ -122,6 +124,15 @@ export interface Led {
   dash: { value: number };
   /** Metres the pattern has travelled (uv.y is metres along the strip). */
   run: { value: number };
+  /**
+   * A change of state that runs along the strip: up to here (uv.x) it shows its new state (`material.color`, `dash`),
+   * beyond it the old one (`from`, `fromDash`). 2: all new.
+   */
+  wipe: { value: number };
+  from: { value: THREE.Color };
+  fromDash: { value: number };
+  /** Brightness of the spark at the front of the change. */
+  spark: { value: number };
 }
 
 /**
@@ -130,7 +141,7 @@ export interface Led {
  * geometry's uv is (0‥1 along the strip for `fill`, metres along it). Opaque and unlit, one program for all.
  */
 export function ledStrip(color: THREE.Color, period = 0.14): Led {
-  const u = { fill: { value: 1 }, dash: { value: 0 }, run: { value: 0 } };
+  const u = { fill: { value: 1 }, dash: { value: 0 }, run: { value: 0 }, wipe: { value: 2 }, from: { value: color.clone() }, fromDash: { value: 0 }, spark: { value: 0 } };
   const uPeriod = { value: period };
   const m = new THREE.MeshBasicMaterial({ color: color.clone() });
   m.onBeforeCompile = (s) => {
@@ -138,9 +149,13 @@ export function ledStrip(color: THREE.Color, period = 0.14): Led {
     s.uniforms.uDash = u.dash;
     s.uniforms.uRun = u.run;
     s.uniforms.uPeriod = uPeriod;
+    s.uniforms.uWipe = u.wipe;
+    s.uniforms.uFrom = u.from;
+    s.uniforms.uFromDash = u.fromDash;
+    s.uniforms.uSpark = u.spark;
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vLed;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvLed = uv;');
     s.fragmentShader = s.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec2 vLed;\nuniform float uFill;\nuniform float uDash;\nuniform float uRun;\nuniform float uPeriod;')
+      .replace('#include <common>', '#include <common>\nvarying vec2 vLed;\nuniform float uFill;\nuniform float uDash;\nuniform float uRun;\nuniform float uPeriod;\nuniform float uWipe;\nuniform vec3 uFrom;\nuniform float uFromDash;\nuniform float uSpark;')
       .replace('#include <color_fragment>', /* glsl */ `#include <color_fragment>
       {
         float px = max( fwidth( vLed.y ), 1e-5 );
@@ -148,14 +163,20 @@ export function ledStrip(color: THREE.Color, period = 0.14): Led {
         float cell = fract( ( vLed.y - uRun ) / uPeriod );
         float e = clamp( px / uPeriod, 0.01, 0.3 );
         float seg = smoothstep( 0.0, e, cell ) * ( 1.0 - smoothstep( 0.72 - e, 0.72, cell ) );
-        float lit = mix( 1.0, mix( seg, 0.7, smoothstep( 0.12, 0.3, px / uPeriod ) ), uDash );
+        float front = vLed.x - uWipe;
+        float old = smoothstep( -0.004, 0.004, front );
+        diffuseColor.rgb = mix( diffuseColor.rgb, uFrom, old );
+        float lit = mix( 1.0, mix( seg, 0.7, smoothstep( 0.12, 0.3, px / uPeriod ) ), mix( uDash, uFromDash, old ) );
         float dots = mix( 0.5 + 0.5 * cos( vLed.y * 6.2831853 / 0.0125 ), 0.5, smoothstep( 0.2, 0.6, px / 0.0125 ) );
         // what is still missing glows at a third: the colour of the state is always all the way round
         diffuseColor.rgb *= mix( 0.045, 0.8 + 0.4 * dots, lit ) * mix( 0.34, 1.0, full );
+        // white heat at the front, cooling down behind it
+        diffuseColor.rgb += uSpark * ( vec3( 0.75 ) + diffuseColor.rgb * 1.5 ) * ( front > 0.0 ? exp( - front * 90.0 ) : exp( front * 11.0 ) );
       }`);
   };
   m.customProgramCacheKey = () => 'element-led';
-  return { material: m, ...u };
+  const { run: _run, ...state } = u; // dashes that creep along are no change of state
+  return { material: liveLamp(m, Object.values(state)), ...u };
 }
 
 // ───────────────────────────── pools of light ─────────────────────────────
@@ -245,21 +266,17 @@ export function lightPools(shapes: readonly PoolShape[], bin: { add<T extends { 
   const veil = { value: 0 };
   const colors = [false, true].map((add) => {
     const c = new THREE.Color(0, 0, 0);
-    const mat = bin.add(new THREE.ShaderMaterial({
+    const mat = new THREE.ShaderMaterial({
       vertexShader: POOL_VERT,
       fragmentShader: POOL_FRAG,
       uniforms: { uColor: { value: c }, uVeil: veil },
       transparent: true,
       depthWrite: false,
-      blending: THREE.CustomBlending,
-      blendSrc: add ? THREE.OneFactor : THREE.DstColorFactor,
-      blendDst: add ? THREE.OneMinusSrcAlphaFactor : THREE.OneFactor,
-      blendSrcAlpha: THREE.ZeroFactor,
-      blendDstAlpha: THREE.OneFactor,
       polygonOffset: true,
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
-    }));
+    });
+    bin.add(add ? addsLight(mat, true) : multipliesLight(mat));
     const mesh = new THREE.Mesh(g, mat);
     mesh.name = 'light-pool';
     mesh.renderOrder = add ? 4 : 3;

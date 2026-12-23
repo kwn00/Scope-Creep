@@ -3,12 +3,12 @@
  *
  *   lit = (colour − conf·probeSpecular) · AO(indirect share) · contact shadow(sun's share) + SSR · reflectance
  *
- * AO and SSR come in at half resolution and are upsampled with depth and normal weights. The result is
+ * AO and SSR come in at half resolution and are upsampled with depth and normal weights (SSR also with roughness and reflectance). The result is
  * the target the transparent objects blend onto, so glass, lasers and decals are never occluded and
  * what is behind a pane already has its reflections.
  */
 import * as THREE from 'three';
-import { passMaterial, type FullScreen } from '../fullscreen';
+import { PassVariants, passMaterial, type FullScreen } from '../fullscreen';
 
 const LIGHTING_FRAG = /* glsl */ `
 layout(location = 0) out highp vec4 oColor;
@@ -29,7 +29,7 @@ uniform vec4 uProj;
 #ifdef USE_SSR
   uniform sampler2D tSSR;
   uniform sampler2D tRadiance;
-  uniform float uSSR;
+  uniform vec2 uSSR;           // strength, roughness without traced reflections
 #endif
 #ifdef USE_HAZE
   uniform mat4 uCamWorld;
@@ -37,10 +37,30 @@ uniform vec4 uProj;
   uniform vec4 uHaze;          // density, base height, falloff, max distance
 #endif
 
+/**
+ * Where two walls or panels meet without sharing vertices the rasteriser leaves pinholes, and pieces that do not quite touch
+ * leave a crack: the bright sky behind the level shines through as sparks and lines. In a sealed level (g.y = 1, see
+ * sealBackdrop()) every bit of backdrop is such a gap and takes the nearest surface, up to two pixels wide; what is wider
+ * stays dark. In an open one only a single pixel with surfaces all around counts, bars and slats keep their sky.
+ */
+ivec2 patchHole(ivec2 px, bool sealed) {
+  float l = texelFetch(tNormal, px - ivec2(1, 0), 0).w, r = texelFetch(tNormal, px + ivec2(1, 0), 0).w;
+  float d = texelFetch(tNormal, px - ivec2(0, 1), 0).w, u = texelFetch(tNormal, px + ivec2(0, 1), 0).w;
+  if (!sealed) return max(max(l, r), max(d, u)) < 100.0 && abs(l - r) < 0.05 * l ? px + ivec2(1, 0) : px;
+  if (l > 0.0 && l < 100.0) return px - ivec2(1, 0);
+  if (r > 0.0 && r < 100.0) return px + ivec2(1, 0);
+  if (d > 0.0 && d < 100.0) return px - ivec2(0, 1);
+  return u > 0.0 && u < 100.0 ? px + ivec2(0, 1) : px;
+}
+
 void main() {
   ivec2 px = ivec2(gl_FragCoord.xy);
-  vec3 col = max(texelFetch(tColor, px, 0).rgb, vec3(0.0));
   vec4 g = texelFetch(tNormal, px, 0);
+  if (g.z < -1.5 && g.w > 150.0) { // the backdrop, not a pane
+    px = patchHole(px, g.y > 0.5);
+    g = texelFetch(tNormal, px, 0);
+  }
+  vec3 col = max(texelFetch(tColor, px, 0).rgb, vec3(0.0));
   vec4 s = texelFetch(tSpec, px, 0);
 
   #if defined(USE_AO) || defined(USE_SSR)
@@ -51,11 +71,14 @@ void main() {
     vec2 f = fract(hp);
     ivec2 h0 = ivec2(floor(hp));
     vec2 ao = vec2(0.0);
-    float wsum = 0.0;
+    float wsum = 0.0, wssr = 0.0, refl = scLum(s.rgb * s.rgb);
     vec4 ssr = vec4(0.0);
     float best = 1e9;
     ivec2 nearest = clamp(h0, ivec2(0), uHalfMax);
     float tol = 1.0 / (0.025 * z + 0.01);
+    #ifdef USE_SSR
+      bool shiny = g.z < uSSR.y;
+    #endif
     for (int i = 0; i < 4; i++) {
       ivec2 o = ivec2(i & 1, i >> 1);
       ivec2 q = clamp(h0 + o, ivec2(0), uHalfMax);
@@ -64,30 +87,39 @@ void main() {
       vec2 b = mix(1.0 - f, f, vec2(o));
       // slanted surfaces change depth quickly: relax the depth test with the grazing angle
       float w = (b.x * b.y + 1e-3) * max(0.0, 1.0 - dz * tol * max(0.15, N.z));
-      w *= max(0.05, dot(N, scOctDecode(texelFetch(tN, q, 0).xy)));
+      vec4 hn = texelFetch(tN, q, 0);
+      float same = max(0.05, dot(N, scOctDecode(hn.xy)));
+      w *= same;
       wsum += w;
       #ifdef USE_AO
         ao += texelFetch(tAO, q, 0).rg * w;
       #endif
       #ifdef USE_SSR
-        ssr += texelFetch(tSSR, q, 0) * w;
+        if (shiny) {
+          // the same face of the same material: a metal edge one pixel wide must not take the reflection (none) of the plaster
+          // beside it, nor the dark side of a bar that of its bright side
+          same *= same;
+          w *= same * same;
+          w *= max(0.01, 1.0 - abs(hn.z - g.z) * 5.0) * max(0.01, 1.0 - abs(hn.w - refl) * 4.0);
+          ssr += texelFetch(tSSR, q, 0) * w;
+          wssr += w;
+        }
       #endif
     }
     if (wsum > 1e-4) {
       ao /= wsum;
-      ssr /= wsum;
+      ssr /= max(wssr, 1e-9);
     } else {
       #ifdef USE_AO
         ao = texelFetch(tAO, nearest, 0).rg;
       #endif
       #ifdef USE_SSR
-        ssr = texelFetch(tSSR, nearest, 0);
+        if (shiny) ssr = texelFetch(tSSR, nearest, 0);
       #endif
     }
     #ifdef USE_SSR
-      float conf = clamp(ssr.a, 0.0, 1.0) * uSSR;
-      vec3 probe = texelFetch(tRadiance, px, 0).rgb;
-      col = max(col - probe * conf, vec3(0.0));
+      float conf = clamp(ssr.a, 0.0, 1.0) * uSSR.x;
+      if (conf > 0.0) col = max(col - texelFetch(tRadiance, px, 0).rgb * conf, vec3(0.0));
     #endif
     #ifdef USE_AO
       // multi-bounce: occluded light bounces around in the crevice and picks up the surface colour
@@ -98,7 +130,7 @@ void main() {
       col *= mix(vec3(1.0), mb, s.a * uAO) * (1.0 - (1.0 - s.a) * (1.0 - ao.y));
     #endif
     #ifdef USE_SSR
-      col += ssr.rgb * uSSR * s.rgb * s.rgb;
+      col += ssr.rgb * uSSR.x * s.rgb * s.rgb;
     #endif
   }
   #endif
@@ -133,36 +165,32 @@ export interface LightingInputs {
   haze: HazeSettings | null;
   aoStrength: number;
   ssrStrength: number;
+  /** Roughness from which nothing is traced. */
+  ssrRoughest: number;
 }
 
 export class LightingPass {
-  private readonly mat: THREE.ShaderMaterial;
-  private key = '';
-
-  constructor() {
-    this.mat = passMaterial('sc:lighting', LIGHTING_FRAG, {
+  private readonly mats = new PassVariants({
       tColor: { value: null }, tNormal: { value: null }, tSpec: { value: null }, tRadiance: { value: null },
       tZ: { value: null }, tN: { value: null }, tAO: { value: null }, tSSR: { value: null },
       uProj: { value: new THREE.Vector4() }, uHalfMap: { value: new THREE.Vector4() }, uHalfMax: { value: new THREE.Vector2() },
-      uAO: { value: 1 }, uSSR: { value: 1 },
+      uAO: { value: 1 }, uSSR: { value: new THREE.Vector2(1, 1) },
       uCamWorld: { value: new THREE.Matrix4() }, uHazeColor: { value: new THREE.Color() }, uHaze: { value: new THREE.Vector4(0, 0, 0.1, 80) },
-    });
+  }, (d, u) => passMaterial('sc:lighting', LIGHTING_FRAG, u, d));
+
+  /** The version with these inputs. */
+  material(ao: boolean, ssr: boolean, haze: boolean): THREE.ShaderMaterial {
+    const d: Record<string, number> = {};
+    if (ao) d.USE_AO = 1;
+    if (ssr) d.USE_SSR = 1;
+    if (haze) d.USE_HAZE = 1;
+    return this.mats.get(d);
   }
 
   /** `target` is the lit target without a depth attachment conflict: depth is read from the G-buffer. */
   render(r: THREE.WebGLRenderer, fs: FullScreen, target: THREE.WebGLRenderTarget, i: LightingInputs): void {
     const haze = i.haze && i.haze.density > 0 ? i.haze : null;
-    const key = `${i.ao ? 1 : 0}${i.ssr ? 1 : 0}${haze ? 1 : 0}`;
-    if (key !== this.key) {
-      this.key = key;
-      const d: Record<string, number> = {};
-      if (i.ao) d.USE_AO = 1;
-      if (i.ssr) d.USE_SSR = 1;
-      if (haze) d.USE_HAZE = 1;
-      this.mat.defines = d;
-      this.mat.needsUpdate = true;
-    }
-    const u = this.mat.uniforms;
+    const u = this.mats.uniforms;
     u.tColor.value = i.main.textures[0];
     u.tNormal.value = i.main.textures[1];
     u.tSpec.value = i.main.textures[2];
@@ -175,14 +203,14 @@ export class LightingPass {
     (u.uHalfMap.value as THREE.Vector4).copy(i.halfMap);
     (u.uHalfMax.value as THREE.Vector2).set(i.halfW - 1, i.halfH - 1);
     u.uAO.value = i.aoStrength;
-    u.uSSR.value = i.ssrStrength;
+    (u.uSSR.value as THREE.Vector2).set(i.ssrStrength, i.ssrRoughest);
     (u.uCamWorld.value as THREE.Matrix4).copy(i.camWorld);
     if (haze) {
       (u.uHazeColor.value as THREE.Color).set(haze.color).multiplyScalar(haze.intensity);
       (u.uHaze.value as THREE.Vector4).set(haze.density, haze.baseHeight, Math.max(1e-3, haze.falloff), haze.maxDist);
     }
-    fs.draw(r, this.mat, target);
+    fs.draw(r, this.material(!!i.ao, !!i.ssr, !!haze), target);
   }
 
-  dispose(): void { this.mat.dispose(); }
+  dispose(): void { this.mats.dispose(); }
 }

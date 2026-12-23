@@ -158,6 +158,23 @@ impl<'a> Tracer<'a> {
         Some((radiance * self.filter_tint(&f) * (c * w / pdf), s.dir, c))
     }
 
+    /// The same for the point lights and spots, which no ray can hit by itself: L·cos/pdf (not yet / π).
+    #[inline]
+    pub fn lamp(&self, o: V3, n: V3, us: f32, u: [f32; 2]) -> Option<(V3, V3, f32)> {
+        let s = self.lights.sample_delta(o, n, us, u)?;
+        let c = if n.len2() == 0.0 { 1.0 } else { s.dir.dot(n) };
+        if c <= 1e-5 || !(s.pdf > 1e-12) {
+            return None;
+        }
+        let l = &self.lights.list[s.index as usize];
+        let mut f = Filters::new();
+        let tmax = s.dist * (1.0 - 1e-5) - if l.radius > 0.0 { l.radius.min(s.dist * 0.5) } else { 2e-4 };
+        if self.w.bvh.blocked(o, s.dir, 0.0, tmax, &mut f, l.tri) {
+            return None;
+        }
+        Some((s.le * self.filter_tint(&f) * (c / s.pdf), s.dir, c))
+    }
+
     /// Radiance a ray brings back, with emitters weighted for MIS against `emitter` (`nl` emitter samples
     /// per ray of density `pb`). `first` receives the hit for validity statistics.
     pub fn radiance(&self, o: V3, n: V3, d: V3, pb: f32, nl: f32, depth: u32, rng: &mut Rng, first: Option<&mut (End, f32)>) -> V3 {
@@ -256,6 +273,11 @@ impl<'a> Tracer<'a> {
         if let Some((e, _, _)) = self.emitter(p, n, us, ul, 1.0) {
             l += e / PI;
         }
+        let us = rng.f();
+        let ul = rng.f2();
+        if let Some((e, _, _)) = self.lamp(p, n, us, ul) {
+            l += e / PI;
+        }
         let (d, c) = cosine_dir(n, rng.f2());
         l += self.radiance(p, n, d, c / PI, 1.0, depth + 1, rng, None);
         l * scale
@@ -345,6 +367,14 @@ pub fn gather<F: Fn(u32, V3) -> Option<V3>>(t: &Tracer, n: V3, i0: u32, count: u
             // aim first (needs a position): use the origin for the up direction
             if let Some(o) = origin(i ^ (j << 24), n) {
                 if let Some((l, dir, cos)) = t.emitter(o, n, s[0], u, 1.0 / light_ratio) {
+                    let l = l / (if volume { 4.0 * PI } else { PI } * light_ratio);
+                    if l.is_finite() {
+                        a.add(l, dir, cos);
+                    }
+                }
+                let s = sobol2(base + j, seed ^ 0x5be0_cd19);
+                let u = sobol2(base + j, seed ^ 0x1f83_d9ab);
+                if let Some((l, dir, cos)) = t.lamp(o, n, s[0], u) {
                     let l = l / (if volume { 4.0 * PI } else { PI } * light_ratio);
                     if l.is_finite() {
                         a.add(l, dir, cos);

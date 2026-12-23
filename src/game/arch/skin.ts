@@ -108,6 +108,8 @@ export function atlasRects(l: LayoutSolid, centre: V3): AtlasRect[] {
     const inner = (a: number[]): [number, number, number, number] => {
       const n = a.length;
       const lo = n > 2 && a[1] - a[0] < RIM ? 1 : 0, hi = n > 2 && a[n - 1] - a[n - 2] < RIM ? n - 2 : n - 1;
+      // a strip no wider than its own rims has nothing left between them
+      if (a[hi] - a[lo] < EPS) return [a[0], a[n - 1], 0, 0];
       return [a[lo], a[hi], a[lo] - a[0], a[n - 1] - a[hi]];
     };
     const [u0, u1, ru0, ru1] = inner(allU), [v0, v1, rv0, rv1] = inner(allV);

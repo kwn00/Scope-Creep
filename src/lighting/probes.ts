@@ -9,6 +9,8 @@
  */
 import * as THREE from 'three';
 import type { ProbeZone } from './zones';
+import { supportsHdr } from '../render/pipeline';
+import type { Steps } from '../render/slices';
 import { DUMMY, GI, MAX_PROBES } from './shader';
 
 const SPEC_MIPS = 5;
@@ -84,6 +86,37 @@ void main() {
   pc_fragColor = vec4(sum / max(wsum, 1e-4), 1.0);
 }`;
 
+const filters = new Map<number, THREE.ShaderMaterial>();
+/** The prefilter with so many samples per texel. Kept for good: one small program, built ahead of the first level (render/warm.ts). */
+export function probeFilter(samples: number): THREE.ShaderMaterial {
+  let m = filters.get(samples);
+  if (!m) {
+    m = new THREE.ShaderMaterial({
+      name: 'sc:probeFilter', glslVersion: THREE.GLSL3, defines: { SAMPLES: samples },
+      uniforms: { tCube: { value: null }, uParams: { value: new THREE.Vector4() } },
+      vertexShader: 'void main() { gl_Position = vec4( position.xy, 0.0, 1.0 ); }',
+      fragmentShader: PREFILTER, depthTest: false, depthWrite: false, blending: THREE.NoBlending, toneMapped: false,
+    });
+    filters.set(samples, m);
+  }
+  return m;
+}
+
+let ceiling: THREE.ShaderMaterial | null = null;
+/**
+ * Drawn over every face of the picture: nothing stays brighter than `uMax`. It has to happen before the mipmaps are made: one wild
+ * texel (a spark on the edge of a lamp) would otherwise tint all the blurred levels, and with them the whole room.
+ */
+export function probeCeiling(): THREE.ShaderMaterial {
+  return (ceiling ??= new THREE.ShaderMaterial({
+    name: 'sc:probeCeiling', uniforms: { uMax: { value: 60 } },
+    vertexShader: 'void main() { gl_Position = vec4( position.xy, 0.0, 1.0 ); }',
+    fragmentShader: 'uniform float uMax; void main() { gl_FragColor = vec4( vec3( uMax ), 1.0 ); }',
+    depthTest: false, depthWrite: false, toneMapped: false,
+    blending: THREE.CustomBlending, blendEquation: THREE.MinEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
+  }));
+}
+
 export interface ProbeOptions {
   /** Edge of mip 0 (power of two ≥ 128). */
   size: number;
@@ -99,6 +132,7 @@ export class ProbeSet {
   private readonly mat: THREE.ShaderMaterial;
   private readonly geo = new THREE.BufferGeometry();
   private readonly pass = new THREE.Scene();
+  private readonly cut = new THREE.Scene();
   private readonly passCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   private readonly cubeRt: THREE.WebGLCubeRenderTarget;
   private readonly cubeCam: THREE.CubeCamera;
@@ -111,9 +145,11 @@ export class ProbeSet {
     this.zones = [...zones.slice(0, MAX_PROBES - 1), whole];
     this.size = o.size;
     const layers = this.zones.length;
+    // no float targets at all: lamps are cut off at white, but metal still reflects the room
+    const wide = supportsHdr(renderer) ? THREE.HalfFloatType : THREE.UnsignedByteType;
     this.rt = new THREE.WebGLArrayRenderTarget(o.size, o.size, layers, {
       // 4 bytes per texel where the GPU can render to it: twice the resolution for the same memory
-      ...(renderer.extensions.has('EXT_color_buffer_float') ? { type: THREE.UnsignedInt101111Type, format: THREE.RGBFormat } : { type: THREE.HalfFloatType, format: THREE.RGBAFormat }),
+      ...(renderer.extensions.has('EXT_color_buffer_float') ? { type: THREE.UnsignedInt101111Type, format: THREE.RGBFormat } : { type: wide, format: THREE.RGBAFormat }),
       depthBuffer: false, generateMipmaps: false,
       minFilter: THREE.LinearMipmapNearestFilter, magFilter: THREE.LinearFilter,
     });
@@ -122,18 +158,16 @@ export class ProbeSet {
     tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
     (tex as unknown as { mipmaps: unknown[] }).mipmaps = Array.from({ length: SPEC_MIPS + 1 }, (_, m) => ({ data: null, width: o.size >> m, height: o.size >> m, depth: layers }));
     const capture = Math.min(512, Math.max(128, o.size));
-    this.cubeRt = new THREE.WebGLCubeRenderTarget(capture, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter });
+    this.cubeRt = new THREE.WebGLCubeRenderTarget(capture, { type: wide, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter });
     this.cubeCam = new THREE.CubeCamera(0.04, 260, this.cubeRt);
     this.geo.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
-    this.mat = new THREE.ShaderMaterial({
-      name: 'sc:probeFilter', glslVersion: THREE.GLSL3, defines: { SAMPLES: o.samples },
-      uniforms: { tCube: { value: null }, uParams: { value: new THREE.Vector4() } },
-      vertexShader: 'void main() { gl_Position = vec4( position.xy, 0.0, 1.0 ); }',
-      fragmentShader: PREFILTER, depthTest: false, depthWrite: false, blending: THREE.NoBlending, toneMapped: false,
-    });
+    this.mat = probeFilter(o.samples);
     const m = new THREE.Mesh(this.geo, this.mat);
     m.frustumCulled = false;
     this.pass.add(m);
+    const c = new THREE.Mesh(this.geo, probeCeiling());
+    c.frustumCulled = false;
+    this.cut.add(c);
   }
 
   get count(): number {
@@ -141,32 +175,60 @@ export class ProbeSet {
   }
 
   /** Render the scene from probe `i` and prefilter it into its layer. */
-  capture(i: number, scene: THREE.Scene, limit: number): void {
+  *capture(i: number, scene: THREE.Scene, limit: number): Steps {
     const r = this.renderer;
     const z = this.zones[i];
     const prev = { target: r.getRenderTarget(), face: r.getActiveCubeFace(), mip: r.getActiveMipmapLevel(), autoClear: r.autoClear };
-    r.autoClear = true;
-    // the probe of the whole level stands where the one of its largest room does: same picture
-    const at = z.probe.join();
-    if (at !== this.pictured) {
-      this.cubeCam.position.set(z.probe[0], z.probe[1], z.probe[2]);
-      this.cubeCam.updateMatrixWorld(true);
-      this.cubeCam.update(r, scene);
-      this.pictured = at;
+    try {
+      r.autoClear = true;
+      // the probe of the whole level stands where the one of its largest room does: same picture
+      const at = z.probe.join();
+      if (at !== this.pictured) {
+        this.cubeCam.position.set(z.probe[0], z.probe[1], z.probe[2]);
+        this.cubeCam.updateMatrixWorld(true);
+        probeCeiling().uniforms.uMax.value = limit;
+        yield* this.picture(scene);
+        this.pictured = at;
+      }
+      this.mat.uniforms.tCube.value = this.cubeRt.texture;
+      const P = this.mat.uniforms.uParams.value as THREE.Vector4;
+      for (let m = 0; m <= SPEC_MIPS; m++) {
+        const s = this.size >> m;
+        const f = m / (SPEC_MIPS - 1);
+        P.set(s, m === SPEC_MIPS ? -1 : 1 - Math.sqrt(Math.max(0, 1 - f)), this.cubeRt.width, limit);
+        this.rt.viewport.set(0, 0, s, s);
+        this.rt.scissor.set(0, 0, s, s);
+        r.setRenderTarget(this.rt, i, m);
+        r.render(this.pass, this.passCam);
+      }
+    } finally {
+      r.autoClear = prev.autoClear;
+      r.setRenderTarget(prev.target, prev.face, prev.mip);
     }
-    this.mat.uniforms.tCube.value = this.cubeRt.texture;
-    const P = this.mat.uniforms.uParams.value as THREE.Vector4;
-    for (let m = 0; m <= SPEC_MIPS; m++) {
-      const s = this.size >> m;
-      const f = m / (SPEC_MIPS - 1);
-      P.set(s, m === SPEC_MIPS ? -1 : 1 - Math.sqrt(Math.max(0, 1 - f)), this.cubeRt.width, limit);
-      this.rt.viewport.set(0, 0, s, s);
-      this.rt.scissor.set(0, 0, s, s);
-      r.setRenderTarget(this.rt, i, m);
-      r.render(this.pass, this.passCam);
+  }
+
+  /** CubeCamera.update() one face at a time. */
+  private *picture(scene: THREE.Scene): Steps {
+    const r = this.renderer;
+    const { cubeCam, cubeRt } = this;
+    if (cubeCam.coordinateSystem !== r.coordinateSystem) {
+      cubeCam.coordinateSystem = r.coordinateSystem;
+      cubeCam.updateCoordinateSystem();
+      cubeCam.updateMatrixWorld(true);
     }
-    r.autoClear = prev.autoClear;
-    r.setRenderTarget(prev.target, prev.face, prev.mip);
+    const faces = cubeCam.children as THREE.PerspectiveCamera[];
+    const tex = cubeRt.texture as THREE.Texture & { mipmapsAutoUpdate: boolean };
+    for (let f = 0; f < 6; f++) {
+      tex.mipmapsAutoUpdate = false;
+      r.autoClear = true;
+      r.setRenderTarget(cubeRt, f);
+      r.render(scene, faces[f]);
+      tex.mipmapsAutoUpdate = f === 5; // once, after the last face
+      r.autoClear = false;
+      r.render(this.cut, this.passCam);
+      r.autoClear = true;
+      yield;
+    }
   }
 
   /** Start using the probes (all of them must have been captured). */
@@ -188,7 +250,7 @@ export class ProbeSet {
   /** Free what only capturing needs. */
   finish(): void {
     this.cubeRt.dispose();
-    this.mat.dispose();
+    this.mat.uniforms.tCube.value = null;
     this.geo.dispose();
   }
 

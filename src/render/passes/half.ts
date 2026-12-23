@@ -46,7 +46,7 @@ void main() {
 }`;
 
 export class HalfPass {
-  /** Double-buffered: last frame's depth validates reprojected history. */
+  /** Double-buffered: last frame's depth and material validate reprojected history. */
   private readonly gbufs: THREE.WebGLRenderTarget[];
   private index = 0;
   readonly color: THREE.WebGLRenderTarget | null;
@@ -73,9 +73,11 @@ export class HalfPass {
     this.colorMat = withColor ? passMaterial('sc:halfColor', COLOR_FRAG, { tColor: { value: null }, uTexel: { value: new THREE.Vector2() } }) : null;
   }
 
+  get materials(): THREE.ShaderMaterial[] { return this.colorMat ? [this.mat, this.colorMat] : [this.mat]; }
   get z(): THREE.Texture { return this.gbufs[this.index].textures[0]; }
   get n(): THREE.Texture { return this.gbufs[this.index].textures[1]; }
   get prevZ(): THREE.Texture { return this.gbufs[this.index ^ 1].textures[0]; }
+  get prevN(): THREE.Texture { return this.gbufs[this.index ^ 1].textures[1]; }
 
   /** Full (internal) size; the half size rounds up so the last odd row / column is covered. */
   setSize(w: number, h: number): void {

@@ -607,9 +607,13 @@ export function heroPrint(asset: HeroAsset, label: string | undefined, tier: num
     if (!r) throw new Error(`hero print: no region ${name}`);
     return new Plate(c, r, mw, mh);
   }, label);
-  // keep the pixels, not the canvas
+  // keep the pixels, not the canvas. They say how much of each of the three inks there is: 32 steps are plenty for the edge of a
+  // letter, and half the memory (5 MB instead of 11 per printed thing; Direct3D stores it in full all the same)
   const px = c.ctx.getImageData(0, 0, w, h).data;
-  const tex = new THREE.DataTexture(new Uint8Array(px.buffer, px.byteOffset, px.byteLength), w, h, THREE.RGBAFormat, THREE.UnsignedByteType);
+  const cover = new Uint16Array(w * h);
+  const five = (v: number): number => Math.round((v * 31) / 255);
+  for (let i = 0, o = 0; i < cover.length; i++, o += 4) cover[i] = (five(px[o]) << 11) | (five(px[o + 1]) << 6) | (five(px[o + 2]) << 1) | 1;
+  const tex = new THREE.DataTexture(cover, w, h, THREE.RGBAFormat, THREE.UnsignedShort5551Type);
   tex.name = `print:${key}`;
   tex.magFilter = THREE.LinearFilter;
   tex.minFilter = THREE.LinearMipmapLinearFilter;

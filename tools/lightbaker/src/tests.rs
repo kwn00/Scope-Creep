@@ -93,6 +93,22 @@ fn point_and_spot() {
 }
 
 #[test]
+fn lamps_that_point_elsewhere_cost_no_samples() {
+    // a notice washed by one lamp, beside a track of strong narrow spots that never reach it
+    let mut s = scene(vec![mat("black", 0.0, 0.0)]);
+    s.meshes.push(quad(Role::Occluder, v3(-20.0, 0.0, 20.0), v3(20.0, 0.0, 20.0), v3(20.0, 0.0, -20.0), v3(-20.0, 0.0, -20.0), 0));
+    let spot = |x: f32, i: f32, a: f32| JLight { kind: "spot".into(), pos: [x, 2.0, 0.0], dir: Some([0.0, -1.0, 0.0]), right: None, size: None, color: [1.0; 3], intensity: i, angle: Some(a), penumbra: Some(0.4), radius: Some(0.02), profile: None };
+    s.lights.push(spot(0.0, 4.0, 35.0));
+    let up = v3(0.0, 1.0, 0.0);
+    let alone = l0(&s, V3::ZERO, up, 64, 1.0, false).0.x;
+    for k in 0..12 {
+        s.lights.push(spot(1.2 + 0.4 * k as f32, 400.0, 18.0));
+    }
+    let (l, _) = l0(&s, V3::ZERO, up, 64, 1.0, false);
+    close(l.x, alone, 0.002, "same light, same noise");
+}
+
+#[test]
 fn sun_bounce() {
     // a 1 m² sunlit patch (slightly raised) under a black sky lights a point facing it
     let mut s = scene(vec![mat("patch", 0.5, 0.0), mat("black", 0.0, 0.0)]);

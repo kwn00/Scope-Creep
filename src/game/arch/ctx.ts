@@ -71,12 +71,12 @@ export class ArchCtx {
     return this.sink.pen(m, o);
   }
 
-  /** Unlit lamp surface: `look` × colour (HDR). Gives no light by itself: use emit(). */
-  glow(g: ArchGlow | undefined, look = 5, color = '#ffe2b8'): Pen {
+  /** Unlit lamp surface: `look` × colour (HDR). Gives no light by itself: use emit(). `enamel`: the inside of a shade. */
+  glow(g: ArchGlow | undefined, look = 5, color = '#ffe2b8', slot: 'glow' | 'enamel' = 'glow'): Pen {
     const c = rgbOf(g?.color ?? color);
     const k = g?.look ?? look;
     // keep the hue but let the brightest channel burn out like a real lamp in a photograph
-    return this.sink.pen('glow', { rgb: [c[0] * k, c[1] * k, c[2] * k] });
+    return this.sink.pen(slot, { rgb: [c[0] * k, c[1] * k, c[2] * k] });
   }
 
   /**
@@ -162,7 +162,7 @@ export class ArchCtx {
   }
 }
 
-export const matOf = (f: Finish): MatRef => (typeof f === 'string' ? finishRef(f) : finishRef(f.name, f.tint, f.turn ?? 0, f.scale ?? 1));
+export const matOf = (f: Finish): MatRef => (typeof f === 'string' ? finishRef(f) : finishRef(f.name, f.tint, f.turn ?? 0, f.scale ?? 1, f.matte ?? 1));
 
 export const NEXT: Record<WallSide, { left: WallSide; right: WallSide }> = {
   // seen from inside the room

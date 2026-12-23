@@ -1,5 +1,6 @@
 /** The small tiling noise texture behind metre-scale variation (see surface.ts). */
 import * as THREE from 'three';
+import { run, type Steps } from '../../render/slices';
 
 function hash(x: number, y: number, s: number): number {
   let h = Math.imul(x, 374761393) ^ Math.imul(y, 668265263) ^ Math.imul(s, 1274126177);
@@ -8,7 +9,7 @@ function hash(x: number, y: number, s: number): number {
 }
 
 /** One octave of periodic gradient noise, `cells` per side, added to `out` (≈ −0.7‥0.7 × amp). */
-function octave(out: Float32Array, n: number, cells: number, seed: number, amp: number): void {
+function* octave(out: Float32Array, n: number, cells: number, seed: number, amp: number): Steps {
   const g = new Float32Array(cells * cells * 2);
   for (let y = 0; y < cells; y++) for (let x = 0; x < cells; x++) {
     const a = hash(x, y, seed) * Math.PI * 2;
@@ -21,6 +22,7 @@ function octave(out: Float32Array, n: number, cells: number, seed: number, amp: 
   };
   const fade = (t: number): number => t * t * t * (t * (t * 6 - 15) + 10);
   for (let j = 0; j < n; j++) {
+    if (j % 64 === 63) yield;
     const v = (j / n) * cells;
     const y = Math.floor(v);
     const fy = v - y;
@@ -48,15 +50,18 @@ function normalise(a: Float32Array): void {
 }
 
 /** RGBA8 noise with mipmaps: fbm (3, 6, …), fbm (7, …), fbm (4, …), one smooth octave (3). */
-export function fbmNoise(n: number): THREE.DataTexture {
+export const fbmNoise = (n: number): THREE.DataTexture => run(fbmSteps(n));
+
+export function* fbmSteps(n: number): Steps<THREE.DataTexture> {
   const spec: Array<[number, number, number]> = [[3, 5, 0.55], [7, 4, 0.5], [4, 4, 0.5], [3, 1, 1]];
   const data = new Uint8Array(n * n * 4);
-  spec.forEach(([cells, octaves, gain], c) => {
+  for (const [c, [cells, octaves, gain]] of spec.entries()) {
     const f = new Float32Array(n * n);
-    for (let o = 0, a = 1, k = cells; o < octaves; o++, a *= gain, k *= 2) octave(f, n, k, 901 + c * 37 + o, a);
+    for (let o = 0, a = 1, k = cells; o < octaves; o++, a *= gain, k *= 2) yield* octave(f, n, k, 901 + c * 37 + o, a);
     normalise(f);
     for (let i = 0; i < f.length; i++) data[i * 4 + c] = Math.round(f[i] * 255);
-  });
+    yield;
+  }
   const t = new THREE.DataTexture(data, n, n, THREE.RGBAFormat, THREE.UnsignedByteType);
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.generateMipmaps = true;

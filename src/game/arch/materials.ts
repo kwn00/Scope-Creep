@@ -9,8 +9,9 @@ import type { FinishName } from '../../types';
 
 let emitter: THREE.MeshBasicMaterial | null = null;
 let stain: THREE.MeshBasicMaterial | null = null;
+let enamel: THREE.MeshBasicMaterial | null = null;
 
-/** Material of a bucket key ('oak', 'f:brick|0|1', 'glow', 'emit', 'stain'). Shared: never dispose. */
+/** Material of a bucket key ('oak', 'f:brick|0|1|1|#ffffff', 'glow', 'emit', 'enamel', 'stain'). Shared: never dispose. */
 export function bucketMaterial(key: string): THREE.Material {
   if (key === 'emit') {
     if (!emitter) {
@@ -20,11 +21,21 @@ export function bucketMaterial(key: string): THREE.Material {
     }
     return emitter;
   }
+  if (key === 'enamel') {
+    // luminous lining of a shade: like 'glow', but only seen from inside and exactly where it is. 'glow' is drawn from both sides and a
+    // little in front of what it lies on, so from ten metres away it came through the shade
+    if (!enamel) {
+      enamel = new THREE.MeshBasicMaterial({ vertexColors: true });
+      enamel.name = 'arch:enamel';
+      enamel.userData.shared = true;
+    }
+    return enamel;
+  }
   if (key === 'stain') {
     // coloured glass filters what is behind it
     if (!stain) {
       stain = new THREE.MeshBasicMaterial({
-        vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false, fog: false,
+        vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true, toneMapped: false, fog: false,
         blending: THREE.CustomBlending, blendSrc: THREE.ZeroFactor, blendDst: THREE.SrcColorFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
       });
       stain.name = 'arch:stain';
@@ -33,8 +44,8 @@ export function bucketMaterial(key: string): THREE.Material {
     return stain;
   }
   if (key.startsWith('f:')) {
-    const [name, turn, scale, tint] = key.slice(2).split('|');
-    return finishMaterial({ name: name as FinishName, turn: Number(turn) as 0 | 90, scale: Number(scale), tint }, { vertexColors: true });
+    const [name, turn, scale, matte, tint] = key.slice(2).split('|');
+    return finishMaterial({ name: name as FinishName, turn: Number(turn) as 0 | 90, scale: Number(scale), matte: Number(matte), tint }, { vertexColors: true });
   }
   return slotMaterial(key as DecorSlot);
 }

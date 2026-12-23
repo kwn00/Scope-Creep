@@ -561,7 +561,9 @@ body {
 /* ───────────────────────────── HUD ───────────────────────────── */
 
 .sc-hud { position: absolute; inset: 0; opacity: 0; visibility: hidden; transition: opacity 0.3s, visibility 0s 0.3s; --shadow: 0 0 0.25rem rgba(5, 9, 8, 0.75), 0 0 1rem rgba(5, 9, 8, 0.55); }
-.sc-hud[data-mode='play'] { opacity: 1; visibility: visible; transition-delay: 0s; }
+.sc-hud[data-mode='play'], .sc-hud[data-mode='ride'] { opacity: 1; visibility: visible; transition-delay: 0s; }
+.sc-hud :is(.sc-hud-ticket, .sc-hud-center, .sc-hud__shade) { transition: opacity 0.35s; }
+.sc-hud[data-mode='ride'] :is(.sc-hud-ticket, .sc-hud-center, .sc-hud__shade, .sc-keys) { opacity: 0; }
 .sc-hud__shade {
   position: absolute;
   inset: 0;
@@ -606,6 +608,8 @@ body {
 /* size and weight of what is in the hands: below the middle, out of the way of the object's outline */
 .sc-hold { position: absolute; left: 0; top: min(33vh, 21rem); display: grid; justify-items: center; padding: 0.4rem 0.95rem 0.45rem; border-radius: 3px; background: rgba(9, 15, 14, 0.72); font-family: var(--display); font-variant-numeric: tabular-nums; white-space: nowrap; opacity: 0; transform: translate(-50%, 0.4rem); transition: opacity 0.14s, transform 0.2s var(--ease); }
 .sc-hold.is-on { opacity: 1; transform: translate(-50%, 0); }
+.sc-hold.is-set { opacity: 1; transform: translate(-50%, 0); animation: sc-set 0.62s var(--ease) both; }
+@keyframes sc-set { 0% { scale: 1; } 14% { scale: 1.07; box-shadow: 0 0 0 2px rgba(255, 246, 224, 0.75); } 46% { scale: 1; box-shadow: 0 0 0 8px rgba(255, 246, 224, 0); opacity: 1; } 78% { opacity: 1; } 100% { opacity: 0; } }
 .sc-hold__scale { font-size: 1.6rem; font-weight: 750; font-stretch: 108%; line-height: 1.15; letter-spacing: -0.015em; }
 .sc-hold__mass { font-size: 1.02rem; font-weight: 600; line-height: 1.25; color: var(--brass); }
 

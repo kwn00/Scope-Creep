@@ -177,12 +177,82 @@ export function filmic(rgb: readonly [number, number, number]): [number, number,
   return q as [number, number, number];
 }
 
-/** The direct ('low') path uses the same curve through THREE.CustomToneMapping. */
+/**
+ * What the last pass of the pipeline knows about the picture, for the direct path (filled by direct.ts): colour matrix
+ * (white balance, adaptation, automatic exposure), contrast / pivot / saturation / vignette, tints of shadows and
+ * highlights, lift, 1 / size and aspect.
+ */
+export const VIEW_BLOCK = 'layout( std140 ) uniform ScView { mat3 scvWhite; vec4 scvLook; vec4 scvShadow; vec4 scvHigh; vec4 scvLift; vec4 scvScreen; };';
+export const VIEW_FLOATS = 32;
+
+/** Display values are encoded with a plain square root here: close enough to sRGB for tints and lift, and cheap. */
+const DIRECT_GLSL = /* glsl */ `
+${VIEW_BLOCK}
+vec3 CustomToneMapping( vec3 color ) {
+  vec3 c = scFilmic( scLook( max( scvWhite * ( color * toneMappingExposure ), vec3( 0.0 ) ), scvLook.xyz, 0.0 ) );
+  vec3 s = sqrt( c );
+  s += scvLift.rgb * ( 1.0 - s );
+  s *= mix( scvShadow.rgb, scvHigh.rgb, smoothstep( 0.1, 0.8, dot( s, vec3( 0.2126, 0.7152, 0.0722 ) ) ) );
+  vec2 q = ( gl_FragCoord.xy * scvScreen.xy - 0.5 ) * vec2( scvScreen.z, 1.0 );
+  s *= 1.0 - scvLook.w * smoothstep( 0.12, 1.35, dot( q, q ) * 1.35 );
+  return min( s * s, vec3( 1.0 ) );
+}`;
+
+/** What the direct path shows for a grey (linear display light), without the vignette: CPU copy of the above. */
+export function greyLook(v: number, g: { contrast: number; pivot: number; lift: readonly [number, number, number] }): number {
+  const x = Math.log2(Math.max(v, 1e-5) / g.pivot);
+  const reach = x < 0 ? LOOK.reach : LOOK.reachUp;
+  const s = Math.sqrt(filmic([1, 1, 1].map(() => v * 2 ** ((g.contrast - 1) * reach * Math.tanh(x / reach))) as [number, number, number])[1]);
+  return (s + (0.2126 * g.lift[0] + 0.7152 * g.lift[1] + 0.0722 * g.lift[2]) * (1 - s)) ** 2;
+}
+
+/** The direct ('low') path uses the same curve and look through THREE.CustomToneMapping. */
 (function installCustomToneMapping(): void {
   const chunks = THREE.ShaderChunk as unknown as Record<string, string>;
   const src = chunks.tonemapping_pars_fragment;
   const stub = 'vec3 CustomToneMapping( vec3 color ) { return color; }';
-  if (src.includes(stub)) {
-    chunks.tonemapping_pars_fragment = src.replace(stub, `${FILMIC_GLSL}\nvec3 CustomToneMapping( vec3 color ) { return scFilmic( scLook( color * toneMappingExposure, vec3( ${f(LOOK.contrast)}, ${f(LOOK.pivot)}, ${f(LOOK.saturation)} ), 0.0 ) ); }`);
-  }
+  if (src.includes(stub)) chunks.tonemapping_pars_fragment = src.replace(stub, `${FILMIC_GLSL}\n${DIRECT_GLSL}`);
 })();
+
+// ───────────────────────────── light that is laid over the picture ─────────────────────────────
+
+/** Appends lines to the end of main() of a finished shader. */
+const atEnd = (src: string, lines: string): string => src.replace(/\}\s*$/, `${lines}}\n`);
+
+/**
+ * For a transparent material that adds light (beams, sparks, glowing air). In the pipeline light is added to light. Tier 'low'
+ * draws straight to the screen, where display values would be added: a red beam on a pale wall comes out white. There it hides
+ * what is behind it by the mean of its own luminance and its weakest channel. Over many colours and walls that is half as far
+ * from adding first and exposing then as plain adding is, and neither brighter nor darker on average.
+ * `covers`: the material's own alpha hides something as well (colour premultiplied). A shader without a tone curve gets it.
+ */
+export function addsLight<T extends THREE.ShaderMaterial>(m: T, covers = false): T {
+  const tone = m.fragmentShader.includes('<tonemapping_fragment>') ? '' : '  #include <tonemapping_fragment>\n  #include <colorspace_fragment>\n';
+  m.fragmentShader = atEnd(m.fragmentShader, /* glsl */ `
+${tone}  gl_FragColor.a = ${covers ? 'gl_FragColor.a' : '0.0'};
+  #ifdef TONE_MAPPING
+    gl_FragColor.a = 1.0 - ( 1.0 - gl_FragColor.a ) * ( 1.0 - 0.5 * ( dot( gl_FragColor.rgb, vec3( 0.2126, 0.7152, 0.0722 ) ) + min( gl_FragColor.r, min( gl_FragColor.g, gl_FragColor.b ) ) ) );
+  #endif
+`);
+  m.blending = THREE.CustomBlending;
+  m.blendSrc = THREE.OneFactor;
+  m.blendDst = THREE.OneMinusSrcAlphaFactor;
+  m.blendSrcAlpha = THREE.ZeroFactor;
+  m.blendDstAlpha = THREE.OneFactor;
+  return m;
+}
+
+/** The same for a material that multiplies what is there (`dst × (1 + light)`): four times the light is twice the display value. */
+export function multipliesLight<T extends THREE.ShaderMaterial>(m: T): T {
+  m.fragmentShader = atEnd(m.fragmentShader, /* glsl */ `
+  #ifdef TONE_MAPPING
+    gl_FragColor.rgb = pow( 1.0 + gl_FragColor.rgb, vec3( 0.4545 ) ) - 1.0;
+  #endif
+`);
+  m.blending = THREE.CustomBlending;
+  m.blendSrc = THREE.DstColorFactor;
+  m.blendDst = THREE.OneFactor;
+  m.blendSrcAlpha = THREE.ZeroFactor;
+  m.blendDstAlpha = THREE.OneFactor;
+  return m;
+}

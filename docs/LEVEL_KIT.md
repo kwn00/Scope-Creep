@@ -92,8 +92,9 @@ trophy-case strips are not: put a spot in front of them.
 
 ## 4. Finishes
 
-`{ name, tint?, scale?, turn? }` on faces (`SolidDef.finish`), in `skin()`, `field`, `floor`, `dado`, `niche.back`; the name alone works too.
-**T** = the tint *is* the colour (the map is near white); otherwise it multiplies a natural colour.
+`{ name, tint?, scale?, turn?, matte? }` on faces (`SolidDef.finish`), in `skin()`, `field`, `floor`, `dado`, `niche.back`; the name alone works too.
+**T** = the tint *is* the colour (the map is near white); otherwise it multiplies a natural colour. `matte` multiplies the roughness: 1.3–1.6
+for a floor whose strip in the low sun mirrors it and burns out (boards, `checker`, `polishedConcrete`); a different `matte` is a different material, one more draw call.
 
 ### Walls
 | finish | looks like | T | good tints |
@@ -345,4 +346,13 @@ One or two hero pieces per room (over 15 k triangles: coat racks, card catalogue
   finishes and slots per room, rooms behind closed doors, no 20 k model in the background.
 - A material that is covered everywhere is still downloaded: once every surface of a room has a finish, make its `RoomSpec` plain
   (`floor: 'wall', ceiling: 'wall'`, no `wallBySide`). That is worth up to 4 MB and 50 MB of GPU memory per level.
+- **Thin things on walls.** A solid that stands less than 3.1 cm off a wall counts as part of it and gets its finish: rails made of solids need 3.6 cm. A visible
+  solid under 1 cm lying on a floor is not drawn: use a `floor` piece or paint. Ledges of hidden solids narrower than 3 cm and over a metre long show as a row of
+  dots: draw them flush. A visible box that stands on the floor and touches the wall strip cuts the floor: lift it by 2 mm.
+- **Signs seat themselves** on the solid behind them. On a cladding or on a model with a solid just behind it they sink in: keep 1.5 cm between the two.
+- Paint falls on the lower one of two claddings that lie on top of each other: one cladding per place.
+- Slab and tile rasters of floors start at the origin of the world, not at the wall: inlays that follow the joints use multiples of the slab size.
+- **Landmarks** have ten numbers per level. One number may build different models, told apart by size or proportion (l106.py starts with a table of them). Every
+  template has at most 25 000 triangles; decor.mjs says which one has more, also when it comes from the cache.
+- Notices and boards with a strong spot in front: weak and close (8 cd from 2–3 m) or a `rect` washer; a cone of several hundred candela belongs on floors.
 - `views.json` and `tests/` are shared by everybody: add to them with small edits, do not reformat.

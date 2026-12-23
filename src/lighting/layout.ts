@@ -55,8 +55,13 @@ export interface Portal {
 
 const DENSITY = 16;
 const MAX_SIZE = 2048;
-/** Free texels kept around every chart (each side). */
-const PAD = 1;
+/**
+ * Free texels kept around every chart (each side). Colour is stored at half resolution (codec.ts), so charts start on even
+ * texels and keep two to themselves: with one, the edge of a white wall took on the tint of its neighbour in the atlas.
+ */
+const PAD = 2;
+/** Texels a chart of this size takes up in one direction. */
+const cell = (n: number): number => n + (n & 1) + 2 * PAD;
 /** Downward-facing surfaces only receive smooth bounce light. */
 const CEILING_DENSITY = 0.75;
 /** Hidden spots smaller than this (m, both directions) do not split a face: the baker dilates over them. */
@@ -186,8 +191,8 @@ function pack(charts: Chart[], W: number, maxH: number): number {
   let sky: Array<{ x: number; y: number; w: number }> = [{ x: 0, y: 0, w: W }];
   let top = 0;
   for (const c of charts) {
-    const w = c.w + 2 * PAD;
-    const h = c.h + 2 * PAD;
+    const w = cell(c.w);
+    const h = cell(c.h);
     if (w > W) return Infinity;
     let bestY = Infinity;
     let bestX = 0;
@@ -260,7 +265,7 @@ function packAll(charts: Chart[], density: number, maxSize: number): { width: nu
     sizeCharts(charts, tpm);
     const order = charts.slice().sort((a, b) => b.h - a.h || b.w - a.w || charts.indexOf(a) - charts.indexOf(b));
     let area = 0;
-    for (const c of charts) area += (c.w + 2 * PAD) * (c.h + 2 * PAD);
+    for (const c of charts) area += cell(c.w) * cell(c.h);
     let best: { w: number; h: number } | null = null;
     for (const W of [256, 512, 1024, 2048]) {
       if (W > maxSize || W * maxSize < area) continue;
@@ -674,7 +679,7 @@ function build(def: LayoutInput, density: number, maxSize: number): StaticLayout
   let used = 0;
   let text = `${width}x${height}`;
   for (const c of charts) {
-    used += (c.w + 2 * PAD) * (c.h + 2 * PAD);
+    used += cell(c.w) * cell(c.h);
     text += `|${c.x},${c.y},${c.w},${c.h},${c.rot ? 1 : 0}`;
   }
   for (const ps of perSolid) {

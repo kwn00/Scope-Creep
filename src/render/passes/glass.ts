@@ -5,7 +5,7 @@
  * Fresnel term (glass, F0 = 0.04): dst · (1 − F·conf) + hit · F·conf. Where the ray misses, the
  * material's own probe reflection simply stays.
  *
- * Cost: pane pixels only, ≤ 24 depth fetches + 1 colour fetch; no targets of its own.
+ * Cost: pane pixels only, ≤ 24 depth fetches + 5 colour fetches; no targets of its own.
  */
 import * as THREE from 'three';
 import { COMMON_GLSL } from '../fullscreen';
@@ -68,7 +68,12 @@ void main() {
   if (gap > 1.0) discard;
   vec2 e = smoothstep(vec2(0.0), vec2(0.1, 0.14), min(uv, 1.0 - uv));
   float conf = e.x * e.y * (1.0 - smoothstep(0.55, 0.95, dot(R, -V))) * (1.0 - gap * gap) * uStrength;
-  vec3 col = textureLod(tColor, uv, 0.0).rgb;
+  // The march knows the far end of a long ray only roughly: a thin bright line would come back as a flight of stairs. So the
+  // further the ray has gone, the wider it looks along its way (float glass does the same).
+  vec2 way = d * t * 0.022;
+  vec3 col = textureLod(tColor, uv, 1.3).rgb * 0.3;
+  col += (textureLod(tColor, uv - way * 0.5, 1.3).rgb + textureLod(tColor, uv + way * 0.5, 1.3).rgb) * 0.22;
+  col += (textureLod(tColor, uv - way, 1.6).rgb + textureLod(tColor, uv + way, 1.6).rgb) * 0.13;
   col *= min(1.0, 14.0 / max(scLum(col) * uExposure, 1e-4));
   if (!(dot(col, vec3(1.0)) < 1.0e5)) discard;
   oColor = vec4(col, 1.0) * (F * conf);
@@ -134,10 +139,13 @@ export class GlassPass {
       if (!m.isMesh || (m as unknown as THREE.InstancedMesh).isInstancedMesh || !m.geometry?.attributes.normal) return;
       const mat = m.material as THREE.MeshStandardMaterial;
       if (Array.isArray(m.material) || !mat.isMeshStandardMaterial || !mat.transparent || mat.roughness > 0.12 || mat.metalness > 0.5) return;
+      if (mat.side === THREE.BackSide) return; // the front of the same thing is there too
       if (mat.blending !== THREE.NormalBlending || mat.alphaMap || mat.name.includes('decal')) return;
       this.panes.push(m);
     });
   }
+
+  get material(): THREE.RawShaderMaterial { return this.mat; }
 
   get count(): number { return this.panes.length; }
 

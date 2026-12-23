@@ -12,6 +12,7 @@
  */
 import * as THREE from 'three';
 import { applyDecorTier, buildDecorParts, decorBuildStats, decorTextureStats, decorTime, getDecorQuality, makeClockHands, partMaterial, type DecorDynamic, type DecorTemplate, type TemplatePart } from '../../art/decor';
+import { run, type Steps } from '../../render/slices';
 import type { DecorDef, Quality } from '../../types';
 import { RAPIER, FLAGS, GROUPS, QUERY } from '../physics';
 import { DEG } from '../util';
@@ -80,6 +81,15 @@ export class MergeBatch {
   }
 
   rebuild(): void {
+    run(this.rebuilding());
+  }
+
+  /** ensure() in steps. */
+  *steps(): Steps {
+    if (this.dirty) yield* this.rebuilding();
+  }
+
+  private *rebuilding(): Steps {
     this.dirty = false;
     const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     this.clear();
@@ -119,7 +129,7 @@ export class MergeBatch {
       }
     }
     for (const b of buckets.values()) {
-      const geo = mergeBaked(b.items, b.verts, b.idx);
+      const geo = yield* mergeBaked(b.items, b.verts, b.idx);
       this.owned.push(geo);
       const mesh = new THREE.Mesh(geo, b.material);
       mesh.castShadow = b.castVerts * 2 >= b.verts;
@@ -154,7 +164,7 @@ function renderOrderOf(p: TemplatePart): number {
 }
 
 /** Bake geometries (position / normal / uv / color, indexed) with world matrices into one geometry. */
-function mergeBaked(items: Array<[THREE.BufferGeometry, THREE.Matrix4]>, totalVerts: number, totalIdx: number): THREE.BufferGeometry {
+function* mergeBaked(items: Array<[THREE.BufferGeometry, THREE.Matrix4]>, totalVerts: number, totalIdx: number): Steps<THREE.BufferGeometry> {
   const pos = new Float32Array(totalVerts * 3);
   const nrm = new Float32Array(totalVerts * 3);
   const uv = new Float32Array(totalVerts * 2);
@@ -203,6 +213,7 @@ function mergeBaked(items: Array<[THREE.BufferGeometry, THREE.Matrix4]>, totalVe
       io += count;
     }
     vo += count;
+    yield;
   }
   const out = new THREE.BufferGeometry();
   out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
@@ -314,6 +325,11 @@ export class DecorElement implements GameElement {
     dyn.update(0);
     this.ctx.root.add(dyn.object);
     this.dyn = dyn;
+  }
+
+  *primeSteps(): Steps {
+    yield* this.batch.steps();
+    this.prime();
   }
 
   prime(): void {

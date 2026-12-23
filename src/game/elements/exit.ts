@@ -1,6 +1,8 @@
 /**
  * "NEXT SPRINT" elevator. Three walls + back panel + roof + glowing sign; open front faces local +Z
- * (rotY rotates). Stepping inside completes the level; the doors then slide shut behind you.
+ * (rotY rotates). Stepping inside completes the level; the doors then slide shut behind you and the car leaves.
+ * The doors are glass and only for show: the car stands there shut and lit, and opens by itself for whoever (or
+ * whatever) comes near, long before they can reach it.
  *
  * Look: a lantern. Steel frame with frosted, lit glass on the outside, a small warm cabin inside (walnut up to a
  * brass rail, champagne panels, bronze mirror, luminous ceiling), a teal line of light round the opening and in the
@@ -10,6 +12,7 @@ import * as THREE from 'three';
 import { makeSign } from '../../art';
 import { slotMaterial } from '../../art/decor/materials';
 import { canvas2d } from '../../art/geom';
+import { liveDisplay, liveLamp } from '../../render/gbuffer';
 import type { ExitDef, LevelDef } from '../../types';
 import { RAPIER, GROUPS } from '../physics';
 import { DEG, clamp, easeInOutCubic, disposeObject } from '../util';
@@ -41,6 +44,10 @@ const NEXT = [
   ['########', '########', '...##...', '...##...', '...##...', '...##...', '...##...', '...##...', '...##...'],
 ];
 
+/** The doors open for whoever is nearer than this (m), in this time (s): at a run from there it takes twice as long. */
+const NEAR = 7.5;
+const OPEN_TIME = 0.95;
+
 interface Leaf { node: THREE.Group; side: number; parts: Array<{ attr: THREE.BufferAttribute; x: Float32Array }>; at: number }
 
 export class ExitElement implements GameElement {
@@ -56,7 +63,11 @@ export class ExitElement implements GameElement {
   private readonly model: StaticModel;
   private indicator: { canvas: HTMLCanvasElement; tex: THREE.CanvasTexture; frame: number } | null = null;
   private sign: THREE.Object3D | null = null;
-  private closeT = 0;
+  /** Doors: how far open for somebody who comes (0‥1), and seconds since the player is in. */
+  private arrive = 0;
+  private came = 99;
+  private inside = 0;
+  private readonly shaft: THREE.Mesh;
   /** Every level has one exit: it also looks after what the level's pits look like. */
   private readonly pits: PitDressing | null;
 
@@ -98,10 +109,11 @@ export class ExitElement implements GameElement {
       );
     }
     ctx.root.add(g);
-    this.padMat = ctx.bin.add(new THREE.MeshBasicMaterial({ color: TEAL.clone().multiplyScalar(PAD_HDR) }));
+    this.padMat = ctx.bin.add(liveLamp(new THREE.MeshBasicMaterial({ color: TEAL.clone().multiplyScalar(PAD_HDR) })));
     this.model = this.buildCar(sx, sy, sz, H, yaw);
     this.buildSign();
-    this.slide(0);
+    this.shaft = this.buildShaft(sx, sy, sz, yaw);
+    this.slide(1);
     this.pits = level ? new PitDressing(ctx, level) : null;
   }
 
@@ -228,7 +240,7 @@ export class ExitElement implements GameElement {
       tex.anisotropy = 8;
       const w = 0.62, ih = (w * DOTS_Y) / DOTS_X, y = C - 0.24;
       k.at([0, y, -F + 0.01], null, () => k.frame('metal', w + 0.05, ih + 0.05, [[0, 0], [0, 0.012], [0.003, 0.015], [0.018, 0.015], [0.022, 0.011]], { r: 0.008, color: '#8a7456', bevel: 0.006, front: true }));
-      const ind = new THREE.Mesh(bin.add(new THREE.PlaneGeometry(w, ih)), bin.add(new THREE.MeshBasicMaterial({ map: tex, color: new THREE.Color(2.6, 2.6, 2.6) })));
+      const ind = new THREE.Mesh(bin.add(new THREE.PlaneGeometry(w, ih)), bin.add(liveDisplay(new THREE.MeshBasicMaterial({ map: tex, color: new THREE.Color(2.6, 2.6, 2.6) }))));
       ind.position.set(0, y, -F + 0.0216);
       g.add(ind);
       this.indicator = { canvas: ic.canvas, tex, frame: -1 };
@@ -262,6 +274,34 @@ export class ExitElement implements GameElement {
     }
     const [px, py, pz] = this.def.pos;
     return new StaticModel(ctx.root, k, placement([px, py, pz], yaw));
+  }
+
+  /** What passes outside the glass while the car goes up: hidden until then. Not below the car's own group, whose order counts. */
+  private buildShaft(sx: number, sy: number, sz: number, yaw: number): THREE.Mesh {
+    const bin = this.ctx.bin;
+    const g = bin.add(new THREE.PlaneGeometry(sx, sy));
+    g.translate(0, sy / 2, sz / 2 + 0.006);
+    const m = new THREE.Mesh(g, bin.add(new THREE.ShaderMaterial({
+      vertexShader: SHAFT_VERT, fragmentShader: SHAFT_FRAG, uniforms: { uUp: { value: 0 }, uBlur: { value: 0 }, uSize: { value: new THREE.Vector2(sx, sy) } }, side: THREE.DoubleSide,
+    })));
+    m.name = 'exit-shaft';
+    m.position.set(this.def.pos[0], this.def.pos[1], this.def.pos[2]);
+    m.rotation.y = yaw;
+    m.visible = false;
+    this.ctx.root.add(m);
+    return m;
+  }
+
+  /** Somebody is on the way here. Early enough: the doors are open before anybody who runs gets to them. */
+  private expected(): boolean {
+    const [x, y, z] = this.def.pos;
+    const f = this.ctx.player.feet;
+    if (Math.hypot(f.x - x, f.z - z) < NEAR && Math.abs(f.y - y) < 4) return true;
+    for (const p of this.ctx.props.list) {
+      const c = p.held ? p.mesh.position : p.curPos;
+      if (Math.hypot(c.x - x, c.z - z) < 2.2 + p.scale && Math.abs(c.y - y) < 4) return true;
+    }
+    return false;
   }
 
   /** Move the leaves: 0 = in their pockets, 1 = shut. What does not fit into a pocket is folded at its far end. */
@@ -344,19 +384,58 @@ export class ExitElement implements GameElement {
   }
 
   render(dt: number, time: number): void {
-    const pulse = 0.78 + 0.22 * Math.sin(time * 2.4);
-    this.padMat.color.copy(TEAL).multiplyScalar(PAD_HDR * pulse);
-    this.drawIndicator(Math.floor(time * 4));
     this.pits?.render(time);
+    const pulse = 0.78 + 0.22 * Math.sin(time * 2.4);
     if (!this.ctx.isComplete()) {
-      if (this.closeT !== 0) {
-        this.closeT = 0;
-        this.slide(0);
+      this.inside = 0;
+      this.shaft.visible = false;
+      const want = this.arrive > 0 || this.expected(); // once called it stays
+      if (dt <= 0) { // a still picture shows where everything ends up
+        this.arrive = this.expected() ? 1 : 0;
+        this.came = 99;
+      } else if (want) {
+        if (this.arrive === 0) this.came = 0;
+        this.came += dt;
+        this.arrive = Math.min(1, this.arrive + dt / OPEN_TIME);
       }
+      // light first, then the doors
+      const e = clamp((this.arrive * OPEN_TIME - 0.12) / (OPEN_TIME - 0.12), 0, 1);
+      this.slide(1 - easeInOutCubic(e));
+      const hello = this.came < 3 ? 1.5 * Math.exp(-this.came * 3.2) : 0;
+      this.padMat.color.copy(TEAL).multiplyScalar(PAD_HDR * (this.arrive > 0 ? pulse + hello : 0.42 + 0.1 * pulse));
+      this.drawIndicator(Math.floor(time * (this.came < 1 ? 14 : 4)));
       return;
     }
-    this.closeT = clamp(this.closeT + dt / 1.1, 0, 1);
-    this.slide(easeInOutCubic(clamp((this.closeT - 0.25) / 0.75, 0, 1)));
+    this.inside += dt;
+    const t = this.inside;
+    // the doors: a breath, shut with a soft landing on each other
+    const f = clamp((t - 0.16) / 0.78, 0, 1);
+    const land = t > 0.94 ? 0.004 * Math.sin((t - 0.94) * 60) * Math.exp(-(t - 0.94) * 16) : 0;
+    this.slide((t <= 0 ? 0 : easeInOutCubic(f)) - Math.abs(land));
+    // off: the light in the floor runs brighter, the shaft goes by outside
+    const go = Math.max(0, t - 1.02);
+    this.padMat.color.copy(TEAL).multiplyScalar(PAD_HDR * (pulse + 0.7 * Math.exp(-Math.abs(t - 0.98) * 9)));
+    this.drawIndicator(Math.floor(time * (go > 0 ? 16 : 4)));
+    this.shaft.visible = go > 0 && go < 1.4; // later the room is seen from outside again, behind the results
+    // gently off, then steady; the first lit floor has gone by when the results come (ui/world/ride.ts)
+    const u = (this.shaft.material as THREE.ShaderMaterial).uniforms;
+    u.uUp.value = go < 0.8 ? 4.2 * go * go : 2.688 + 6.72 * (go - 0.8);
+    u.uBlur.value = 8.4 * Math.min(go, 0.8) / 130;
+  }
+
+  /** How far the doors are open for somebody who comes (0‥1). */
+  get doorsOpen(): number {
+    return this.arrive;
+  }
+
+  /** Seconds since the player went in, as the doors and the shaft count them. */
+  get ridden(): number {
+    return this.inside;
+  }
+
+  /** The car, for the picture at the end of a level: middle of the floor and the way it faces (radians). */
+  get car(): { pos: readonly [number, number, number]; depth: number; yaw: number } {
+    return { pos: this.def.pos, depth: this.size[2], yaw: (this.def.rotY ?? 0) * DEG };
   }
 
   dispose(): void {
@@ -366,6 +445,73 @@ export class ExitElement implements GameElement {
   }
 }
 
+const SHAFT_VERT = /* glsl */ `
+uniform vec2 uSize;
+varying vec2 vP;    // metres: from the middle, up from the floor of the car
+void main() {
+  vP = vec2( ( uv.x - 0.5 ) * uSize.x, uv.y * uSize.y );
+  gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );
+}
+`;
+
+/**
+ * The wall of the shaft: comes down from above as the car leaves, lit by the lamp of the car, and then the next floor
+ * goes by: its level mark, light under the door, two lit windows. Below its edge one still sees the room.
+ */
+const SHAFT_FRAG = /* glsl */ `
+uniform float uUp;         // metres travelled
+uniform float uBlur;       // metres it moves while the shutter is open
+uniform vec2 uSize;
+varying vec2 vP;
+float w;
+float band( float x, float a, float b ) { return smoothstep( a - w, a + w, x ) * ( 1.0 - smoothstep( b - w, b + w, x ) ); }
+float hash( float n ) { return fract( sin( n * 12.9898 ) * 43758.5453 ); }
+float noise( vec2 p ) {
+  vec2 i = floor( p ), f = fract( p );
+  f = f * f * ( 3.0 - 2.0 * f );
+  float n = i.x + i.y * 57.0;
+  return mix( mix( hash( n ), hash( n + 1.0 ), f.x ), mix( hash( n + 57.0 ), hash( n + 58.0 ), f.x ), f.y );
+}
+void main() {
+  float y = vP.y + uUp - uSize.y;      // height above the lintel of the floor it leaves
+  if ( y < 0.0 ) discard;
+  float s = mod( y, 3.4 ), x = abs( vP.x );
+  w = max( fwidth( y ), 1e-4 ) + uBlur * 0.5;
+  // board-marked concrete, no two boards alike, stained, with the holes of its ties
+  float board = floor( y / 0.16 );
+  float seam = 1.0 - 0.6 * band( mod( y, 0.16 ), -1.0, 0.007 ) * clamp( 0.014 / w, 0.0, 1.0 );
+  float stain = noise( vec2( vP.x * 3.0, y * 1.1 ) ) * 0.6 + noise( vec2( vP.x * 14.0, y * 5.0 + 9.0 ) ) * 0.4;
+  float tie = 1.0 - smoothstep( 0.010, 0.016 + w, length( vec2( x - 0.5, mod( y, 0.8 ) - 0.24 ) ) );
+  vec3 col = vec3( 0.36, 0.335, 0.30 ) * ( 0.55 + 0.4 * hash( board ) + 0.5 * stain ) * seam * ( 1.0 - 0.7 * tie );
+  // edges of the slab in steel, the landing door in dark paint
+  float door = band( s, 0.98, 3.2 );
+  col = mix( col, vec3( 0.12, 0.13, 0.14 ) * ( 0.8 + 0.4 * stain ), door );
+  col = mix( col, vec3( 0.50, 0.50, 0.50 ), max( band( s, 0.0, 0.035 ), max( band( s, 0.92, 0.95 ), band( s, 3.18, 3.22 ) ) ) );
+  // level mark of a drawing: a line and a triangle standing on it
+  float t = s - 0.46;
+  float mark = max( band( t, -0.004, 0.004 ) * step( x, 0.58 ) * step( 0.24, x ), band( t, 0.004, 0.066 ) * ( 1.0 - smoothstep( -0.003, 0.003, abs( x - 0.41 ) - t * 0.58 ) ) );
+  col = mix( col, vec3( 0.95, 0.92, 0.85 ), mark * 0.85 );
+  // the lamp of the car stays where it is while the wall goes by; it comes in at the sides, too
+  float lamp = exp( ( vP.y - uSize.y ) * 1.7 ) * ( 1.0 - 0.35 * x );
+  col *= vec3( 1.0, 0.74, 0.46 ) * ( 0.10 + 1.15 * lamp );
+  // the lit floor: windows of reeded glass, somebody's plant behind them, light under the door, and what all of it throws around
+  float pane = band( s, 1.5, 2.8 ) * smoothstep( 0.0, 0.004, x - 0.2 ) * ( 1.0 - smoothstep( 0.0, 0.004, x - 0.56 ) );
+  pane *= 1.0 - 0.85 * band( s, 2.13, 2.155 );
+  float room = 0.26 + 0.34 * smoothstep( 1.4, 2.9, s ) + 0.5 * exp( - dot( vec2( x - 0.34, s - 2.62 ), vec2( x - 0.34, s - 2.62 ) ) * 22.0 );
+  vec2 leaf = vec2( vP.x - 0.42, s - 1.72 );
+  float shade = 0.7 * exp( - dot( leaf, leaf ) * 26.0 ) + 0.4 * exp( - dot( leaf - vec2( -0.12, 0.2 ), leaf - vec2( -0.12, 0.2 ) ) * 60.0 ) + 0.35 * exp( - dot( leaf - vec2( 0.09, 0.27 ), leaf - vec2( 0.09, 0.27 ) ) * 60.0 );
+  room *= 1.0 - min( shade, 0.8 );
+  room *= 1.0 + 0.14 * sin( x * 330.0 ) * ( 1.0 - smoothstep( 0.004, 0.012, fwidth( vP.x ) ) );
+  float slit = band( s, 0.955, 0.978 );
+  float glow = exp( - max( 0.0, abs( s - 2.15 ) - 0.65 ) * 5.0 ) * exp( - max( 0.0, abs( x - 0.38 ) - 0.18 ) * 7.0 );
+  col = mix( col, vec3( 1.0, 0.70, 0.38 ) * room * 1.25, pane );
+  col += vec3( 1.0, 0.70, 0.38 ) * ( 2.0 * slit + 0.07 * glow * ( 1.0 - pane ) + 0.10 * exp( - abs( s - 0.966 ) * 10.0 ) );
+  gl_FragColor = vec4( col, 1.0 );
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}
+`;
+
 // ───────────────────────────── model helpers ─────────────────────────────
 
 /** Lit frosted glass `w` wide between two heights: brightest near the lamp in the roof. */
@@ -373,6 +519,7 @@ function lantern(k: Mesher, w: number, y0: number, y1: number, z: number, H: num
   const rows = Math.max(2, Math.round((y1 - y0) / 0.2));
   const g = new THREE.PlaneGeometry(w, y1 - y0, 6, rows).translate(0, (y0 + y1) / 2, z);
   const P = g.getAttribute('position');
+  (g.getAttribute('uv').array as Float32Array).fill(0); // the slot reads u as the rate a light blinks at
   k.add('glow', g, {
     colors: (i) => {
       const y = P.getY(i) / H, x = (P.getX(i) / w) * 2;

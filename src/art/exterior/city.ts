@@ -13,6 +13,7 @@
  * Everything is instanced: ~12 draw calls for the whole city.
  */
 import * as THREE from 'three';
+import { run, type Steps } from '../../render/slices';
 import { rng } from '../util';
 import type { ExteriorLook, TierSettings } from './presets';
 import { carMaterial, CITY_U, facadeMaterial, groundMaterial, lightMaterial, propMaterial, skyMaterial } from './materials';
@@ -191,7 +192,9 @@ export interface CityBuild {
   dispose(): void;
 }
 
-export function buildCity(params: CityParams): CityBuild {
+export const buildCity = (params: CityParams): CityBuild => run(citySteps(params));
+
+export function* citySteps(params: CityParams): Steps<CityBuild> {
   const { look, tier, seed } = params;
   // One stream per block / roof / street so the layout is identical on every quality tier (tier
   // filters only ever drop items at the end of a stream).
@@ -536,6 +539,7 @@ export function buildCity(params: CityParams): CityBuild {
     blockData[o + 3] = 255;
   };
   for (let bz = -n; bz <= n; bz++) {
+    yield;
     for (let bx = -n; bx <= n; bx++) {
       const cx = bx * BLOCK_PITCH;
       const cz = bz * BLOCK_PITCH;
@@ -663,6 +667,7 @@ export function buildCity(params: CityParams): CityBuild {
   const lanes = [-5.6, -2.0, 2.0, 5.6];
   const nr = Math.ceil(carR / BLOCK_PITCH);
   for (let i = -nr; i < nr; i++) {
+    yield;
     const roadC = (i + 0.5) * BLOCK_PITCH;
     for (let j = -nr; j <= nr; j++) {
       const segC = j * BLOCK_PITCH;
@@ -700,6 +705,7 @@ export function buildCity(params: CityParams): CityBuild {
     const nb = Math.ceil(R / BLOCK_PITCH);
     const deckC = C('#bdb7ac');
     for (let i = -nb; i < nb; i++) {
+      yield;
       if (((i % 4) + 4) % 4 !== 1) continue;
       const roadC = (i + 0.5) * BLOCK_PITCH;
       for (const axis of [0, 1]) {
@@ -737,6 +743,7 @@ export function buildCity(params: CityParams): CityBuild {
     const nl = Math.ceil(lampR / BLOCK_PITCH);
     const lampC = new THREE.Color(1.0, 0.7, 0.4).multiplyScalar(4);
     for (let i = -nl; i < nl; i++) {
+      yield;
       const roadC = (i + 0.5) * BLOCK_PITCH;
       for (let s = -lampR; s <= lampR; s += 30) {
         const a = (Math.floor(s / 30) + 0.5) * 30;
@@ -752,11 +759,12 @@ export function buildCity(params: CityParams): CityBuild {
   const G = geos();
   const group = new THREE.Group();
   group.name = 'exterior:city';
-  const owned: THREE.BufferGeometry[] = [];
+  const owned: Array<{ dispose(): void }> = [];
   const push = (m: THREE.InstancedMesh | THREE.Mesh | null): void => {
     if (!m) return;
     group.add(m);
     owned.push(m.geometry);
+    if (m instanceof THREE.InstancedMesh) owned.push(m); // its matrices and colours are not part of the geometry
   };
   push(facades.mesh(G.box, facadeMaterial(false)));
   push(drums.mesh(G.cyl, facadeMaterial(true)));
@@ -802,7 +810,7 @@ export function buildCity(params: CityParams): CityBuild {
     maxH,
     stats: { buildings, trees: trees.count + treesLo.count, cars: cars.count + buses.count, lights: lights.count },
     dispose(): void {
-      for (const g of owned) g.dispose();
+      for (const o of owned) o.dispose();
       blockTex.dispose();
       group.clear();
     },

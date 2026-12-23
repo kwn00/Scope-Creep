@@ -58,8 +58,12 @@ export interface ScopeUI extends UIController {
   titleProgress(p: number | null): void;
   /** Back to the still picture (the live scene cannot run). */
   titleStill(): void;
+  /** The level is over and the lift leaves: only the final time stays on the screen until the results. */
+  leaving(): void;
   /** Test mode and tools: no picture over the canvas, ever. */
   withoutStill(): void;
+  /** The graphics tier was changed by a measurement, not in the settings. */
+  setQuality(quality: Settings['quality']): void;
   /** Dip the picture to black (true) and back; resolves when it is done. */
   dip(down: boolean): Promise<void>;
   graphics(): GraphicsPrefs;
@@ -218,6 +222,11 @@ class Interface {
     this.applyLang(lang, true);
   }
 
+  /** The game has found a graphics tier that suits this machine better. */
+  setQuality(quality: Settings['quality']): void {
+    if (this.settings.quality !== quality) this.settings = { ...this.settings, quality };
+  }
+
   // ───────────────────────────── screens ─────────────────────────────
 
   showTitle(info: TitleInfo): void {
@@ -254,6 +263,11 @@ class Interface {
   showPause(level: LevelMeta): void {
     this.hud.setLevel(level);
     this.show('pause', `pause:${level.id}`, () => pauseScreen(this.ctx, level), 'paused');
+  }
+
+  /** The level is over, the lift takes the player away: nothing but the final time over the picture. */
+  leaving(): void {
+    this.hud.setMode('ride');
   }
 
   showLevelComplete(result: LevelResult, playerName: string | null): void {
@@ -488,11 +502,13 @@ export function createUI(): ScopeUI {
   return {
     mount: (root, events, settings) => ui.mount(root, events, settings),
     setLang: (lang) => ui.setLang(lang),
+    setQuality: (q) => ui.setQuality(q),
     showTitle: (info) => ui.showTitle(info),
     showLevelSelect: (levels, progress) => ui.showLevelSelect(levels, progress),
     showLevelIntro: (level) => ui.showLevelIntro(level),
     showPlaying: (level) => ui.showPlaying(level),
     showPause: (level) => ui.showPause(level),
+    leaving: () => ui.leaving(),
     showLevelComplete: (result, playerName) => ui.showLevelComplete(result, playerName),
     showEnding: (summary) => ui.showEnding(summary),
     showSettings: () => ui.showSettings(),

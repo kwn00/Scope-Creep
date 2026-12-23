@@ -14,6 +14,8 @@
  * keeps the flat background colour (three skips tone mapping for sRGB backgrounds).
  */
 import * as THREE from 'three';
+import { compileSteps, firstUseSteps, linked } from '../../render/warm';
+import type { Steps } from '../../render/slices';
 
 export interface CubeSlot {
   rt: THREE.WebGLCubeRenderTarget;
@@ -147,8 +149,8 @@ export interface CaptureOptions {
   samples: number;
 }
 
-/** Render `scene` around `eye` into the slot's cube (synchronous; restores renderer state). Returns the work done. */
-export function captureCube(renderer: THREE.WebGLRenderer, scene: THREE.Scene, slot: CubeSlot, opts: CaptureOptions): { calls: number; triangles: number } {
+/** Render `scene` around `eye` into the slot's cube, one tile per step; restores renderer state. Returns the work done. */
+export function* captureCube(renderer: THREE.WebGLRenderer, scene: THREE.Scene, slot: CubeSlot, opts: CaptureOptions): Steps<{ calls: number; triangles: number }> {
   const work = { calls: 0, triangles: 0 };
   const size = slot.size;
   const tiles = Math.max(1, Math.round(size / Math.min(opts.tile, size)));
@@ -188,6 +190,10 @@ export function captureCube(renderer: THREE.WebGLRenderer, scene: THREE.Scene, s
     renderer.shadowMap.autoUpdate = true;
     renderer.setClearColor(0x000000, 1);
     scene.updateMatrixWorld(true);
+    // a dozen programs that are used once: let the driver build them while the page goes on
+    yield* compileSteps(renderer, { root: scene, camera: cams[0], target: tmp });
+    yield linked(renderer);
+    yield* firstUseSteps(renderer);
     for (let face = 0; face < 6; face++) {
       const cam = cams[face];
       for (let ty = 0; ty < tiles; ty++) {
@@ -222,6 +228,7 @@ export function captureCube(renderer: THREE.WebGLRenderer, scene: THREE.Scene, s
             renderer.render(cp.scene, cp.cam);
             cp.mesh.material = cp.mat;
           }
+          yield;
         }
       }
       cam.clearViewOffset();

@@ -12,6 +12,7 @@
  */
 import * as THREE from 'three';
 import { addSetProvider } from '../../art/materials';
+import { run as finish, runInSlices, type Steps } from '../../render/slices';
 import type { ArchBox, ArchDef, LevelDef, Vec3 } from '../../types';
 import { analyzeLevel } from '../detail/analyze';
 import * as ceilings from './ceilings';
@@ -55,6 +56,22 @@ const cache = new Map<LevelDef, ArchResult>();
 
 /** Everything the arch pieces of a level amount to, or null when it has none. 0.1–0.3 s for a rich room. */
 export function solveArch(def: LevelDef): ArchResult | null {
+  return finish(solveSteps(def));
+}
+
+/** On their way in slices (while a level's files load): whoever needs one waits for it instead of doing it again. */
+const underWay = new Map<LevelDef, Promise<unknown>>();
+export async function solveArchAhead(def: LevelDef): Promise<void> {
+  if (!def.visual?.arch?.length || cache.has(def)) return;
+  let p = underWay.get(def);
+  if (!p) {
+    p = runInSlices(solveSteps(def)).finally(() => underWay.delete(def));
+    underWay.set(def, p);
+  }
+  await p;
+}
+
+function* solveSteps(def: LevelDef): Steps<ArchResult | null> {
   const list = def.visual?.arch;
   if (!list?.length) return null;
   let res = cache.get(def) ?? null;
@@ -63,7 +80,8 @@ export function solveArch(def: LevelDef): ArchResult | null {
     const c = new ArchCtx(a, list);
     const stats: Record<string, number> = {};
     const rooms = roomsOf(list);
-    list.forEach((d, i) => {
+    for (const [i, d] of list.entries()) {
+      yield;
       c.sink.room = 'box' in d ? rooms.of(d.box) : rooms.at(d.path);
       c.n = i;
       const t0 = c.sink.triangles;
@@ -74,7 +92,8 @@ export function solveArch(def: LevelDef): ArchResult | null {
         console.error(`[arch] ${def.id}: piece ${i} (${d.kind}) failed`, err);
       }
       stats[d.kind] = (stats[d.kind] ?? 0) + c.sink.triangles - t0;
-    });
+    }
+    yield;
     hideSkirting(c);
     res = { ctx: c, skins: c.skins, claims: c.claims, stats, warnings: c.warnings };
   }
@@ -151,9 +170,9 @@ export function buildArch(def: LevelDef): ArchHandle {
       const m = new THREE.Mesh(g, bucketMaterial(b.key));
       m.name = `detail:arch:${b.key}:${b.room}${b.shadow ? '' : ':n'}`;
       m.castShadow = b.shadow;
-      m.receiveShadow = b.key !== 'glow' && b.key !== 'emit' && b.key !== 'stain';
+      m.receiveShadow = b.key !== 'glow' && b.key !== 'enamel' && b.key !== 'emit' && b.key !== 'stain';
       if (b.key === 'emit') m.visible = false; // seen by the baker only
-      if (b.key === 'glow') m.userData.giEmissive = [0, 0, 0];
+      if (b.key === 'glow' || b.key === 'enamel') m.userData.giEmissive = [0, 0, 0];
       m.matrixAutoUpdate = false;
       m.updateMatrix();
       group.add(m);
@@ -188,7 +207,12 @@ export function archMaterials(def: LevelDef): Set<string> {
   out.delete('emit');
   out.delete('stain');
   out.delete('glow');
+  out.delete('enamel');
   return out;
 }
 
-addSetProvider((def) => (def.visual?.arch?.length ? setsOf(archMaterials(def)) : []));
+addSetProvider(async (def) => {
+  if (!def.visual?.arch?.length) return [];
+  await solveArchAhead(def);
+  return setsOf(archMaterials(def));
+});

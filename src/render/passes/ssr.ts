@@ -5,7 +5,9 @@
  *           grow from one texel, perspective-correct depth and a bisection refine. Returns the hit radiance
  *           from a mip chain (cone width from roughness × distance).
  *  resolve  plane- and roughness-aware filter (3×3, plus a ring on satin surfaces), then temporal accumulation reprojected through the
- *           VIRTUAL image point (surface + hit distance), so reflections do not swim on the floor.
+ *           VIRTUAL image point (surface + hit distance), so reflections do not swim on the floor. Only old texels of the same
+ *           surface count: a bead or a bar a few pixels wide would otherwise pick up "no reflection" from the wood around it,
+ *           fall back to its probe and flicker between the two.
  *
  * Output is premultiplied by a confidence that falls to 0 at screen edges, for rays that come back to
  * the camera, for hits on back faces, for long rays and above the roughness limit. The composite then
@@ -156,22 +158,68 @@ uniform highp sampler2D tZ;
 uniform highp sampler2D tN;
 uniform sampler2D tHist;
 uniform highp sampler2D tPrevZ;
+uniform highp sampler2D tPrevN;
 uniform vec4 uProj;
 uniform vec4 uHalfMap;
 uniform ivec2 uHalfMax;
-uniform vec2 uUvToHalf;
 uniform vec4 uPrevMap;         // previous frame's uvMap
 uniform mat4 uViewToPrev;      // current view space → previous clip space (no jitter)
 uniform float uBlend;          // weight of the new frame; 1 = no history
+uniform vec2 uRough;           // fade start, end
 
 uniform float uExposure;
 float weightLum(vec3 c) { return 1.0 / (1.0 + scLum(c) * uExposure); }
+
+/** Is n the same face as g (normal N), of the same material? The camera turns a few degrees between two frames at most. */
+float alike(vec4 n, vec4 g, vec3 N) {
+  float d = max(dot(N, scOctDecode(n.xy)), 0.0);
+  d *= d; d *= d;
+  return d * d * step(0.0, n.z) * max(0.0, 1.0 - abs(n.z - g.z) * 5.0) * max(0.0, 1.0 - abs(n.w - g.w) * 4.0);
+}
+
+/** The old result at uv, from the texels that show the same face at about depth z. False: there are none. */
+bool history(vec2 uv, float z, float slack, vec4 g, vec3 N, out vec4 h) {
+  vec2 p = (uv - uPrevMap.zw) / uPrevMap.xy, f = fract(p);
+  ivec2 b = ivec2(floor(p));
+  h = vec4(0.0);
+  float ws = 0.0;
+  for (int i = 0; i < 4; i++) {
+    ivec2 o = ivec2(i & 1, i >> 1), q = b + o;
+    if (any(lessThan(q, ivec2(0))) || any(greaterThan(q, uHalfMax))) continue;
+    vec4 n = texelFetch(tPrevN, q, 0);
+    vec2 k = mix(1.0 - f, f, vec2(o));
+    float w = (k.x * k.y + 1e-3) * step(abs(texelFetch(tPrevZ, q, 0).r - z), slack * (z + 1.5));
+    w *= alike(n, g, N);
+    h += texelFetch(tHist, q, 0) * w;
+    ws += w;
+  }
+  h /= max(ws, 1e-5);
+  return ws > 0.02;
+}
+/** The same from further around. A strip two texels wide often has none right there, but a little further along it does. */
+bool historyNear(vec2 uv, float z, vec4 g, vec3 N, out vec4 h) {
+  ivec2 b = ivec2(round((uv - uPrevMap.zw) / uPrevMap.xy));
+  h = vec4(0.0);
+  float ws = 0.0;
+  for (int i = 0; i < 25; i++) {
+    ivec2 o = ivec2(i % 5 - 2, i / 5 - 2), q = b + o;
+    if (any(lessThan(q, ivec2(0))) || any(greaterThan(q, uHalfMax))) continue;
+    vec4 n = texelFetch(tPrevN, q, 0);
+    float w = alike(n, g, N) / float(1 + o.x * o.x + o.y * o.y);
+    if (w <= 0.0 || abs(texelFetch(tPrevZ, q, 0).r - z) > 0.04 * (z + 1.5)) continue;
+    h += texelFetch(tHist, q, 0) * w;
+    ws += w;
+  }
+  h /= max(ws, 1e-5);
+  return ws > 0.0;
+}
 
 void main() {
   ivec2 px = ivec2(gl_FragCoord.xy);
   oColor = vec4(0.0);
   vec4 g = texelFetch(tN, px, 0);
-  if (g.z < 0.0 || g.w < 0.012) return;
+  // nothing was traced on plaster, carpet and paper: most of a picture costs one fetch here
+  if (g.z < 0.0 || g.w < 0.012 || g.z >= uRough.y) return;
   float z = texelFetch(tZ, px, 0).r;
   vec3 P = scViewPos(vec2(px) * uHalfMap.xy + uHalfMap.zw, z, uProj);
   vec3 N = scOctDecode(g.xy);
@@ -179,7 +227,7 @@ void main() {
   float off = mix(0.12, 1.0, smoothstep(0.02, 0.3, g.z)); // mirrors keep their detail
 
   vec4 sum = vec4(0.0), m1 = vec4(0.0), m2 = vec4(0.0);
-  float wsum = 0.0, hit = 0.0, hsum = 0.0;
+  float wsum = 0.0, hit = 0.0, hsum = 0.0, whit = 0.0, wm = 0.0;
   // dense 3×3 + a ring for blurry surfaces, wider the rougher they are: the edge between "seen on screen" and
   // "taken from the probe" dissolves instead of cutting through the floor. (A 3×3 with gaps would let the finest
   // noise through untouched: neighbours would not share a single sample.)
@@ -207,9 +255,11 @@ void main() {
     float wh = w * c.a;
     hit += texelFetch(tHit, q, 0).r * wh;
     hsum += wh;
+    whit += w * step(1e-4, c.a);
     vec4 t = vec4(c.rgb * uExposure * weightLum(c.rgb), c.a);
-    m1 += t;
-    m2 += t * t;
+    m1 += t * w;
+    m2 += t * t * w;
+    wm += w;
   }
   vec4 cur = wsum > 1e-5 ? sum / wsum : vec4(0.0);
   oColor = cur;
@@ -221,17 +271,25 @@ void main() {
   vec4 pc = uViewToPrev * vec4(Pv, 1.0);
   vec4 ps = uViewToPrev * vec4(P, 1.0);
   if (pc.w <= 0.0 || ps.w <= 0.0) return;
-  vec2 uv = pc.xy / pc.w * 0.5 + 0.5;
+  vec4 hs;
   vec2 us = ps.xy / ps.w * 0.5 + 0.5;
-  if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return;
-  float zp = texelFetch(tPrevZ, clamp(ivec2(us * uUvToHalf), ivec2(0), uHalfMax), 0).r;
-  if (abs(zp - ps.w) > 0.04 * ps.w + 0.06) return;
-  vec2 huv = (uv - uPrevMap.zw) / uPrevMap.xy + 0.5;     // half-texel coordinate of the old grid
-  vec4 hs = textureLod(tHist, huv / vec2(uHalfMax + 1), 0.0);
-  m1 /= float(taps);
-  vec4 sd = sqrt(max(m2 / float(taps) - m1 * m1, vec4(0.0)));
+  if (!history(pc.xy / pc.w * 0.5 + 0.5, ps.w, 0.1, g, N, hs) && !history(us, ps.w, 0.04, g, N, hs) && !historyNear(us, ps.w, g, N, hs)) {
+    // a first sample from a ray or two: a lamp hit by chance must not start as a white spot that lasts for a while
+    if (wm < 3.0) oColor.rgb *= min(1.0, 0.6 / max(scLum(cur.rgb) * uExposure, 1e-4));
+    return;
+  }
+  m1 /= wm;
+  vec4 sd = sqrt(max(m2 / wm - m1 * m1, vec4(0.0)));
   vec4 ht = vec4(hs.rgb * uExposure * weightLum(hs.rgb), hs.a);
-  ht = clamp(ht, m1 - sd * 1.6 - 0.01, m1 + sd * 1.6 + 0.01);
+  // Limit the history to what this frame shows around here. On satin surfaces only gently (a tenth per frame): half of the
+  // rays towards a thin lamp miss it, and a frame full of misses must not wipe out what the last ones found. The same where
+  // few neighbours lie on this surface
+  float loose = max(mix(0.2, 0.9, smoothstep(0.05, 0.25, g.z)), 0.9 * (1.0 - smoothstep(1.0, 3.0, wm)));
+  vec4 ext = sd * 1.6 + 0.01 + loose * abs(ht - m1);
+  ht = clamp(ht, m1 - ext, m1 + ext);
+  // Whether a ray hits is chance; how far a hit counts is not: it fades towards the edge of the screen. The old result must not
+  // carry its confidence along with the wall into that zone, else the reflection stays while walking and goes when one stops
+  if (whit > 0.5) ht *= mix(1.0, min(1.0, (1.1 * hsum / whit + 0.02) / max(ht.a, 1e-4)), 0.5);
   vec3 hc = ht.rgb / (max(1.0 - scLum(ht.rgb), 0.02) * uExposure);
   float wc = uBlend * weightLum(cur.rgb), wo = (1.0 - uBlend) * weightLum(hc);
   oColor = vec4((cur.rgb * wc + hc * wo) / (wc + wo), mix(ht.a, cur.a, uBlend));
@@ -250,6 +308,7 @@ export interface SSRFrame {
   z: THREE.Texture;
   n: THREE.Texture;
   prevZ: THREE.Texture;
+  prevN: THREE.Texture;
   halfColor: THREE.Texture;
   color: THREE.Texture;
   proj: THREE.Vector4;
@@ -283,21 +342,25 @@ export class SSRPass {
       tZ: { value: null as THREE.Texture | null }, tN: { value: null as THREE.Texture | null },
       uProj: { value: new THREE.Vector4() }, uHalfMap: { value: new THREE.Vector4() },
       uHalfMax: { value: new THREE.Vector2() }, uUvToHalf: { value: new THREE.Vector2() }, uExposure: { value: 1 },
+      uRough: { value: new THREE.Vector2(0.35, 0.6) },
     };
     this.traceMat = passMaterial('sc:ssrTrace', TRACE_FRAG, {
       ...shared,
       tColor: { value: null }, tSharp: { value: null }, tNoise: { value: blueNoiseTexture() }, uNoisePhase: { value: new THREE.Vector2() },
       uP: { value: new THREE.Vector2() }, uPj: { value: new THREE.Vector2() },
-      uFar: { value: 400 }, uNear: { value: 0.03 }, uMaxDist: { value: 14 }, uRough: { value: new THREE.Vector2(0.35, 0.6) }, uThickness: { value: 0.12 },
+      uFar: { value: 400 }, uNear: { value: 0.03 }, uMaxDist: { value: 14 }, uThickness: { value: 0.12 },
     }, { STEPS: steps, REFINE: refine });
     this.resolveMat = passMaterial('sc:ssrResolve', RESOLVE_FRAG, {
       ...shared,
-      tTrace: { value: this.trace.textures[0] }, tHit: { value: hit }, tHist: { value: null }, tPrevZ: { value: null },
+      tTrace: { value: this.trace.textures[0] }, tHit: { value: hit }, tHist: { value: null }, tPrevZ: { value: null }, tPrevN: { value: null },
       uPrevMap: { value: new THREE.Vector4() }, uViewToPrev: { value: new THREE.Matrix4() }, uBlend: { value: 1 },
     });
   }
 
   get texture(): THREE.Texture { return this.hist[this.index].texture; }
+  /** From this roughness on there are no traced reflections. */
+  get roughest(): number { return (this.traceMat.uniforms.uRough.value as THREE.Vector2).y; }
+  get materials(): THREE.ShaderMaterial[] { return [this.traceMat, this.resolveMat]; }
 
   configure(s: SSRSettings): void {
     const u = this.traceMat.uniforms;
@@ -334,6 +397,7 @@ export class SSRPass {
     const v = this.resolveMat.uniforms;
     v.tHist.value = this.hist[this.index].texture;
     v.tPrevZ.value = f.prevZ;
+    v.tPrevN.value = f.prevN;
     (v.uPrevMap.value as THREE.Vector4).copy(f.prevHalfMap);
     (v.uViewToPrev.value as THREE.Matrix4).copy(f.viewToPrev);
     v.uBlend.value = f.blend;

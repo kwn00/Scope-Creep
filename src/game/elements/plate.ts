@@ -41,6 +41,8 @@ const LED_HDR = 1.6;
 const POOL_GAIN = 0.9;
 const POOL_ADD = 0.42;
 const POOL_VEIL = 0.62;
+/** Seconds a new state needs to run round the rim. */
+const RUN = 0.46;
 const _col = new THREE.Color();
 
 /**
@@ -80,7 +82,22 @@ export class PlateElement implements GameElement {
   private moving = false;
   private pending = false;
   private pendingSteps = 0;
-  private glow = 0;
+
+  // what is drawn follows what is true with some weight of its own (render() only; none of it is read by the game)
+  /** How far the pad is down in the picture, its speed, and what rests on it and goes along. */
+  private dip = 0;
+  private dipV = 0;
+  private readonly resting: Prop[] = [];
+  /** Seconds since the state changed / since a load came to rest that is not what the plate wants. */
+  private since = 99;
+  private nope = 99;
+  /** Load that has been judged, and for how many steps the present one has been the same. */
+  private judged = 0;
+  private sameLoad = 0;
+  private lastLoad = 0;
+  /** Load on the dial. */
+  private dial = 0;
+  private dialWait = 0;
 
   // visuals
   private readonly pad = new THREE.Group();
@@ -276,11 +293,14 @@ export class PlateElement implements GameElement {
     const img = g.createImageData(c.w, c.h);
     // rolled steel: slow tone drift, darker towards the rim where nobody steps
     const k = [rnd() * 9, rnd() * 9, rnd() * 9];
+    // (waves along x, along y and across: a table each instead of four sines per pixel)
+    const table = (n: number, f: (i: number) => number): Float64Array => Float64Array.from({ length: n }, (_, i) => f(i));
+    const waveX = table(c.w, (x) => Math.sin((x / ppm) * 3.1 + k[0])), waveY = table(c.h, (y) => Math.sin((y / ppm) * 2.3 + k[1]));
+    const across = table(c.w + c.h, (i) => 0.6 * Math.sin((i / ppm) * 5.3 + k[2]));
+    const rimX = table(c.w, (x) => Math.exp(-Math.min(x / ppm, w - x / ppm) / 0.05)), rimY = table(c.h, (y) => Math.exp(-Math.min(y / ppm, d - y / ppm) / 0.05));
     for (let y = 0; y < c.h; y++) for (let x = 0; x < c.w; x++) {
-      const X = x / ppm, Y = y / ppm;
-      const drift = Math.sin(X * 3.1 + k[0]) * Math.sin(Y * 2.3 + k[1]) + 0.6 * Math.sin((X + Y) * 5.3 + k[2]);
-      const edge = Math.min(X, Y, w - X, d - Y);
-      const v = 132 + drift * 5 - 20 * Math.exp(-edge / 0.05);
+      const drift = waveX[x] * waveY[y] + across[x + y];
+      const v = 132 + drift * 5 - 20 * Math.max(rimX[x], rimY[y]);
       const o = (y * c.w + x) * 4;
       img.data[o] = v;
       img.data[o + 1] = v + 2;
@@ -337,6 +357,31 @@ export class PlateElement implements GameElement {
 
   prime(): void {
     this.fill = this.wantedFill();
+    this.judged = this.lastLoad = this.dial = this.total;
+    this.settle();
+  }
+
+  /** Everything that is drawn is where it belongs. */
+  private settle(): void {
+    this.since = this.nope = 99;
+    this.fill = this.wantedFill();
+    this.dip = this.wantedDip();
+    this.dipV = 0;
+    this.dial = this.total;
+  }
+
+  /** Light runs once round the rim, as if the plate had just been switched on. */
+  greet(delay: number): void {
+    if (!this.active) this.hello = -delay;
+  }
+  private hello = 99;
+
+  /** The pad gives a little under any load, and goes all the way down under the right one. */
+  private wantedDip(): number {
+    const d = this.def;
+    if (this.active) return SINK;
+    if (this.total <= 0) return 0;
+    return d.maxMass !== undefined && this.total > d.maxMass ? SINK : 0.35 * SINK * clamp(this.total / Math.max(1e-3, d.minMass), 0, 1);
   }
 
   /** How far the LED line is lit: the share of the load that is there (never quite dark, so it reads as on). */
@@ -376,6 +421,7 @@ export class PlateElement implements GameElement {
    * plate, falling through the sensor or teetering on its edge don't count.
    */
   private restingMass(): number {
+    this.resting.length = 0;
     const cand = this.cand, bot = this.candBottom, top = this.candTop, rad = this.candR, on = this.candOn;
     cand.length = 0; bot.length = 0; top.length = 0; rad.length = 0; on.length = 0;
     this.ctx.world.intersectionsWithShape(this.sensorPos, IDENTITY_ROT, this.sensor, this.onSensor, FLAGS.EXCLUDE_SENSORS, QUERY.sensorProps);
@@ -390,6 +436,7 @@ export class PlateElement implements GameElement {
       if (bot[i] >= padTop - PAD_BELOW && bot[i] <= padTop + PAD_ABOVE) {
         on[i] = true;
         total += cand[i].mass;
+        this.resting.push(cand[i]);
       }
     }
     for (let changed = true; changed;) {
@@ -404,6 +451,7 @@ export class PlateElement implements GameElement {
           if (Math.hypot(pi.x - pj.x, pi.z - pj.z) >= rad[j]) continue;
           on[i] = true;
           total += cand[i].mass;
+          this.resting.push(cand[i]);
           changed = true;
           break;
         }
@@ -435,6 +483,8 @@ export class PlateElement implements GameElement {
       else { this.pending = want; this.pendingSteps = 1; }
       if (this.pendingSteps >= DEBOUNCE_STEPS) {
         this.active = want;
+        this.since = 0;
+        this.nope = 99;
         this.ctx.audio.play(want ? 'plateOn' : 'plateOff');
       }
     } else {
@@ -464,29 +514,93 @@ export class PlateElement implements GameElement {
       this.body.setBodyType(RAPIER.RigidBodyType.Fixed, true);
       this.moving = false;
     }
-    // Rim colour eases with simulation time (so deterministic stepping shows the right state too).
-    this.glow += ((this.active ? 1 : 0) - this.glow) * clamp(dt * 10, 0, 1);
+    // a new load has come to rest and it is not the right one
+    this.sameLoad = Math.abs(total - this.lastLoad) < 1e-6 ? this.sameLoad + 1 : 0;
+    this.lastLoad = total;
+    if (this.sameLoad === 16 && total !== this.judged) {
+      if (total > this.judged + 1e-6 && !this.active) this.nope = 0;
+      this.judged = total;
+    }
+  }
+
+  /** The pad as a spring with a weight on it: it overshoots a little and settles. */
+  private sag(dt: number): void {
+    const to = this.wantedDip();
+    const w = 2 * Math.PI * (this.active ? 6.5 : 8);
+    for (let left = Math.min(dt, 0.1); left > 0; left -= 1 / 240) {
+      const h = Math.min(left, 1 / 240);
+      this.dipV += (w * w * (to - this.dip) - 2 * 0.34 * w * this.dipV) * h;
+      this.dip += this.dipV * h;
+    }
+    this.dip = clamp(this.dip, -0.003, SINK * 1.35);
   }
 
   render(dt: number, time: number): void {
     this.model.ensure();
-    // under a static slab nothing sinks with the pad: it only gives a little
-    this.pad.position.y = this.lift - this.sink * (this.lift ? 0.15 : 1);
-    const f = this.glow;
-    _col.copy(OFF).lerp(ON, f);
-    this.led.material.color.copy(_col).multiplyScalar(LED_HDR);
-    this.led.dash.value = 1 - f;
-    this.fill = dt > 0 ? this.fill + (this.wantedFill() - this.fill) * clamp(dt * 7, 0, 1) : this.wantedFill();
-    this.led.fill.value = this.fill;
+    if (dt > 0) {
+      this.since += dt;
+      this.nope += dt;
+      this.hello += dt;
+      this.sag(dt);
+      this.fill += (this.wantedFill() - this.fill) * clamp(dt * (this.active ? 14 : 7), 0, 1);
+    } else this.settle(); // a still picture shows where everything ends up
+    this.pad.position.y = this.lift - this.dip;
+    // What stands on the pad goes down with it. The body has done `sink` of the way; under a static slab (`lift`) it
+    // does not move at all.
+    const extra = this.dip - (this.lift ? 0 : this.sink);
+    for (const p of this.resting) if (!p.held) p.mesh.position.y -= extra;
+
+    // the new state runs round the rim from the terminal, both ways, and closes on the far side
+    const { led } = this;
+    const run = clamp(this.since / RUN, 0, 1);
+    const e = 1 - (1 - run) ** 1.7;
+    const now = this.active ? ON : OFF, old = this.active ? OFF : ON;
+    led.wipe.value = run < 1 ? -0.02 + 1.04 * e : 2;
+    led.dash.value = this.active ? 0 : 1;
+    led.fromDash.value = 1 - led.dash.value;
+    led.spark.value = run < 1 ? (this.active ? 2.6 : 0.5) * Math.min(1, this.since * 18) : 0;
+    // closed: one flash
+    const flash = this.active && run >= 1 ? 1.5 * Math.exp(-(this.since - RUN) * 7) : 0;
+    // refused: two short dips
+    const no = this.nope < 0.5 ? 0.5 - 0.5 * Math.cos((this.nope / 0.25) * 2 * Math.PI) : 0;
+    const k = LED_HDR * (1 + flash) * (1 - 0.85 * no);
+    led.material.color.copy(now).multiplyScalar(k);
+    led.from.value.copy(old).multiplyScalar(LED_HDR);
+    led.fill.value = this.fill;
+    if (this.hello < 0.9 && run >= 1) {
+      // switched on: dark behind the spark, then all of it
+      const h = clamp(this.hello / 0.55, 0, 1);
+      led.wipe.value = -0.03 + 1.06 * h;
+      led.from.value.multiplyScalar(0).lerp(OFF, 0.12);
+      led.fromDash.value = 1;
+      led.spark.value = h > 0 && h < 1 ? 1.6 : 0;
+      if (h >= 1) led.wipe.value = 2;
+    }
+
+    // its light on the floor: the red goes out, the green comes up behind the spark
+    const f = this.active ? e : 1 - e;
+    if (f < 0.5) _col.copy(OFF).multiplyScalar(1 - 2 * f);
+    else _col.copy(ON).multiplyScalar(2 * f - 1);
     // calling for something to be put on it: the light breathes until the plate is satisfied
     const breath = 1 - (1 - f) * 0.22 * (0.5 + 0.5 * Math.sin(time * 2.6));
-    const on = (0.8 + 0.2 * this.fill) * breath;
-    this.pool.set(_col, POOL_GAIN * on, POOL_ADD * on, POOL_VEIL * on);
+    const on = (0.8 + 0.2 * this.fill) * breath * (1 + 0.9 * flash) * (1 - 0.7 * no);
+    this.pool.set(_col, POOL_GAIN * on, POOL_ADD * on, Math.min(0.85, POOL_VEIL * on) * Math.abs(2 * f - 1));
+    this.turnDial(dt);
     this.drawReadout(false);
+  }
+
+  /** The dial counts up to the load and is there when the plate decides. */
+  private turnDial(dt: number): void {
+    if (dt <= 0) return;
+    const gap = this.total - this.dial;
+    const step = Math.max(Math.abs(gap) * (1 - Math.exp(-dt * 13)), dt * 0.02 * Math.max(10, this.def.minMass));
+    this.dial = Math.abs(gap) <= step ? this.total : this.dial + Math.sign(gap) * step;
+    this.dialWait -= dt;
   }
 
   private shownTotal = NaN;
   private shownActive = false;
+  private shownSettling = false;
   /** The readout's semantic text (`812 / 500 kg` or `48 kg (40–60)`), as rendered on the LCD. */
   readoutText = '';
 
@@ -496,13 +610,20 @@ export class PlateElement implements GameElement {
     // the maximum round up, inside the window clamp to the displayed bounds (no red "400 / 400 kg").
     const lo = Math.ceil(d.minMass - 1e-6);
     const hi = d.maxMass !== undefined ? Math.floor(d.maxMass + 1e-6) : Infinity;
-    const raw = this.total;
-    const t = raw < d.minMass ? Math.min(Math.floor(raw), lo - 1 < 0 ? 0 : lo - 1)
+    const settling = !force && this.dial !== this.total;
+    // no more than 25 new pictures of the dial per second while it runs
+    if (settling && this.dialWait > 0) return;
+    const show = (raw: number): number => (raw < d.minMass ? Math.min(Math.floor(raw), lo - 1 < 0 ? 0 : lo - 1)
       : d.maxMass !== undefined && raw > d.maxMass ? Math.max(Math.ceil(raw), hi + 1)
-      : Math.min(Math.max(Math.round(raw), lo), hi);
-    if (!force && t === this.shownTotal && this.active === this.shownActive) return;
+      : Math.min(Math.max(Math.round(raw), lo), hi));
+    // while it counts the number may lag behind, but never say the opposite of the light
+    let t = show(settling ? this.dial : this.total);
+    if (settling) t = this.active ? clamp(t, lo, hi) : t >= lo && t <= hi ? Math.max(0, lo - 1) : t;
+    if (!force && t === this.shownTotal && this.active === this.shownActive && settling === this.shownSettling) return;
     this.shownTotal = t;
     this.shownActive = this.active;
+    this.shownSettling = settling;
+    this.dialWait = 0.04;
     const text = d.maxMass !== undefined
       ? `${t} kg (${lo}–${hi})`
       : `${t} / ${lo} kg`;
@@ -514,11 +635,13 @@ export class PlateElement implements GameElement {
       lo,
       hi: d.maxMass !== undefined ? hi : null,
       active: this.active,
+      settling,
     });
     this.tex.needsUpdate = true;
   }
 
   dispose(): void {
+    this.resting.length = 0;
     this.model.dispose();
   }
 }

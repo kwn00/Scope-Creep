@@ -10,6 +10,8 @@ export interface Reading {
   lo: number;
   hi: number | null;
   active: boolean;
+  /** The number is still running. */
+  settling?: boolean;
 }
 
 const SEGMENTS: Record<string, string> = {
@@ -69,7 +71,7 @@ export function drawIndicator(c: CanvasRenderingContext2D, W: number, H: number,
   c.fillText('P&P  SCALE-O-MATIC 40', 30 * k, 26 * k);
   c.textAlign = 'right';
   const under = s.value < s.lo;
-  const flags: Array<[string, boolean]> = [['NET', true], ['STABLE', true], ['LOW', !s.active && under], ['HIGH', !s.active && !under], ['OK', s.active]];
+  const flags: Array<[string, boolean]> = [['NET', true], ['STABLE', !s.settling], ['LOW', !s.active && under], ['HIGH', !s.active && !under], ['OK', s.active]];
   let fx = W - 30 * k;
   for (const [t, on] of [...flags].reverse()) {
     c.fillStyle = on ? lit : ghost;

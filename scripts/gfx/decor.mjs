@@ -33,6 +33,9 @@ const ROOT = path.resolve(HERE, '../..');
 const BL = path.join(ROOT, 'tools/blender');
 const CACHE = path.join(ROOT, 'node_modules/.cache/decor');
 const args = process.argv.slice(2);
+/** A misspelt option (or --help) must not start an hour of work. */
+const odd = args.find((a) => a.startsWith('--') && !['check', 'defs', 'dist', 'force', 'jobs', 'kind', 'list', 'python'].includes(a.slice(2)));
+if (odd) { console.error(`unknown option ${odd}: the options are explained at the head of this script`); process.exit(2); }
 const flag = (n) => args.includes(n);
 const opt = (n, d) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : d; };
 const WITH_VALUE = new Set(['--kind', '--dist', '--jobs', '--python', '--defs']);
@@ -42,7 +45,7 @@ const DIST = opt('--dist', null);
 const GFX = DIST ? path.resolve(DIST, 'gfx') : path.join(ROOT, 'public/gfx');
 const OUT = path.join(GFX, 'decor');
 const JOBS = Math.max(1, Number(opt('--jobs', '2')));
-const PY = opt('--python', null) ?? process.env.SCOPE_BPY ?? ['/tmp/claude-0/s/927793823173/scratchpad/bl/venv/bin/python'].find((p) => fs.existsSync(p)) ?? 'python3';
+const PY = opt('--python', null) ?? process.env.SCOPE_BPY ?? 'python3';
 /** Bump when the container layout or the quantisation changes. */
 const FORMAT = 3;
 
@@ -408,6 +411,7 @@ for (const l of levels) {
   if (!fs.existsSync(f) || !fs.readFileSync(f).equals(glb)) atomic(f, glb);
   outFiles.push(f);
   const inst = [...l.need.values()].reduce((s, t) => { const p = tpls.find((x) => x.key === t.key); return p ? [s[0] + p.tris * t.count, s[1] + p.verts * t.count, s[2] + t.count] : s; }, [0, 0, 0]);
+  for (const t of tpls) if (t.tris > 25000) console.log(`  ! ${l.id}: ${t.key} has ${t.tris} triangles, 25000 are allowed (tests/decor-glb.test.ts)`);
   const top = tpls.map((t) => [t.key, t.verts]).sort((a, b) => b[1] - a[1])[0];
   console.log(`${l.id}: ${tpls.length}/${l.need.size} templates, ${mb(glb.length)}${glb.length > 5e6 ? ' (OVER the 5 MB budget)' : ''}, placed ${inst[2]}/${l.items} items = ${(inst[0] / 1000).toFixed(0)}k tris, ${(inst[1] / 1000).toFixed(0)}k vertices${stale ? `, ${stale} stale` : ''}  (heaviest ${top[0]}: ${top[1]} vertices)`);
 }

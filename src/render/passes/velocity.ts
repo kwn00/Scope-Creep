@@ -62,6 +62,8 @@ export class VelocityPass {
     });
   }
 
+  get material(): THREE.ShaderMaterial { return this.mat; }
+
   setSize(w: number, h: number): void { this.target.setSize(w, h); }
 
   private collect(o: THREE.Object3D, out: THREE.Mesh[]): void {

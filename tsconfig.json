@@ -13,7 +13,8 @@
     "resolveJsonModule": true,
     "types": ["vite/client"],
     "useDefineForClassFields": true,
-    "noEmit": true
+    "noEmit": true,
+    "allowImportingTsExtensions": true
   },
   "include": ["src", "tests"]
 }

@@ -105,14 +105,20 @@ export class DustPass {
     this.scene.add(this.points);
   }
 
+  /** With or without a light volume: fixed for a level. */
+  material(volume: boolean): THREE.ShaderMaterial {
+    if (('USE_VOLUME' in this.mat.defines) !== volume) {
+      this.mat.defines = volume ? { USE_VOLUME: 1 } : {};
+      this.mat.needsUpdate = true;
+    }
+    return this.mat;
+  }
+
   render(r: THREE.WebGLRenderer, camera: THREE.PerspectiveCamera, target: THREE.WebGLRenderTarget, f: DustFrame): void {
     const shadow = f.sun.light.shadow?.map?.depthTexture ?? null;
     if (!shadow || shadow.compareFunction == null) return;
     const vol = f.volume;
-    if (('USE_VOLUME' in this.mat.defines) !== !!vol) {
-      this.mat.defines = vol ? { USE_VOLUME: 1 } : {};
-      this.mat.needsUpdate = true;
-    }
+    this.material(!!vol);
     const u = this.mat.uniforms;
     (u.uCam.value as THREE.Vector3).setFromMatrixPosition(camera.matrixWorld);
     camera.getWorldDirection(u.uAhead.value as THREE.Vector3).multiplyScalar(2.6);

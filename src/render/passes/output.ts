@@ -46,12 +46,13 @@ vec3 toSRGB(vec3 c) {
   c = max(c, vec3(0.0));
   return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
 }
-vec3 frameAt(ivec2 p) { return texelFetch(tFrame, clamp(p, ivec2(0), ivec2(uSize) - 1), 0).rgb; }
+/** Exposed colour (the preset's exposure is in the resolved frame already). */
+vec3 frameAt(ivec2 p) { return scResolved(texelFetch(tFrame, clamp(p, ivec2(0), ivec2(uSize) - 1), 0).rgb); }
 
 void main() {
   ivec2 px = ivec2(gl_FragCoord.xy);
   float ev = texelFetch(tExposure, ivec2(0), 0).r;
-  float E = uExposure * exp2(ev);
+  float E = exp2(ev);
 
   // contrast-adaptive sharpening on the exposed, range-compressed frame
   vec3 c = frameAt(px) * E;
@@ -72,12 +73,12 @@ void main() {
     vec2 cd = (vUv - 0.5) * vec2(uSize.x / uSize.y, 1.0);
     float cr = smoothstep(0.55, 1.05, length(cd)) * uLens.z * 2.0;
     vec2 dir = normalize(cd + 1e-5) * cr / uSize;
-    c.r = mix(c.r, textureLod(tFrame, vUv - dir, 0.0).r * E, step(0.01, cr));
-    c.b = mix(c.b, textureLod(tFrame, vUv + dir, 0.0).b * E, step(0.01, cr));
+    c.r = mix(c.r, scResolved(textureLod(tFrame, vUv - dir, 0.0).rgb).r * E, step(0.01, cr));
+    c.b = mix(c.b, scResolved(textureLod(tFrame, vUv + dir, 0.0).rgb).b * E, step(0.01, cr));
   #endif
 
   #ifdef USE_BLOOM
-    vec3 b = textureLod(tBloom, vUv, 0.0).rgb * E;
+    vec3 b = textureLod(tBloom, vUv, 0.0).rgb * (uExposure * E);
     c = c * (1.0 - uLens.y * clamp(lc - 1.0, 0.0, 1.0)) + b * uLens.y;
   #endif
 
@@ -177,6 +178,8 @@ export class OutputPass {
     (u.uNoisePhase.value as THREE.Vector2).copy(i.phase);
     fs.draw(r, this.mat, null);
   }
+
+  get material(): THREE.ShaderMaterial { return this.mat; }
 
   dispose(): void { this.mat.dispose(); }
 }

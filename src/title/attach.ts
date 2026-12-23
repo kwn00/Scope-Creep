@@ -13,13 +13,12 @@ export { TITLE_ID } from './level';
 export const TITLE_MODULE: LevelModule = { level, solution: [] };
 
 /** Like game.loadAsync(level), plus the modelled set. False when another load took over. */
-export async function loadTitle(game: Game): Promise<boolean> {
-  const done = game.loadAsync(level); // builds synchronously, then waits for the shaders
-  const rt = game.runtime;
-  const set = buildTitleSet();
-  if (rt && set) {
-    rt.root.add(set);
-    rt.lighting.bind();
-  }
-  return done;
+export async function loadTitle(game: Game, o: { progress?: (f: number) => void } = {}): Promise<boolean> {
+  return game.loadAsync(level, {
+    ...o,
+    dress: (rt) => {
+      const set = buildTitleSet();
+      if (set) rt.root.add(set);
+    },
+  });
 }

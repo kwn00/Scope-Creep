@@ -339,9 +339,19 @@ const OPEN_PLAN_DECOR: DecorDef[] = [
   ...deskLook(-5.5, -11.4, { variant: 0 }),
   decor('monitor', [-4.9, 0.76, -11.6], { size: [0.6, 0.45, 0.2], rotY: -12, variant: 1 }),
   onFloor('deskClutter', -6.0, -11.3, 0.76, { rotY: -4, variant: 4 }),
+  onFloor('deskLamp', -6.14, -11.66, 0.76, { rotY: 28, variant: 4, color: OCHRE }),
+  againstWall(B, 'w', 'bookshelf', -9.65, { size: [1.35, 0.92, 0.34], variant: 2, blocksPlayer: true }),
+  onFloor('plant', -6.8, -9.2, 0.92, { size: [0.34, 0.46, 0.34], variant: 5 }),
+  onFloor('paperStack', -6.8, -9.95, 0.92, { rotY: 84, variant: 4 }),
+  wallDecor(B, 'w', 'pictureFrame', -10.72, 0.86, { size: [0.36, 0.48, 0.03], variant: 6 }),
   onFloor('trashBin', -6.62, -11.1, 0, { variant: 1 }),
   chairLook(-5.5, -10.4, 'n', 1, 6),
   onFloor('tallPlant', -6.35, -8.3, 0, { size: [1.0, 2.1, 1.0], variant: 1 }),
+  // The aisle side of the long partition: green, a bench under three small pictures (below the glass), green again.
+  onFloor('planter', -3.75, -9.9, 0, { size: [2.3, 0.72, 0.38], rotY: 90, variant: 0, blocksPlayer: true }),
+  onFloor('planter', -3.75, -18.1, 0, { size: [2.3, 0.72, 0.38], rotY: 90, variant: 2, blocksPlayer: true }),
+  onFloor('bench', -3.73, -14.05, 0, { size: [1.9, 0.43, 0.42], rotY: 90, variant: 0, blocksPlayer: true }),
+  ...[-14.72, -14.05, -13.38].map((z, i) => decor('pictureFrame', [-3.945, 0.73, z], { size: [0.36, 0.36, 0.03], rotY: 90, variant: [1, 8, 2][i] })),
   // East desk pod behind its partition: printer and shelving against the north wall.
   fit(partition([3.4, -19.75], [6.9, -19.75]), 'cubicleWall', { variant: 1, color: '#c9785a' }),
   ...deskLook(4.25, -19.2, { variant: 2 }),
@@ -436,6 +446,10 @@ const signTrack = wallTrack(RA, 'n', { from: 0.6, to: 4.4, n: 3, h: 1.3, off: 1.
 const wayTrack = wallTrack(RB, 'n', { from: -3.0, to: 3.0, n: 4, h: 1.5, off: 1.5, drop: 0.5 });
 const bayTrack = wallTrack(RB, 'e', { from: -12.4, to: -8.8, n: 3, h: 1.9, off: 1.7, drop: 0.1 });
 
+/** Beside the beam, onto the aisle side of the long partition. */
+const partitionTrack = { kind: 'track' as const, box: RB.box, from: [-2.2, -19.3] as [number, number], to: [-2.2, -8.7] as [number, number], drop: 0.52, mat: BLACK,
+  aim: [-9.9, -12.7, -15.4, -18.1].map((z): Vec3 => [-3.95, 0.7, z]) };
+
 const RECEPTION_ARCH: ArchDef[] = arch(
   RA.skin({ floor: { name: 'terrazzo', tint: '#cdc5b6' }, walls: { name: 'limewash', tint: SAND }, ceiling: { name: 'smoothCeiling', tint: '#fbf6ee' } }),
   // walnut wraps the corner behind the desk; light falls down it from a slot
@@ -504,7 +518,9 @@ const OPEN_PLAN_ARCH: ArchDef[] = arch(
   // a painted sunrise beside the way in
   RB.paint('s', [-4.6, 0], ([[2.7, 2.15, '#7b2f27'], [2.05, 1.55, OCHRE], [1.45, 1.0, CREAM], [0.9, 0, TEAL]] as const)
     .map(([r, hole, color]) => ({ t: 'circle' as const, x: 0, y: 0, r, hole, arc: [0, 180] as [number, number], color })), { wear: 0 }),
-  wayTrack, bayTrack,
+  // a lamp over each desk of the west row: from the aisle they hang above the partition like a second line of windows
+  RB.pendants('linear', [[-5.5, -10.9], [-5.5, -15.5], [-5.5, -20.0]], { along: 'x', size: 1.7, drop: 1.62, mat: 'paint#c9553c', glow: { color: '#ffe3bd', flux: 26 } }),
+  wayTrack, bayTrack, partitionTrack,
 );
 
 const CEO_ARCH: ArchDef[] = arch(
@@ -542,6 +558,7 @@ const VISUAL: VisualDef = {
     ...spotLights(signTrack, { intensity: 8, angle: 32 }),
     ...spotLights(wayTrack, { intensity: 60, angle: 24, profile: 'scallop' }),
     ...spotLights(bayTrack, { intensity: 20, angle: 30 }),
+    ...spotLights(partitionTrack, { intensity: 210, angle: 30, profile: 'spot', color: '#ffdcae' }),
     // the golden pool on the CEO's coaster
     { kind: 'spot', pos: [0, 3.22, -29.1], dir: [0, -1, -0.16], color: '#ffd08c', intensity: 300, angle: 26, penumbra: 0.5, profile: 'spot', beam: 1 },
     // the mug on the desk, the portrait, the trophies

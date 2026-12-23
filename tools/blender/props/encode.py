@@ -28,6 +28,11 @@ OVERRIDE = {
     'crate.albedo': (2048, 'etc1s', dict(q=200, effort=2, srgb=1)),
     # even colour: the die's numerals are vertex paint, the binder's print is runtime ink
     **{f'{k}.albedo': _SMALL for k in ('die', 'binder')},
+    # Tiling maps of the elements: a texel of 1 mm is enough. Nobody comes closer than 1.5 m to a plate on the floor, nor reads a sign
+    # from less than a metre. (etc1s is a ninth of the size for the paper, but turns its soft folds into blotches in raking light.)
+    'crumple.normal': (512, 'uastc', dict(effort=1, rdo=4.0)),
+    'tread.normal': (512, 'uastc', dict(effort=1, rdo=4.0)),
+    'tread.orm': (512, 'etc1s', dict(q=170, effort=2)),
     **{f'{k}.orm': (512, 'etc1s', dict(q=220, effort=2)) for k in ('die', 'ball', 'binder', 'cone', 'duck')},
 }
 

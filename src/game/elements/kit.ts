@@ -458,7 +458,8 @@ export class Mesher {
   add(slot: string, g: THREE.BufferGeometry, o: { color?: Col; colors?: (i: number) => V3 } = {}): this {
     const a = this.acc(slot);
     const c = lin(o.color ?? '#ffffff');
-    const P = g.getAttribute('position'), N = g.getAttribute('normal'), U = g.getAttribute('uv');
+    // in the 'glow' slot a uv means blinking: a glowing surface made from a plain geometry must not bring one
+    const P = g.getAttribute('position'), N = g.getAttribute('normal'), U = slot === 'glow' ? null : g.getAttribute('uv');
     const base = a.n;
     for (let i = 0; i < P.count; i++) {
       this.vert(a, P.getX(i), P.getY(i), P.getZ(i), N.getX(i), N.getY(i), N.getZ(i), U ? U.getX(i) : 0, U ? U.getY(i) : 0, o.colors ? o.colors(i) : c);

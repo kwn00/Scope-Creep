@@ -406,11 +406,12 @@ export function finishMaterial(finish: Finish, opts: FinishOptions = {}): THREE.
   const tint = f.tint ?? spec.color;
   const scale = f.scale && f.scale > 0 ? f.scale : 1;
   const turn = f.turn === 90;
-  const key = `finish:${f.name}|${tint.toLowerCase()}|${scale.toFixed(3)}|${turn ? 90 : 0}|${opts.vertexColors ? 'v' : ''}`;
+  const matte = f.matte && f.matte > 0 ? f.matte : 1;
+  const key = `finish:${f.name}|${tint.toLowerCase()}|${scale.toFixed(3)}|${turn ? 90 : 0}|${matte.toFixed(2)}|${opts.vertexColors ? 'v' : ''}`;
   const hit = materialCache.get(key);
   if (hit) return hit.mat;
   const mat = new SurfaceMaterial({ vertexColors: opts.vertexColors === true });
-  const e: Entry = { spec: finishSpec(f.name, tint), uvScale: undefined, mat, clones: [], stretch: scale, turn };
+  const e: Entry = { spec: finishSpec(f.name, tint, matte), uvScale: undefined, mat, clones: [], stretch: scale, turn };
   configure(e, TIERS[quality]);
   mat.name = `finish:${f.name}`;
   markShared(mat);
@@ -419,7 +420,7 @@ export function finishMaterial(finish: Finish, opts: FinishOptions = {}): THREE.
 }
 
 /** Everything `configure` needs for a finish in one colour. */
-function finishSpec(name: FinishName, css: string): MaterialSpec {
+function finishSpec(name: FinishName, css: string, matte: number): MaterialSpec {
   const f = FINISHES[name];
   const tint = new THREE.Color(css);
   const surface = f.surface(tint);
@@ -434,7 +435,7 @@ function finishSpec(name: FinishName, css: string): MaterialSpec {
     const [r, g, b] = setInfo(surface.set).mean;
     color.setRGB(color.r / r, color.g / g, color.b / b);
   }
-  return { tile: 1, packed: { surface, params: (t) => ({ ...PLAIN, color, ...f.params?.(t.physical, tint) }) }, bare: true };
+  return { tile: 1, packed: { surface, params: (t) => { const p = { ...PLAIN, color, ...f.params?.(t.physical, tint) }; return matte === 1 ? p : { ...p, roughness: (p.roughness ?? 1) * matte, clearcoat: (p.clearcoat ?? 0) / matte }; } }, bare: true };
 }
 
 /** Texture sets a finish needs: for modules that announce them with `addSetProvider`. */
@@ -698,20 +699,29 @@ export function levelMaterials(def: Pick<LevelDef, 'solids'>): MaterialName[] {
 
 // ───────────────────────────── level preloader ─────────────────────────────
 
-/** Texture sets of the materials and finishes a level uses (elements bring metal, painted trim, hazard stripes). */
+/** Texture sets of materials by name. */
+export function materialTextureSets(names: Iterable<MaterialName>): SetId[] {
+  const out = new Set<SetId>();
+  for (const n of names) {
+    const p = SPECS[n].packed;
+    if (p) for (const id of specSets(p.surface)) if (TIERS[quality].detail || id !== p.surface.detail?.set) out.add(id);
+  }
+  return [...out];
+}
+
+/**
+ * Texture sets of the materials and finishes a level uses (elements bring metal, painted trim, hazard stripes). What the
+ * automatic detail adds (window boards …) it announces itself: game/detail/index.ts.
+ */
 export function levelTextureSets(def: Pick<LevelDef, 'solids'> & { visual?: unknown }): SetId[] {
   const names = new Set<MaterialName>(['metal', 'trim', 'hazard', 'wall']);
   for (const s of def.solids) if (s.visible !== false && SPECS[s.material]) names.add(s.material);
-  if (names.has('skyWindow')) names.add('wood'); // window boards
   const out = new Set<SetId>();
   // whatever names a finish, in solids or in the architecture of `visual`
   const finishes = collectFinishes(def.solids.filter((s) => s.visible !== false).map((s) => s.finish));
   collectFinishes(def.visual, finishes);
   for (const n of finishes) for (const id of finishTextureSets(n)) out.add(id);
-  for (const n of names) {
-    const p = SPECS[n].packed;
-    if (p) for (const id of specSets(p.surface)) if (TIERS[quality].detail || id !== p.surface.detail?.set) out.add(id);
-  }
+  for (const id of materialTextureSets(names)) out.add(id);
   return [...out];
 }
 
@@ -823,7 +833,7 @@ export function applyBoxUVs(geo: THREE.BufferGeometry, size: Vec3, uvScale = 1, 
 // ───────────────────────────── glass ─────────────────────────────
 /**
  * Thin architectural glass: a faintly green dielectric (ior 1.5, near-mirror finish) that reads as a pane of
- * several millimetres:
+ * several millimetres (clear glass scatters next to nothing, so in front of a dark room it stays dark):
  *   - the body tint follows the path through the pane, so it deepens towards grazing angles;
  *   - float glass is never quite flat: reflections swim a little over half a metre;
  *   - wipe marks and hands (0.9 ‥ 1.6 m up) stay invisible straight on and catch the light at grazing angles.
@@ -835,7 +845,7 @@ export function applyBoxUVs(geo: THREE.BufferGeometry, size: Vec3, uvScale = 1, 
 function makeGlass(): THREE.Material {
   const m = new THREE.MeshPhysicalMaterial({
     color: '#bfe0d8',
-    roughness: 0.03,
+    roughness: 0.08, // a lamp or a line of light comes back soft: at a mirror finish the texels of the probe show as steps
     metalness: 0,
     ior: 1.5,
     specularIntensity: 1,
@@ -870,9 +880,9 @@ function makeGlass(): THREE.Material {
 	float scFres = pow( 1.0 - scNV, 4.0 );
 	// path through the pane: 1 / cos of the refracted ray (ior 1.5)
 	float scPath = 1.0 / sqrt( 1.0 - ( 1.0 - scNV * scNV ) / 2.25 );
-	float scA = clamp( 1.0 - pow( 1.0 - diffuseColor.a, scPath * scPath ) + scFres * 0.34 + glSmear * ( 0.018 + 0.16 * scFres ), 0.0, 0.9 );
-	vec3 scSpec = totalSpecular * ( 1.0 + scFres * 1.5 ) + vec3( 0.50, 0.70, 0.66 ) * scFres * 0.12;
-	vec3 scPre = totalDiffuse * scA + scSpec + totalEmissiveRadiance;
+	float scA = clamp( 1.0 - pow( 1.0 - diffuseColor.a, scPath * scPath ) + scFres * 0.22 + glSmear * ( 0.012 + 0.05 * scFres ), 0.0, 0.9 );
+	vec3 scSpec = totalSpecular * ( 1.0 + scFres * 1.5 );
+	vec3 scPre = totalDiffuse * scA * ( 0.3 + 0.25 * glSmear ) + scSpec + totalEmissiveRadiance;
 	float scA2 = clamp( max( scA, dot( scSpec, vec3( 0.2126, 0.7152, 0.0722 ) ) ), scA, 0.96 );
 	vec3 outgoingLight = scPre / scA2;`,
       )

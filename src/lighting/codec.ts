@@ -11,12 +11,14 @@
  *   volume     3-D Lorenzo prediction of the quantised values
  *   vertices   delta to the previous vertex
  *
- * Every integer stream is written as bytes with an escape for large values, then deflated.
+ * Every integer stream is a section of its own, coded by entropy.ts (`n` = number of values). Files from before that have
+ * bytes with an escape for large values, deflated (`raw` = number of bytes); both are read. scripts/gfx/repack.mjs turns the one
+ * into the other without touching a value.
  *
- * File: 'SCB1' · u32 header length · header JSON · sections (raw deflate; offsets relative to the end of
- * the header). Little endian.
+ * File: 'SCB1' · u32 header length · header JSON · sections (offsets relative to the end of the header). Little endian.
  */
 import { deflateSync, inflateSync } from 'three/examples/jsm/libs/fflate.module.js';
+import { decodeValues, encodeValues, type StreamKind } from './entropy.ts';
 
 export const SCB_VERSION = 1;
 
@@ -44,7 +46,10 @@ interface Section {
   name: string;
   off: number;
   len: number;
-  raw: number;
+  /** Deflated bytes: how many when inflated. */
+  raw?: number;
+  /** Coded values: how many. */
+  n?: number;
 }
 
 export interface ScbHeader {
@@ -136,47 +141,41 @@ export function fromHalf(h: number): number {
 
 // ───────────────────────────── integer streams ─────────────────────────────
 
-/** Bytes: value + 128 for |v| ≤ 126; 255 then i16 for the rest. */
-class ByteWriter {
-  buf: Uint8Array;
-  n: number;
-  constructor(cap: number) {
-    this.buf = new Uint8Array(Math.max(16, cap));
-    this.n = 0;
-  }
-  put(v: number): void {
-    if (this.n + 3 > this.buf.length) {
-      const b = new Uint8Array(this.buf.length * 2);
-      b.set(this.buf);
-      this.buf = b;
-    }
-    if (v >= -126 && v <= 126) this.buf[this.n++] = v + 128;
+/** Bytes of older files: value + 128 for |v| ≤ 126; 255 then i16 for the rest. */
+function fromBytes(b: Uint8Array): Int32Array {
+  const out = new Int32Array(b.length);
+  let n = 0;
+  for (let p = 0; p < b.length; ) {
+    const v = b[p++];
+    if (v !== 255) out[n++] = v - 128;
     else {
-      const c = Math.max(-32768, Math.min(32767, v));
-      this.buf[this.n++] = 255;
-      this.buf[this.n++] = c & 255;
-      this.buf[this.n++] = (c >> 8) & 255;
+      out[n++] = ((b[p + 1] << 24) >> 16) | b[p];
+      p += 2;
     }
   }
-  done(): Uint8Array {
-    return this.buf.subarray(0, this.n);
-  }
+  return out.subarray(0, n);
 }
 
-class ByteReader {
-  private readonly b: Uint8Array;
-  private p: number;
-  constructor(b: Uint8Array) {
-    this.b = b;
-    this.p = 0;
+/** Largest magnitude a stream can hold. */
+const limit = (v: number): number => Math.max(-32768, Math.min(32767, v));
+
+/**
+ * How the values of a section hang together (the order of the channels matters: `known` are the ones before it).
+ * lm.* are planes of 8×8 blocks, vt.* differences from vertex to vertex, vo.* errors of a grid predictor.
+ */
+function streamOf(name: string, h: Pick<ScbHeader, 'lightmap' | 'volume'>, known: (name: string) => Int32Array): StreamKind {
+  if (name.startsWith('lm.')) {
+    const half = name !== 'lm.y';
+    const w = half ? (h.lightmap.width + 1) >> 1 : h.lightmap.width;
+    const t = half ? (h.lightmap.height + 1) >> 1 : h.lightmap.height;
+    const across = Math.ceil(w / 8);
+    return { kind: 'plane', across, blocks: across * Math.ceil(t / 8) };
   }
-  get(): number {
-    const v = this.b[this.p++];
-    if (v !== 255) return v - 128;
-    const lo = this.b[this.p++];
-    const hi = this.b[this.p++];
-    return ((hi << 24) >> 16) | lo;
+  if (name.startsWith('vt.')) {
+    const k = Number(name.slice(3));
+    return { kind: 'chain', along: (k === 0 ? [] : k === 1 ? [0] : k === 2 ? [0, 1] : k === 3 ? [0, 1] : k === 4 ? [0, 3] : [3, 4]).map((c) => known(`vt.${c}`)) };
   }
+  return { kind: 'grid', nx: h.volume.dims[0], ny: h.volume.dims[1] };
 }
 
 // ───────────────────────────── DCT planes ─────────────────────────────
@@ -200,7 +199,7 @@ const ZIGZAG = (() => {
 const freqStep = (k: number): number => 1 + FREQ_GAIN * ((k & 7) + (k >> 3));
 
 /** Plane (w×h floats) → quantised, frequency-ordered coefficient stream. */
-function encodePlane(p: Float32Array, w: number, h: number, q: number): Uint8Array {
+function encodePlane(p: Float32Array, w: number, h: number, q: number): Int32Array {
   const bw = Math.ceil(w / 8);
   const bh = Math.ceil(h / 8);
   const n = bw * bh;
@@ -224,7 +223,8 @@ function encodePlane(p: Float32Array, w: number, h: number, q: number): Uint8Arr
       coef[b * 64 + k] = k === 0 ? Math.round(t) : Math.sign(t) * Math.floor(Math.abs(t) + 0.42);
     }
   }
-  const out = new ByteWriter(n * 12);
+  const out = new Int32Array(n * 64);
+  let o = 0;
   for (const k of ZIGZAG) for (let b = 0; b < n; b++) {
     let v = coef[b * 64 + k];
     if (k === 0) {
@@ -234,22 +234,22 @@ function encodePlane(p: Float32Array, w: number, h: number, q: number): Uint8Arr
       const ul = x > 0 && b >= bw ? coef[(b - bw - 1) * 64] : 0;
       v -= x > 0 && b >= bw ? median(left, up, left + up - ul) : x > 0 ? left : up;
     }
-    out.put(v);
+    out[o++] = limit(v);
   }
-  return out.done();
+  return out;
 }
 
 function median(a: number, b: number, c: number): number {
   return Math.max(Math.min(a, b), Math.min(Math.max(a, b), c));
 }
 
-function decodePlane(bytes: Uint8Array, w: number, h: number, q: number): Float32Array {
+function decodePlane(values: Int32Array, w: number, h: number, q: number): Float32Array {
   const bw = Math.ceil(w / 8);
   const bh = Math.ceil(h / 8);
   const n = bw * bh;
   const coef = new Float32Array(n * 64);
   const rows = new Uint8Array(n); // bit v: row v has a non-zero coefficient
-  const rd = new ByteReader(bytes);
+  let at = 0;
   const dc = new Int32Array(n);
   for (const k of ZIGZAG) {
     const st = q * freqStep(k);
@@ -259,13 +259,13 @@ function decodePlane(bytes: Uint8Array, w: number, h: number, q: number): Float3
         const left = x > 0 ? dc[b - 1] : 0;
         const up = b >= bw ? dc[b - bw] : 0;
         const ul = x > 0 && b >= bw ? dc[b - bw - 1] : 0;
-        dc[b] = rd.get() + (x > 0 && b >= bw ? median(left, up, left + up - ul) : x > 0 ? left : up);
+        dc[b] = values[at++] + (x > 0 && b >= bw ? median(left, up, left + up - ul) : x > 0 ? left : up);
         coef[b * 64] = dc[b] * st;
       }
     } else {
       const bit = 1 << (k >> 3);
       for (let b = 0; b < n; b++) {
-        const v = rd.get();
+        const v = values[at++];
         if (v !== 0) {
           coef[b * 64 + k] = v * st;
           rows[b] |= bit;
@@ -461,8 +461,8 @@ function percentile(sorted: Float32Array, p: number): number {
 export function encodeScb(src: ScbSource): Uint8Array {
   const { width: w, height: h } = src.lightmap;
   const n = w * h;
-  const chunks: Array<{ name: string; raw: Uint8Array }> = [];
-  const add = (name: string, raw: Uint8Array): void => void chunks.push({ name, raw: raw.slice() });
+  const chunks: Array<{ name: string; values: Int32Array }> = [];
+  const add = (name: string, values: Int32Array): void => void chunks.push({ name, values });
 
   // lightmap
   const valid = src.lmValid;
@@ -481,14 +481,14 @@ export function encodeScb(src: ScbSource): Uint8Array {
   const vt = split(src.vtxL0, src.vtxL1, src.vertexCount);
   vt.forEach((p, k) => {
     const q = k === 0 ? Q_VTX.y : k < 3 ? Q_VTX.c : Q_VTX.d;
-    const out = new ByteWriter(p.length);
+    const out = new Int32Array(p.length);
     let prev = 0;
     for (let i = 0; i < p.length; i++) {
       const v = Math.round(p[i] / q);
-      out.put(v - prev);
+      out[i] = limit(v - prev);
       prev = v;
     }
-    add(`vt.${k}`, out.done());
+    add(`vt.${k}`, out);
   });
 
   // volume
@@ -499,23 +499,14 @@ export function encodeScb(src: ScbSource): Uint8Array {
   vo.forEach((p, k) => {
     const q = k === 0 ? Q_VOL.y : k < 3 ? Q_VOL.c : Q_VOL.d;
     const v = Int32Array.from(p, (x) => Math.round(x / q));
-    const out = new ByteWriter(vn);
-    for (let i = 0; i < vn; i++) out.put(v[i] - lorenzo(v, i, nx, ny));
-    add(`vo.${k}`, out.done());
+    const out = new Int32Array(vn);
+    for (let i = 0; i < vn; i++) out[i] = limit(v[i] - lorenzo(v, i, nx, ny));
+    add(`vo.${k}`, out);
   });
 
   const sorted = Float32Array.from(lums).sort();
   let mean = 0;
   for (const l of lums) mean += l;
-  const sections: Section[] = [];
-  const packed: Uint8Array[] = [];
-  let off = 0;
-  for (const c of chunks) {
-    const z = deflateSync(c.raw, { level: 9 });
-    sections.push({ name: c.name, off, len: z.length, raw: c.raw.length });
-    packed.push(z);
-    off += z.length;
-  }
   const r4 = (v: number): number => Number(v.toPrecision(4));
   const header: ScbHeader = {
     version: SCB_VERSION,
@@ -529,8 +520,24 @@ export function encodeScb(src: ScbSource): Uint8Array {
       p05: r4(percentile(sorted, 0.05)), p25: r4(percentile(sorted, 0.25)), p50: r4(percentile(sorted, 0.5)),
       p75: r4(percentile(sorted, 0.75)), p95: r4(percentile(sorted, 0.95)), p99: r4(percentile(sorted, 0.99)),
     },
-    sections,
+    sections: [],
   };
+  return write(header, chunks);
+}
+
+/** Header and coded sections → file. */
+function write(header: ScbHeader, streams: ReadonlyArray<{ name: string; values: Int32Array }>): Uint8Array {
+  const known = new Map(streams.map((s) => [s.name, s.values]));
+  const packed: Uint8Array[] = [];
+  const sections: Section[] = [];
+  let off = 0;
+  for (const { name, values } of streams) {
+    const z = encodeValues(values, streamOf(name, header, (k) => known.get(k)!));
+    sections.push({ name, off, len: z.length, n: values.length });
+    packed.push(z);
+    off += z.length;
+  }
+  header.sections = sections;
   const head = new TextEncoder().encode(JSON.stringify(header));
   const zhead = deflateSync(head, { level: 9 });
   const file = new Uint8Array(12 + zhead.length + off);
@@ -606,13 +613,33 @@ export function readScbHeader(file: Uint8Array): { header: ScbHeader; body: numb
   return { header, body: 12 + zlen };
 }
 
-export function decodeScb(file: Uint8Array): ScbData {
+/** The integer streams of a file, whichever way they were written. */
+function streams(file: Uint8Array): { header: ScbHeader; section(name: string): Int32Array } {
   const { header, body } = readScbHeader(file);
-  const section = (name: string): Uint8Array => {
+  const done = new Map<string, Int32Array>();
+  const section = (name: string): Int32Array => {
+    let v = done.get(name);
+    if (v) return v;
     const s = header.sections.find((x) => x.name === name);
     if (!s) throw new Error(`.scb: section ${name} missing`);
-    return inflateSync(file.subarray(body + s.off, body + s.off + s.len), { out: new Uint8Array(s.raw) });
+    if (body + s.off + s.len > file.length) throw new Error('.scb: file is cut off');
+    const data = file.subarray(body + s.off, body + s.off + s.len);
+    v = s.n !== undefined ? decodeValues(data, s.n, streamOf(name, header, section)) : fromBytes(inflateSync(data, { out: new Uint8Array(s.raw ?? 0) }));
+    done.set(name, v);
+    return v;
   };
+  return { header, section };
+}
+
+/** The same light in the current form of the file; null when it has it already. */
+export function recodeScb(file: Uint8Array): Uint8Array | null {
+  const { header, section } = streams(file);
+  if (header.sections.every((s) => s.n !== undefined)) return null;
+  return write({ ...header }, header.sections.map((s) => ({ name: s.name, values: section(s.name) })));
+}
+
+export function decodeScb(file: Uint8Array): ScbData {
+  const { header, section } = streams(file);
   // exp2 table for the log-luminance range
   const LUT = 4096;
   const span = LOG_MAX + 1 - LOG_MIN;
@@ -658,10 +685,10 @@ export function decodeScb(file: Uint8Array): ScbData {
   const vtx0 = new Uint16Array(nv * 4);
   const vtx1 = new Int8Array(nv * 4);
   {
-    const rd = [0, 1, 2, 3, 4, 5].map((k) => new ByteReader(section(`vt.${k}`)));
+    const rd = [0, 1, 2, 3, 4, 5].map((k) => section(`vt.${k}`));
     const v = [0, 0, 0, 0, 0, 0];
     for (let i = 0; i < nv; i++) {
-      for (let k = 0; k < 6; k++) v[k] += rd[k].get();
+      for (let k = 0; k < 6; k++) v[k] += rd[k][i];
       const r = Math.max(0, v[1] * Q_VTX.c);
       const b = Math.max(0, v[2] * Q_VTX.c);
       const g = Math.max(0, 1 - r - b);
@@ -682,9 +709,9 @@ export function decodeScb(file: Uint8Array): ScbData {
   const vol1 = new Uint8Array(vn * 4);
   {
     const pl = [0, 1, 2, 3, 4, 5].map((k) => {
-      const rd = new ByteReader(section(`vo.${k}`));
+      const e = section(`vo.${k}`);
       const v = new Int32Array(vn);
-      for (let i = 0; i < vn; i++) v[i] = rd.get() + lorenzo(v, i, nx, ny);
+      for (let i = 0; i < vn; i++) v[i] = e[i] + lorenzo(v, i, nx, ny);
       return v;
     });
     for (let i = 0; i < vn; i++) {

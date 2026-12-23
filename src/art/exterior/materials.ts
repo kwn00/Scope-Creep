@@ -163,13 +163,25 @@ void facade(out vec3 alb, out float rough, out float metal, out vec3 emis, out f
       float edge = min(hs.x - abs(lp.x), hs.y - abs(lp.z));
     #endif
     float rt = vFMisc.y;
-    vec3 roof = rt < 0.5 ? vec3(0.36, 0.35, 0.33) : rt < 1.5 ? vec3(0.13, 0.14, 0.15) : rt < 2.5 ? vec3(0.1, 0.17, 0.065) : vec3(0.2, 0.21, 0.22);
+    vec3 roof = rt < 0.5 ? vec3(0.21, 0.2, 0.185) : rt < 1.5 ? vec3(0.085, 0.09, 0.1) : rt < 2.5 ? vec3(0.075, 0.125, 0.05) : vec3(0.13, 0.14, 0.15);
+    // no two roofs of a street are the same: brick dust, bitumen, faded coatings
+    vec3 kind = 0.5 + 0.5 * cos(6.2831853 * (fract(seed * 5.31) + vec3(0.0, 0.1, 0.24)));
+    if (rt < 1.5) roof *= mix(vec3(0.82, 0.86, 0.95), vec3(1.3, 1.08, 0.9), kind) * (0.75 + 0.6 * fract(seed * 17.7));
     float rn = cNoise(lp.xz * 0.45 + seed * 7.0);
-    roof *= 0.8 + 0.4 * rn;
-    // membrane seams / paver grid
+    roof *= 0.72 + 0.56 * rn;
     vec2 fwR = fwidth(lp.xz);
-    float seam = max(lineF(abs(fract(lp.x / 3.0) - 0.5) * 3.0, 0.06, fwR.x * 1.5), lineF(abs(fract(lp.z / 3.0) - 0.5) * 3.0, 0.06, fwR.y * 1.5));
-    roof *= 1.0 - seam * (rt < 1.5 ? 0.12 : 0.0);
+    float flat_ = 1.0 - smoothstep(0.4, 1.4, max(fwR.x, fwR.y));
+    if (rt < 1.5) {
+      // sheets of membrane, mended here and there, a paved way across, dark where the water stands
+      vec2 sheet = floor(lp.xz / vec2(6.0, 3.0));
+      roof *= 1.0 + (0.34 * cHash(sheet + seed * 41.0) - 0.17) * flat_;
+      roof *= 1.0 - 0.3 * smoothstep(0.55, 0.8, cNoise(lp.xz * 0.12 + seed * 19.0));
+      float way = lineF(abs(lp.x - hs.x * (0.8 * fract(seed * 9.1) - 0.4)), 1.2, fwR.x) * step(2.0, edge);
+      roof = mix(roof, vec3(0.3, 0.29, 0.27) * (0.85 + 0.3 * cHash(floor(lp.xz / 0.6))), way * 0.8);
+    }
+    // membrane seams / paver grid
+    float seam = max(lineF(abs(fract(lp.x / 3.0) - 0.5) * 3.0, 0.08, fwR.x * 1.5), lineF(abs(fract(lp.z / 3.0) - 0.5) * 3.0, 0.08, fwR.y * 1.5));
+    roof *= 1.0 - seam * (rt < 1.5 ? 0.3 : 0.0);
     if (rt > 2.5) {
       // helipad: ring + H, safety-yellow on dark
       float r = length(lp.xz);
@@ -182,8 +194,17 @@ void facade(out vec3 alb, out float rough, out float metal, out vec3 emis, out f
       roof = mix(roof, vec3(0.75, 0.6, 0.12), mark * (1.0 - step(R * 1.2, r) * (1.0 - ring)));
     }
     float par = 1.0 - smoothstep(0.5, 0.7, edge);
-    alb = mix(roof, wall * 0.92, par);
-    ao = mix(0.62, 1.0, smoothstep(0.6, 3.5, edge));
+    alb = mix(roof, wall * 0.62, par);
+    ao = mix(mix(0.4, 1.0, smoothstep(0.6, 3.5, edge)), 1.0, par);
+    // the parapet, a metre and a bit, throws its shadow onto the roof behind it
+    vec3 ts = cityLocal(uSunDir);
+    #ifdef FACADE_CYL
+      float way2 = edge;
+    #else
+      vec2 dw = (hs - 0.6 - sign(ts.xz) * lp.xz) / max(abs(ts.xz), vec2(1e-3));
+      float way2 = min(dw.x, dw.y);
+    #endif
+    sun = mix(smoothstep(0.9, 1.15, way2 * max(ts.y, 0.02) / 1.1), 1.0, par);
     rough = 0.92;
     metal = 0.0;
     return;

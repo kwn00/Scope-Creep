@@ -243,6 +243,12 @@ void main() {
 }`;
 
 let cloudMap: { rt: THREE.WebGLRenderTarget; renderer: THREE.WebGLRenderer } | null = null;
+/** Drop the cloud map (its GPU context is gone). */
+export function forgetCloudTexture(): void {
+  cloudMap?.rt.dispose();
+  cloudMap = null;
+}
+
 /** 1024² tiling cloud field: r = coverage noise, g = billows. Rendered once per renderer (5 ms). */
 export function cloudTexture(renderer: THREE.WebGLRenderer): THREE.Texture {
   if (cloudMap && cloudMap.renderer === renderer) return cloudMap.rt.texture;
@@ -322,17 +328,21 @@ vec4 cumulus(vec3 d, vec3 sky) {
 }
 #endif
 
+/** 1 / distance from the eye to what outside() found; 0 = sky. */
+float outsideNear = 0.0;
+
 vec3 outside(vec3 from, vec3 V) {
   #ifdef EXT_LIVE
     vec3 P = from - uEye;
     vec3 d = V;
+    float t = 0.0;
     float w = textureCube(uDist, vec3(uFlipX * d.x, d.yz)).r;
     // walk to the surface that is really seen from here: intersect the ray with the sphere of the current distance
     float pd = dot(P, V), pp = dot(P, P);
     for (int i = 0; i < 4; i++) {
       if (w <= 0.0) { d = V; w = textureCube(uDist, vec3(uFlipX * V.x, V.yz)).r; break; }
       float r = max(1.0 / w, 12.0);
-      float t = -pd + sqrt(max(pd * pd - pp + r * r, 0.0));
+      t = -pd + sqrt(max(pd * pd - pp + r * r, 0.0));
       d = normalize(P + V * t);
       w = textureCube(uDist, vec3(uFlipX * d.x, d.yz)).r;
     }
@@ -340,10 +350,22 @@ vec3 outside(vec3 from, vec3 V) {
     if (w <= 0.0) {
       vec4 c = cumulus(V, col);
       col = mix(col, c.rgb, c.a);
-    }
+    } else outsideNear = t > 0.0 ? 1.0 / t : 0.0;
     return col;
   #else
     return textureCube(uCube, vec3(uFlipX * V.x, V.yz)).rgb;
   #endif
 }
+
+/**
+ * For the temporal filter: the depth of what is seen, not of the pane it is painted on. Next to the flag (z = -2) goes
+ * 1 / view depth. V = unit vector from the eye.
+ */
+#ifdef SC_GBUFFER
+void outsideMotion(vec3 V) {
+  sc_gNormal.xz = vec2(outsideNear / max(-dot(V, vec3(viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2])), 0.05), -2.0);
+}
+#else
+void outsideMotion(vec3 V) {}
+#endif
 `;
