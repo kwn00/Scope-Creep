@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { slotMaterial, slotTextureSets, type DecorSlot } from '../art/decor/materials';
 import { addSetProvider } from '../art/materials';
-import { hasAsset, loadBinary, registerPreloader } from '../assets';
+import { hasAsset, loadBinary, registerPreloader, wasUndelivered } from '../assets';
 import { TITLE_ID } from './level';
 
 const FILE = 'decor/sc-title.set.gz';
@@ -77,6 +77,7 @@ function load(): Promise<void> {
   return (pending ??= (async () => {
     const file = hasAsset(FILE) ? await loadBinary(FILE) : null;
     if (file) parts = await parseSet(file);
+    else if (wasUndelivered(FILE)) pending = null; // the network's fault: the next visit to the title tries again
   })().catch((err) => {
     console.warn('[title] set not available', err);
   }));

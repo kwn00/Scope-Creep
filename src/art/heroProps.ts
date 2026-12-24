@@ -17,7 +17,7 @@
  * procedural meshes.
  */
 import * as THREE from 'three';
-import { hasAsset, loadGltf, loadKtx2, loadManifest, registerPreloader } from '../assets';
+import { hasAsset, loadGltf, loadKtx2, loadManifest, registerPreloader, wasUndelivered } from '../assets';
 import type { LevelDef, PropKind, Quality } from '../types';
 import { shared } from './geom';
 
@@ -471,6 +471,7 @@ async function loadDetail(name: string): Promise<void> {
   details.set(name, null);
   const t = await loadKtx2(`props/detail-${name}.ktx2`);
   if (t) details.set(name, setup(t, true));
+  else if (wasUndelivered(`props/detail-${name}.ktx2`)) details.delete(name);
 }
 
 async function loadHero(kind: PropKind): Promise<void> {
@@ -520,7 +521,10 @@ export async function loadHeroes(kinds: Iterable<PropKind>): Promise<void> {
     [...new Set(kinds)].map((k) => {
       let p = pending.get(k);
       if (!p) {
-        p = loadHero(k).catch((err) => console.warn(`[props] ${k}: using the procedural model`, err));
+        p = loadHero(k).catch((err) => console.warn(`[props] ${k}: using the procedural model`, err)).then(() => {
+          // the network's fault: ask again with the next level
+          if (!assets.has(k) && ['glb', 'albedo.ktx2'].some((f) => wasUndelivered(`props/${k}.${f}`))) pending.delete(k);
+        });
         pending.set(k, p);
       }
       return p;

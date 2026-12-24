@@ -7,7 +7,7 @@
  * materials keep the procedural maps.
  */
 import * as THREE from 'three';
-import { hasAsset, loadKtx2, loadManifest } from '../../assets';
+import { hasAsset, loadKtx2, loadManifest, wasUndelivered } from '../../assets';
 import table from '../../../tools/textures/sets.json';
 
 export type SetId = keyof typeof table;
@@ -68,6 +68,8 @@ interface Loaded {
 const loaded = new Map<SetId, Loaded>();
 const pending = new Map<SetId, Promise<boolean>>();
 const missing = new Set<SetId>();
+/** Missing only because of the network: the next one who asks tries again. */
+const retry = new Set<SetId>();
 const listeners = new Set<(id: SetId) => void>();
 
 /** Called when a set becomes usable, or turns out to be missing: owners rebind their materials. */
@@ -97,6 +99,7 @@ export function requestSet(id: SetId): Promise<boolean> {
     p = (async () => {
       await loadManifest();
       let ok = false;
+      if (retry.delete(id)) missing.delete(id);
       if (available(id) && !missing.has(id)) {
         const { maps, share } = setInfo(id);
         const [tex, base] = await Promise.all([Promise.all(maps.map((m) => loadKtx2(file(id, m)))), share ? requestSet(share) : true]);
@@ -107,7 +110,11 @@ export function requestSet(id: SetId): Promise<boolean> {
           ok = true;
         }
       }
-      if (!ok) missing.add(id);
+      if (!ok) {
+        missing.add(id);
+        const { maps, share } = setInfo(id);
+        if (maps.some((m) => wasUndelivered(file(id, m))) || (share && retry.has(share))) retry.add(id);
+      }
       pending.delete(id);
       for (const fn of listeners) fn(id);
       return ok;
@@ -222,4 +229,5 @@ export function resetLibrary(): void {
   loaded.clear();
   pending.clear();
   missing.clear();
+  retry.clear();
 }
