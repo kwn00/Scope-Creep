@@ -293,7 +293,7 @@ body {
   position: absolute;
   inset: auto 0 3.9rem;
   display: grid;
-  grid-template-columns: repeat(10, minmax(6.6rem, 1fr));
+  grid-template-columns: repeat(10, minmax(6.6rem, 11rem)); /* the text above reserves room for pictures of that size */
   gap: 0.7rem;
   padding: 0.9rem var(--m) 0.4rem;
   overflow-x: auto;
@@ -500,7 +500,7 @@ body {
 .sc-sheet__head { display: flex; align-items: center; justify-content: space-between; padding: 1.7rem 1.5rem 0.9rem 2.2rem; }
 .sc-sheet__head h2 { font: 760 2.1rem/1.1 var(--display); font-stretch: 114%; letter-spacing: -0.02em; }
 .sc-tabs { display: flex; gap: 1.6rem; padding: 0 2.2rem; border-bottom: 1px solid var(--line); }
-.sc-tab { position: relative; padding: 0.55rem 0 0.75rem; font-weight: 600; color: var(--text-2); transition: color 0.16s; }
+.sc-tab { position: relative; min-width: 2.6rem; padding: 0.55rem 0 0.75rem; text-align: center; font-weight: 600; color: var(--text-2); transition: color 0.16s; }
 .sc-tab:hover, .sc-tab[aria-selected='true'] { color: var(--text); }
 .sc-tab[aria-selected='true']::after { content: ''; position: absolute; inset: auto 0 -1px; height: 3px; background: var(--coral); }
 .sc-sheet__body { overflow-y: auto; padding: 0.6rem 2.2rem 1.4rem; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
@@ -623,6 +623,8 @@ body {
 
 .sc-toasts { position: absolute; left: 50%; bottom: 5.4rem; display: grid; justify-items: center; width: min(36rem, 90vw); translate: -50% 0; }
 .sc-toast { position: relative; display: flex; gap: 0.7rem; max-width: 100%; margin-top: 0.55rem; padding: 0.7rem 1.1rem; border-radius: 3px; background: rgba(9, 15, 14, 0.86); font-size: 1.05rem; line-height: 1.42; font-weight: 500; animation: sc-toast 0.36s var(--ease) both; }
+/* In play hints come in under the ticket: the lower middle belongs to the readout of what is in the hands and to the keys. */
+.sc-ui[data-screen='playing'] .sc-toasts { bottom: auto; top: max(7.8rem, 16vh); }
 @keyframes sc-toast { from { opacity: 0; transform: translateY(1rem); } }
 .sc-toast__icon { font-size: 1.2rem; margin-top: 0.12rem; color: var(--brass); }
 .sc-toast--warn .sc-toast__icon { color: var(--warn); }
@@ -645,6 +647,26 @@ body {
   .sc-order__no, .sc-order__fields, .sc-order__keys, .sc-order__foot { margin-top: 0.7rem; }
   .sc-order__note { display: none; }
 }
+/* a phone lying on its side */
+@media (max-height: 430px) {
+  .sc-foot, .sc-lockup__text { display: none; }
+  .sc-top { padding-top: 0.9rem; }
+  .sc-strip { bottom: 0.6rem; }
+  .sc-dir__body { bottom: 11.4rem; }
+  .sc-dir__name { margin: 0.35rem 0 0.25rem; font-size: 2rem; }
+  .sc-dir__obj { font-size: 1rem; line-height: 1.4; }
+  .sc-dir__stats { margin-top: 0.5rem; }
+  .sc-dir__stats dt { font-size: 0.86rem; line-height: 1.3; }
+  .sc-dir__stats dd { font-size: 1.1rem; }
+  .sc-dir__actions { margin-top: 0.7rem; }
+  .sc-dir__actions .sc-btn--quiet { background: rgba(7, 13, 12, 0.6); color: var(--text); }
+  .sc-dir__board { top: 3.6rem; max-height: calc(100vh - 14rem); }
+  .sc-title__main { bottom: 1.6rem; }
+  .sc-done__note { display: none; }
+  .sc-hold { top: min(21vh, 21rem); padding-block: 0.2rem; }
+  .sc-hold__scale { font-size: 1.3rem; }
+  .sc-keys { bottom: 0.7rem; padding-block: 0.35rem; }
+}
 @media (max-aspect-ratio: 5 / 4) {
   /* tall windows: the wordmark takes the upper half, the menu stands below it */
   .sc-title__shade { background: linear-gradient(0deg, rgba(7, 13, 12, 0.9) 0, rgba(7, 13, 12, 0.7) 34%, rgba(7, 13, 12, 0) 56%), linear-gradient(180deg, rgba(7, 13, 12, 0.5) 0, rgba(7, 13, 12, 0) 18%); }
@@ -658,6 +680,13 @@ body {
   .sc-screen, .sc-screen.is-leaving, .sc-still { animation-duration: 0.18s !important; transition-duration: 0.2s !important; }
   .sc-doors__leaf, .sc-doors.is-shut .sc-doors__leaf { transform: none; opacity: 0; transition: opacity 0.2s !important; }
   .sc-doors.is-shut .sc-doors__leaf { opacity: 1; }
+}
+@media (prefers-contrast: more) {
+  .sc-hud-ticket, .sc-hud-timer { padding: 0.5rem 0.9rem 0.6rem; border-radius: 3px; background: rgba(9, 15, 14, 0.94); }
+  .sc-hud-ticket { left: 1.1rem; top: 1.1rem; }
+  .sc-hud-timer { right: 1.1rem; top: 1.1rem; }
+  .sc-hold, .sc-keys, .sc-toast:not(.sc-toast--memo) { background: rgba(9, 15, 14, 0.94); }
+  .sc-hud { --shadow: none; }
 }
 @media (forced-colors: active) {
   .sc-menu__item:focus-visible, .sc-tile:focus-visible, .sc-btn:focus-visible { outline: 2px solid Highlight !important; }

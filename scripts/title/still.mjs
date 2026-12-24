@@ -5,7 +5,8 @@
  *
  *   node scripts/title/still.mjs --dist <build> [--png dir]
  *
- *   src/title/still.webp   2240 × 960 (21:9: narrower windows crop the sides like the live camera does), ≤ 190 KB
+ *   src/title/still.webp        2240 × 960 (21:9: narrower windows crop the sides like the live camera does), ≤ 190 KB
+ *   src/title/still-tall.webp   1200 × 2400, for windows below 17:10: they crop top and bottom, again like the live camera, ≤ 190 KB
  *   public/og.jpg          1200 × 630
  */
 import path from 'node:path';
@@ -30,8 +31,10 @@ const shot = async (w, h, t) => {
 };
 const still = await shot(2240, 960, 0);
 write(path.join(ROOT, 'src/title/still.webp'), await webp(browser, still, [2240, 960], 190 * 1024));
+const tall = await shot(1200, 2400, 0);
+write(path.join(ROOT, 'src/title/still-tall.webp'), await webp(browser, tall, [1200, 2400], 190 * 1024));
 const og = await shot(1200, 630, 0);
-if (opt('--png')) { write(path.join(opt('--png'), 'still.png'), still); write(path.join(opt('--png'), 'og-raw.png'), og); }
+if (opt('--png')) { write(path.join(opt('--png'), 'still.png'), still); write(path.join(opt('--png'), 'still-tall.png'), tall); write(path.join(opt('--png'), 'og-raw.png'), og); }
 // the link preview: the aligned word, nothing else needed
 write(path.join(ROOT, 'public/og.jpg'), await webp(browser, og, [1200, 630], 240 * 1024, [0, 0, 1, 1], 'image/jpeg'));
 await browser.close();

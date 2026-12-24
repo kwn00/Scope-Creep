@@ -4,7 +4,7 @@ import type { GraphicsPrefs } from '../graphics';
 
 /** Grain, haze and light shafts live in the look of the level: repeat after every load and every change of tier. */
 export function applyLook(game: Game, p: GraphicsPrefs): void {
-  const g = game.runtime?.env.grade;
+  const g = game.runtime?.env?.grade; // no look yet while a level is being built: applied after the load
   if (!g) return;
   if (p.grain && p.volumetrics) return; // the level's own look, nothing to undo after a load
   game.debugGrade({ grain: p.grain ? g.grain : 0, haze: p.volumetrics ? g.haze : null });
@@ -12,7 +12,7 @@ export function applyLook(game: Game, p: GraphicsPrefs): void {
 
 /** Undo or redo the look at once when an option is switched. */
 export function switchLook(game: Game, p: GraphicsPrefs): void {
-  const g = game.runtime?.env.grade;
+  const g = game.runtime?.env?.grade;
   if (g) game.debugGrade({ grain: p.grain ? g.grain : 0, haze: p.volumetrics ? g.haze : null });
 }
 

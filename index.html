@@ -44,7 +44,8 @@
 
     <!-- First paint: the first frame of the title scene as a picture. The interface takes the image over (src/ui/cover.ts)
          and the live scene fades in over the very same frame. -->
-    <link rel="preload" as="image" href="/src/title/still.webp" type="image/webp" fetchpriority="high" />
+    <link rel="preload" as="image" href="/src/title/still.webp" type="image/webp" fetchpriority="high" media="(min-aspect-ratio: 17/10)" />
+    <link rel="preload" as="image" href="/src/title/still-tall.webp" type="image/webp" fetchpriority="high" media="not all and (min-aspect-ratio: 17/10)" />
     <style>
       html,
       body {
@@ -99,14 +100,17 @@
   <body>
     <div id="app"></div>
     <div id="sc-boot" role="progressbar" aria-label="Loading Scope Creep">
-      <img src="/src/title/still.webp" alt="" decoding="sync" />
+      <picture>
+        <source srcset="/src/title/still.webp" type="image/webp" media="(min-aspect-ratio: 17/10)" />
+        <img src="/src/title/still-tall.webp" alt="" decoding="sync" />
+      </picture>
       <i></i>
     </div>
     <noscript>
       <div class="nojs">
         <div>
           Scope Creep needs JavaScript and WebGL 2 to run. Please enable JavaScript and reload.<br />
-          Scope Creep를 실행하려면 JavaScript와 WebGL 2가 필요해요. JavaScript를 켜고 새로고침해 주세요.
+          Scope Creep을 실행하려면 JavaScript와 WebGL 2가 필요해요. JavaScript를 켜고 새로고침해 주세요.
         </div>
       </div>
     </noscript>
