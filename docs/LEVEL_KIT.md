@@ -354,6 +354,20 @@ One or two hero pieces per room (over 15 k triangles: coat racks, card catalogue
 - **Signs seat themselves** on the solid behind them. On a cladding or on a model with a solid just behind it they sink in: keep 1.5 cm between the two.
 - Paint falls on the lower one of two claddings that lie on top of each other: one cladding per place.
 - Slab and tile rasters of floors start at the origin of the world, not at the wall: inlays that follow the joints use multiples of the slab size.
+- **The goal has no rivals.** One lit sign, one bright place, one warm colour per view points the way. A second neon, a broken screen or a lamp beam
+  beside it costs the player minutes: sc-102 lost its dashboard for that, sc-107 lights the target brighter than the barrier in front of it.
+- **Nobody gets stuck.** Furniture makes slots that the frozen colliders never had: `npx vitest run tests/walkable.test.ts` walks and throws things around in
+  every level and names corners where a player hangs or a small prop is out of reach. Close such a slot with a thing in front of it (`blocksPlayer`)
+  or move the furniture; the test has no list of exceptions any more.
+- **Doors in a cladded wall:** the cladding ends 8 cm beside the opening, the `steel` surround is 5 cm wide unless told otherwise. On a dark cladding the
+  strip between them shows as a white line: `w: 0.085`.
+- **Rectangular `coffers` with a cove** are open below the hidden light: from far off one looks up into the trough. Plant a flat board on every rib
+  (`coffer()` in sc101.ts). Round ones are closed.
+- The lining inside an opening is dark steel whatever finish its reveal has; thin plates cover it (the safe in sc109.ts).
+- A sky window lower than 40 cm gets no casing, bars or tint. The sun comes through it all the same, and glass does not dim it: bars in front of a
+  far wall turn into a row of light beads, one pane into a band.
+- A lamp half a metre in front of a notice burns its letterhead and leaves the last line dark: put the light 1 m out, keep a tenth of it at the lamp.
+- A wall in one flat coat: use a `field`, not `paint`. Paint is for lettering, stripes and signs on top of it.
 - **Landmarks** have ten numbers per level. One number may build different models, told apart by size or proportion (l106.py starts with a table of them). Every
   template has at most 25 000 triangles; decor.mjs says which one has more, also when it comes from the cache.
 - Notices and boards with a strong spot in front: weak and close (8 cd from 2–3 m) or a `rect` washer; a cone of several hundred candela belongs on floors.

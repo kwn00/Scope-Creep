@@ -131,7 +131,7 @@ export class GlassPass {
     });
   }
 
-  /** Find the panes of the current level (after a load; cheap). */
+  /** Find the panes of the current level (after a load; cheap). Etched glass, like that of pictures, stays with its probe. */
   collect(scene: THREE.Object3D): void {
     this.panes.length = 0;
     scene.traverseVisible((o) => {

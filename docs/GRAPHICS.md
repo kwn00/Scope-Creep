@@ -299,6 +299,8 @@ Tools for that (all take `--dist <dir>`; build with `npx vite build --outDir <di
 - `python tools/blender/backfaces.py [kind …]` finds parts of models that are inside out (the engine does not draw them).
 - `node scripts/e2e.mjs [levelId…] --shots [--q low|medium|high|ultra] --dist <dir> --out <dir>` plays the solutions.
 - `npx vitest run tests/gameplay-freeze.test.ts` proves gameplay data is unchanged. Never update its snapshots.
+- `npx vitest run tests/walkable.test.ts` moves a player and small props through every level with its furniture, without pictures: names places where
+  one hangs and corners that swallow a prop.
 - `node scripts/gfx/manifest.mjs [--root <dir>]` must run after any file under `public/gfx` changes (loaders skip
   files that are not in the manifest). The bake, decor, props and textures scripts do it themselves.
 
@@ -567,6 +569,9 @@ Rules that came out of it:
   (`gbuffer.ts`, specular anti-aliasing). Prefer 20 mm and more for polished bars all the same; 6 mm of brass is a pixel at 5 m.
 - **What a window shows** moves at the distance of the buildings, not of the pane: `outsideMotion()` in `exterior/glsl.ts` writes it
   next to the normal. A new kind of painted view must do the same, else it smears when the player walks.
+- **What one looks through** (scope barriers) writes no depth: its lines would move with the wall behind them and leave a row of copies.
+  `userData.motion = sheetMotion(…)` (`passes/velocity.ts`) draws the motion of the sheet where the picture is its own; the rest is marked as
+  "seen through", and the history there never counts for more than the neighbourhood allows. Path `barrier` in `motion.json` measures it.
 - **Displays whose picture changes** (running text, scrolling arrows) get `liveDisplay(material)`, else old and new frames mix for
   half a second.
 - **Lamps that show a state** (door frames, plates, the ring of a beam) get `liveLamp(material, watched)`: while the colour or a watched value

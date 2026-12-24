@@ -330,7 +330,7 @@ DECOR.push(
   wallDecor(H, 'e', 'toolPegboard', -1.45, 1.5, { size: [1.3, 0.98, 0.06], variant: 3 }),
   onFloor('gasCylinders', 3.72, -2.45, 0, { size: [0.5, 1.45, 0.35], rotY: -90, variant: 0, blocksPlayer: true }),
   againstWall(WS, 's', 'landmark', 3.05, { size: [1.3, 2.1, 0.45], variant: 1043, blocksPlayer: true }),
-  onFloor('ladder', -2.9, -0.35, 0, { size: [0.6, 2.4, 0.5], rotY: 0, variant: 2 }),
+  onFloor('ladder', -2.9, -0.25, 0, { size: [0.6, 2.4, 0.5], rotY: 180, variant: 2 }),
   onFloor('handTruck', -3.55, -0.62, 0, { rotY: 62, variant: 0, blocksPlayer: true }),
   // the goods lift; low things that may stand in one's way, close to what already does
   decor('landmark', [1.15, 0, -0.066], { size: [2.84, 3.34, 0.13], rotY: 180, variant: 1044, color: '#a7b2ad' }),

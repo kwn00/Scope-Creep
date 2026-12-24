@@ -581,7 +581,7 @@ function posterModel(o: SignInput, p: Parsed, seed: number): SignModel {
         : [[0, 0], [0, D - 0.004], [0.004, D], [fw * 0.62, D], [fw * 0.7, D - 0.004], [fw * 0.94, D - 0.008], [fw, D - 0.011], [fw, 0.007]], { color, bevel: 0.0062 });
       sheet(k, 'sign:face', w, h, uv, [0.55, 0, 0.12], { z: 0.0075 });
       // glazing: a clear pane whose reflections are the only thing to see of it
-      k.quad('clear', w - fw * 1.6, h - fw * 1.6, [0, 0, 0.0115], { color: '#0c1214' });
+      k.quad('sign:glazing', w - fw * 1.6, h - fw * 1.6, [0, 0, 0.0115], { color: '#0c1214' });
     },
   };
 }
@@ -1147,6 +1147,7 @@ export interface SignMaterials {
 }
 
 let neonMat: THREE.MeshBasicMaterial | null = null;
+let glazingMat: THREE.MeshStandardMaterial | null = null;
 let shadowMat: THREE.MeshBasicMaterial | null = null;
 
 /** Glass tubes full of light: saturated at the rim, paler where the eye looks through more gas. Shared. */
@@ -1175,6 +1176,23 @@ export function neonMaterial(): THREE.MeshBasicMaterial {
   };
   m.customProgramCacheKey = () => 'sign-neon';
   return (neonMat = m);
+}
+
+/**
+ * Picture glass: like clear glass, but etched as frames for museums are. It keeps the soft reflection of the room; the mirror of
+ * render/passes/glass.ts leaves it out (too rough), whose rays find only half of a room from the side: the patches covered the print.
+ */
+function glazingMaterial(): THREE.MeshStandardMaterial {
+  if (glazingMat) return glazingMat;
+  const clear = slotMaterial('clear') as THREE.MeshStandardMaterial;
+  const m = clear.clone();
+  m.onBeforeCompile = clear.onBeforeCompile;
+  m.customProgramCacheKey = clear.customProgramCacheKey;
+  m.roughness = 0.16;
+  m.side = THREE.FrontSide;
+  m.name = 'sign:glazing';
+  m.userData.shared = true;
+  return (glazingMat = m);
 }
 
 function shadowMaterial(): THREE.MeshBasicMaterial {
@@ -1236,7 +1254,7 @@ export function signMaterials(map: THREE.Texture, relief: THREE.Texture | null):
   halo.name = 'sign:halo';
   return {
     use(k) {
-      k.material('sign:face', face, true).material('sign:ink', ink).material('sign:halo', halo).material('sign:neon', neonMaterial()).material('sign:shadow', shadowMaterial());
+      k.material('sign:face', face, true).material('sign:ink', ink).material('sign:halo', halo).material('sign:neon', neonMaterial()).material('sign:shadow', shadowMaterial()).material('sign:glazing', glazingMaterial());
     },
     dispose() {
       face.dispose();
