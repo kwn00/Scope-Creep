@@ -703,7 +703,7 @@ export const level: LevelDef = {
       en: 'Per my last email…',
       ko: '지난번 메일에서 말씀드렸듯이…',
     }, 'label'), pos: [4.2, 3.17, -0.04], finish: 'enamel', tint: '#1f3358' },
-    { ...wallSign(R, 'e', -0.95, 2.0, [1.0, 0.55], { en: '[green]→ NEXT SPRINT', ko: '[green]→ 다음 스프린트' }, 'arrow'), pos: [6.96, 2.0, -0.98] },
+    { ...wallSign(R, 'e', -0.95, 2.0, [1.0, 0.55], { en: '[green]→ NEXT SPRINT', ko: '[green]→ NEXT SPRINT' }, 'arrow'), pos: [6.96, 2.0, -0.98] },
     { type: 'sign', pos: [7.98, 2.4, -0.24], rotY: 180, size: [1.36, 0.98], text: {
       en: 'Alignment achieved.\nNobody got what they asked for,\nso everyone got what they needed.',
       ko: '정렬 완료.\n아무도 원한 걸 받진 못했지만,\n모두 필요한 걸 받았습니다.',

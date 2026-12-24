@@ -898,8 +898,8 @@ const elements: ElementDef[] = [
   // the Board's backdrop: one big neon over the dais so the finale's 10 m wall isn't a blank field
   // (on the north wall, behind where the grown duck ends up — it frames the duck, never blocks it)
   { type: 'sign', pos: [-1.0, DECK + 6.4, -49.9], rotY: 0, size: [7.2, 1.7], text: { en: '[pink]THE BOARD', ko: '[pink]이사회' }, style: 'neon', finish: 'open' },
-  { type: 'sign', pos: [SHAFT.x0 - 0.3, DECK + 5.2, -44], rotY: -90, size: [4.4, 1.1], text: { en: '[amber]NEXT SPRINT', ko: '[amber]다음 스프린트' }, style: 'neon' },
-  { type: 'sign', pos: [(SHAFT.x0 + SHAFT.x1) / 2, DECK + 7.5, SHAFT.z1 + 0.43], rotY: 0, size: [3.4, 0.9], text: { en: '[amber]NEXT SPRINT ↑', ko: '[amber]다음 스프린트 ↑' }, style: 'neon' },
+  { type: 'sign', pos: [SHAFT.x0 - 0.3, DECK + 5.2, -44], rotY: -90, size: [4.4, 1.1], text: { en: '[amber]NEXT SPRINT', ko: '[amber]NEXT SPRINT' }, style: 'neon' },
+  { type: 'sign', pos: [(SHAFT.x0 + SHAFT.x1) / 2, DECK + 7.5, SHAFT.z1 + 0.43], rotY: 0, size: [3.4, 0.9], text: { en: '[amber]NEXT SPRINT ↑', ko: '[amber]NEXT SPRINT ↑' }, style: 'neon' },
   { type: 'sign', pos: [10.95, DECK + 1.7, -45.9], rotY: -90, size: [1.1, 0.9], text: {
     en: 'Congratulations!\nYour reward for finishing\nthe project: a bigger project.',
     ko: '축하합니다!\n프로젝트를 끝낸 보상:\n더 큰 프로젝트.',

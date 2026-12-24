@@ -24,6 +24,7 @@
  */
 import * as THREE from 'three';
 import { Mesher, polyPath, rectPath, type V3 } from '../game/elements/kit';
+import { curly } from '../i18n';
 import type { SignFinish, SignMount, SignStyle, Vec2 } from '../types';
 import { slotMaterial } from './decor/materials';
 import { canvas2d, prng, softRectTexture } from './geom';
@@ -101,7 +102,8 @@ export function parseSign(raw: string, style: SignStyle): Parsed {
     }
     if (arrow === null) arrow = 0;
   }
-  return { text, accent, arrow };
+  // neon is bent from strokes of its own
+  return { text: style === 'neon' ? text : curly(text), accent, arrow };
 }
 
 // ───────────────────────────── measuring ─────────────────────────────
@@ -619,7 +621,7 @@ function plateModel(o: SignInput, p: Parsed, seed: number, fallback: SignFinish,
         paint: (c) => {
           put(c, ink, ink);
           // brush and stencil leave gaps, the wall shows through
-          c.globalCompositeOperation = 'destination-out';
+          c.globalCompositeOperation = 'multiply';
           grain(c, 0, 0, w, h, 0.34);
           const r = prng(seed);
           for (let i = 0; i < 40 * w; i++) { c.globalAlpha = 0.35 * r(); c.beginPath(); c.arc(r() * w, r() * h, 0.002 + 0.006 * r() * r(), 0, TAU); c.fill(); }
@@ -766,8 +768,8 @@ function arrowModel(o: SignInput, p: Parsed, seed: number): SignModel {
   const hasText = p.text.trim().length > 0;
   const pointsLeft = Math.cos(ang) < -0.3;
   interface Lay { ax: number; ay: number; size: number; tx: number; ty: number; tw: number; th: number; side: boolean }
-  const beside = (): Lay => {
-    const size = Math.min(h * 0.62, w * 0.3), margin = s * 0.16;
+  const beside = (k = 1): Lay => {
+    const size = Math.min(h * 0.62, w * 0.3 * k), margin = s * 0.16;
     const tw = Math.max(0.01, w - margin * 2 - size - s * 0.12);
     return { size, ax: pointsLeft ? margin + size / 2 : w - margin - size / 2, ay: h / 2, tx: pointsLeft ? margin + size + s * 0.12 : margin, tw, ty: s * 0.14, th: Math.max(0.01, h - s * 0.28), side: true };
   };
@@ -776,7 +778,7 @@ function arrowModel(o: SignInput, p: Parsed, seed: number): SignModel {
     return { size, ax: w / 2, ay, tx: s * 0.14, tw: Math.max(0.01, w - s * 0.28), ty, th: Math.max(0.01, h - ty - s * 0.15), side: false };
   };
   const font = sans(800);
-  const fitIn = (l: Lay): Block => fit(p.text, { box: [l.tw, l.th], font, max: l.th * 0.75, lead: 1.12 });
+  const fitIn = (l: Lay, maxLines?: number): Block => fit(p.text, { box: [l.tw, l.th], font, max: l.th * 0.75, lead: 1.12, maxLines });
   let lay: Lay = { ax: w / 2, ay: h / 2, size: s * 0.7, tx: 0, ty: 0, tw: 0, th: 0, side: false };
   let T: Block | null = null;
   if (hasText) {
@@ -787,6 +789,12 @@ function arrowModel(o: SignInput, p: Parsed, seed: number): SignModel {
       lay = fitIn(b).size > fitIn(a).size * 1.1 ? b : a;
     }
     T = fitIn(lay);
+    // a list of destinations: one line each, if that costs little size. The arrow gives way
+    const rows = p.text.trim().split('\n').length;
+    if (rows > 1 && T.lines.length > rows) {
+      const slim = beside(0.7), t = fitIn(slim, rows);
+      if (t.lines.length <= rows && t.size > T.size * 0.7) [lay, T] = [slim, t];
+    }
   }
   const draw: Draw = (c, ink, second) => {
     c.save();
@@ -910,28 +918,45 @@ function neonModel(o: SignInput, p: Parsed, seed: number): SignModel {
   });
   const [cr, cg, cb] = new THREE.Color(color).toArray();
 
-  // light on the board / wall behind the tubes
+  // Light on the board / wall behind the tubes. On a wall it goes a little beyond the sign and fades out there: no straight edge.
+  const pad = open ? s * 0.12 : 0;
+  const hw = w + 2 * pad, hh = h + 2 * pad;
   const halo: Sheet = {
-    w, h, px: 512,
+    w: hw, h: hh, px: 512,
     paint: (c) => {
       c.save();
-      c.translate(w / 2, h / 2);
+      c.translate(hw / 2, hh / 2);
       c.scale(1, -1);
       c.lineCap = c.lineJoin = 'round';
       c.globalCompositeOperation = 'lighter';
       c.strokeStyle = '#ffffff';
-      // falloff of a line light at distance z from a plane, as a stack of strokes
-      const n = 14, reach = Math.min(z * 4.2, s * 0.3);
+      // Falloff of a line light at distance z from a plane, as a stack of strokes: each adds what the light gains from its rim to
+      // the next one. It begins at nothing, or the outermost stroke would show as a contour.
+      const n = 26, reach = Math.min(z * 5, s * 0.36);
+      const light = (u: number): number => 1.4 * u ** 2.3;
       for (let i = 0; i < n; i++) {
         const d = reach * ((n - i) / n) ** 1.7;
         c.lineWidth = 2 * d + 2 * rad;
-        c.globalAlpha = 0.045 + 0.02 * i;
-        c.globalAlpha *= 0.55;
+        c.globalAlpha = light((i + 1) / n) - light(i / n);
         for (const t of tubes) {
           c.beginPath();
           t.forEach(([a, b], j) => (j ? c.lineTo(a, b) : c.moveTo(a, b)));
           c.stroke();
         }
+      }
+      c.restore();
+      if (!open) return;
+      c.save();
+      c.globalCompositeOperation = 'multiply';
+      const f = 2 * pad;
+      for (const [x0, y0, x1, y1] of [[0, 0, f, 0], [hw, 0, hw - f, 0], [0, 0, 0, f], [0, hh, 0, hh - f]]) {
+        const g = c.createLinearGradient(x0, y0, x1, y1);
+        for (let i = 0; i <= 6; i++) {
+          const v = Math.round(127.5 * (1 - Math.cos((Math.PI * i) / 6)));
+          g.addColorStop(i / 6, `rgb(${v},${v},${v})`);
+        }
+        c.fillStyle = g;
+        c.fillRect(0, 0, hw, hh);
       }
       c.restore();
     },
@@ -952,7 +977,7 @@ function neonModel(o: SignInput, p: Parsed, seed: number): SignModel {
         });
       }
       // glow on what is behind
-      k.quad('sign:halo', w, h, [0, 0, back + 0.0006], { color: [cr, cg, cb], uv });
+      k.quad('sign:halo', hw, hh, [0, 0, back + 0.0006], { color: [cr, cg, cb], uv });
       const hot: V3 = [cr * NEON_HDR, cg * NEON_HDR, cb * NEON_HDR];
       const dead: V3 = [0.004, 0.004, 0.005];
       for (const t of tubes) {

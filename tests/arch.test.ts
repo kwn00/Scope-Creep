@@ -43,7 +43,7 @@ describe('architecture kit', () => {
     expect(r.warnings).toEqual([]);
     const m = refined(def);
     if ((globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env.ARCH_STATS) console.log(def.id, m, r.stats, `patches ${r.skins.patches.length} overlays ${r.skins.overlays.length}`);
-    expect(m.tris).toBeLessThanOrEqual(60_000);
+    expect(m.tris).toBeLessThanOrEqual(62_500); // a room full of samples; a round lamp alone is about 900
     expect(m.meshes).toBeLessThanOrEqual(14);
   });
 

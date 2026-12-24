@@ -1,6 +1,6 @@
 /** Lamps under a ceiling: pendants, tracks with spots; luminous strips in any surface. */
 import { ArchCtx, vec, type Def } from './ctx';
-import { add, along, arc, at, ball, circle, cross, flat, frame, lathe, moved, mul, norm, NX, NY, NZ, profile, PX, PY, PZ, random, rod, slab, sub, sweep, type Fr, type Pen, type V2, type V3 } from './mesh';
+import { add, along, arc, at, ball, circle, cross, dot, flat, frame, lathe, moved, mul, norm, NX, NY, NZ, profile, PX, PY, PZ, random, rod, slab, sub, sweep, type Fr, type Pen, type V2, type V3 } from './mesh';
 import type { R4 } from './surface';
 
 const X: V3 = [1, 0, 0], Z: V3 = [0, 0, 1];
@@ -95,7 +95,7 @@ function pendant(c: ArchCtx, d: Def<'pendants'>, [px, pz]: readonly [number, num
       const shell: V2[] = arc(0, 0, R, 2, 84, 9, h);
       lathe(body, f, shell, 32, { bevel: 0, smooth: 60 });
       // white enamel a hand's breadth from the bulb: it shines by itself (no light of its own in the bake), or its few vertices show
-      lathe(c.glow({ ...g, look: 1.15 }, 1.15, '#ffe9c6', 'enamel'), f, shell.map(([x, z]): V2 => [Math.max(0, x - 0.006 - 0.012 * (z / h)), z - 0.004 - 0.016 * (z / h)]).reverse(), 32, { bevel: 0, smooth: 60 });
+      lathe(c.glow({ ...g, look: 0.8 }, 0.8, '#ffe9c6', 'enamel'), f, shell.map(([x, z]): V2 => [Math.max(0, x - 0.006 - 0.012 * (z / h)), z - 0.004 - 0.016 * (z / h)]).reverse(), 32, { bevel: 0, smooth: 60 });
       lathe(body, f, [[R - 0.006, 0.004], [R + 0.003, 0], [R + 0.003, 0.012]], 32);
       lathe(body, moved(f, 0, 0, h - 0.004), [[0.045, 0], [0.04, 0.05], [0.018, 0.075], [0, 0.078]], 18);
       ball(c.glow(g, 8, '#ffe0b0'), moved(f, 0, 0, h * 0.45), R * 0.22, 14);
@@ -160,11 +160,21 @@ function pendant(c: ArchCtx, d: Def<'pendants'>, [px, pz]: readonly [number, num
   }
 }
 const xz = (p: V3): [number, number] => [p[0], p[2]];
+const smooth = (x: number): number => { const t = Math.min(1, Math.max(0, x)); return t * t * (3 - 2 * t); };
 
 function globe(c: ArchCtx, body: Pen, cord: Pen, f: Fr, r: number, drop: number, g: { look?: number; color?: string; flux?: number }, flux: number, col: string): void {
   const o = moved(f, 0, 0, r);
-  // darker towards the neck: opal glass around one lamp
-  ball(c.glow(g, 4.2, '#ffe9c9'), o, r, Math.max(14, Math.min(24, Math.round(r * 90))), [-90, 78]);
+  // opal glass around one lamp: the belly shines, towards the neck it gets darker, so that the ball reads as a ball
+  const glass = c.glow(g, 2.8, '#ffe9c9');
+  const { pos, col: tint } = glass.b;
+  const first = pos.length;
+  const n = Math.max(20, Math.min(32, Math.round(r * 170)));
+  lathe(glass, o, arc(0, 0, r, -90, 78, Math.round(n * 0.45)).map(([x, z]): V2 => [Math.max(0, x), z]), n, { bevel: 0, smooth: 60 });
+  for (let i = first; i < pos.length; i += 3) {
+    const h = dot(sub([pos[i], pos[i + 1], pos[i + 2]], o.o), o.w) / r; // −1 at the bottom, 1 at the neck
+    const k = 1.12 - 0.62 * smooth((h + 0.55) / 1.5);
+    for (let j = i; j < i + 3; j++) tint[j] *= k;
+  }
   lathe(body, moved(f, 0, 0, 2 * r - r * 0.06), [[r * 0.3, 0], [r * 0.3, r * 0.12], [r * 0.12, r * 0.3], [0, r * 0.32]], 16);
   rod(cord, at(f, 0, 0, 2 * r + r * 0.2), at(f, 0, 0, drop), 0.0028, 6);
   // six sides, more of it down
