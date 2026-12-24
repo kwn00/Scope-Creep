@@ -621,7 +621,7 @@ function plateModel(o: SignInput, p: Parsed, seed: number, fallback: SignFinish,
         paint: (c) => {
           put(c, ink, ink);
           // brush and stencil leave gaps, the wall shows through
-          c.globalCompositeOperation = 'multiply';
+          c.globalCompositeOperation = 'destination-out';
           grain(c, 0, 0, w, h, 0.34);
           const r = prng(seed);
           for (let i = 0; i < 40 * w; i++) { c.globalAlpha = 0.35 * r(); c.beginPath(); c.arc(r() * w, r() * h, 0.002 + 0.006 * r() * r(), 0, TAU); c.fill(); }
@@ -947,14 +947,11 @@ function neonModel(o: SignInput, p: Parsed, seed: number): SignModel {
       c.restore();
       if (!open) return;
       c.save();
-      c.globalCompositeOperation = 'multiply';
+      c.globalCompositeOperation = 'destination-out'; // the sheet is transparent where there is no light
       const f = 2 * pad;
       for (const [x0, y0, x1, y1] of [[0, 0, f, 0], [hw, 0, hw - f, 0], [0, 0, 0, f], [0, hh, 0, hh - f]]) {
         const g = c.createLinearGradient(x0, y0, x1, y1);
-        for (let i = 0; i <= 6; i++) {
-          const v = Math.round(127.5 * (1 - Math.cos((Math.PI * i) / 6)));
-          g.addColorStop(i / 6, `rgb(${v},${v},${v})`);
-        }
+        for (let i = 0; i <= 6; i++) g.addColorStop(i / 6, `rgba(0,0,0,${(0.5 + 0.5 * Math.cos((Math.PI * i) / 6)).toFixed(3)})`);
         c.fillStyle = g;
         c.fillRect(0, 0, hw, hh);
       }
