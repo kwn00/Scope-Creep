@@ -66,7 +66,10 @@ immutable-cached, so names carry a version query (`?v=<hash>` from `public/gfx/m
 §9 has the numbers of the current build.
 
 `src/assets/index.ts` owns loading: `assetUrl()`, shared `KTX2Loader` / `GLTFLoader`, and a **preloader
-registry**. A module that needs files for a level calls `registerPreloader(name, (def, quality) => Promise)`.
+registry**. Downloads are tried three times. Whoever remembers a failure asks `wasUndelivered(path)` first: the network's fault is forgotten with
+the next level. Baked light and models are compared with the manifest: hosting ignores the version in the address, so a page that was open during an
+update of the site gets files that do not fit its code. It then reloads itself behind the shut lift doors, straight into the same level.
+A module that needs files for a level calls `registerPreloader(name, (def, quality) => Promise)`.
 `Game.prepare(def)` awaits all of them before the synchronous `Game.load(def)`. Preloaders never reject:
 they log and leave the module on its fallback.
 
@@ -104,7 +107,8 @@ from the nearest dynamic props (uniform array, ≤ 8). No extra shadow maps.
 
 **Reflections.** One box-projected prefiltered probe per zone (`visual.zones`, else derived from the
 level bounds), captured after the level is lit, chosen per fragment. Probe specular is multiplied by a
-normalisation term from the local baked `L0`, so dark corners do not reflect a bright room. Screen-space
+normalisation term from the local baked `L0`, so dark corners do not reflect a bright room. The sharp levels of a probe are filtered down
+from the picture (`foot` in `probes.ts`), never sampled: glass and mirrors magnify them, and a tube would come back as a row of dashes. Screen-space
 reflections (high / ultra) refine it on glossy surfaces. The picture of a probe is cut off at the brightness of a lamp before its mipmaps
 are made (`probeCeiling`): one wild texel would otherwise tint a whole room.
 
@@ -225,7 +229,8 @@ multi-draw with one set of uniforms, nearest first. Decor thus costs what is see
 means: closed walls and doors save work, windows between rooms do not, and a piece is never cheaper than its material.
 
 Pieces and levels of detail are worked out in workers (`lod.ts`, `lod.worker.ts`) and remembered in the browser; until they are
-there the mesh is drawn whole. The simplifier locks vertices where two colours meet, small lettering and curved labels, so printed
+there the mesh is drawn whole. Coats of paint are never cut: they write no depth, only the order of their triangles tells which
+is on top. The simplifier locks vertices where two colours meet, small lettering and curved labels, so printed
 things keep their outline.
 
 Texture sets are generated offline (`tools/textures`), 1024² or 2048², KTX2 (UASTC normals, ETC1S or UASTC
@@ -423,8 +428,10 @@ counted from the shaders. That is why the game measures itself:
 - **Resolution.** `quality.ts` sets a budget of drawn pixels (`maxPixels`) and of shown ones (`maxOutput`). TAA fills the second from
   the first, so a dense display gets a sharp picture without paying for all of its pixels.
 - **Governor** (`governor.ts`). Late frames decide that something changes, the GPU time decides what and how far: resolution first
-  (down to 0.6), then reflections, ray-marched haze, fine occlusion. Without a GPU timer most frames have to be late, not just some, and for
-  longer when all was well before: a page that stumbles is not a slow GPU. Each further retreat doubles the wait before the next
+  (down to 0.6), then reflections, ray-marched haze (the closed form that replaces it, also on `medium`, takes its light from the same volume:
+  same colours, no shafts), fine occlusion. Without a GPU timer most frames have to be late, not just some, and for
+  longer when all was well before: a page that stumbles is not a slow GPU. The rate of the display is learned while nothing is drawn (`idle()`): a
+  slow machine on 144 Hz would never show it. Each further retreat doubles the wait before the next
   attempt to go up. Frames of a hidden tab, and the first ones after a pause or a load, do not count.
 
 Traces of `node scripts/gfx/governor.mjs` (made-up machines, one to four minutes each; `--svg` draws them):
@@ -492,7 +499,8 @@ the same steps at once, for a restart. Rules for new code:
 | textures over 2048² | atlases, shadow map and probes shrink to what there is |
 | workers, `KHR_parallel_shader_compile`, `WEBGL_multi_draw`, IndexedDB | meshes stay whole; compiles in slices and waits for a fence; one draw per piece; pieces are worked out on every visit |
 | a desktop GPU | phones and tablets start at `low` or `medium` |
-| the GPU itself (lost context) | play pauses; if it comes back, everything that was drawn once (city, probes, environment, clouds) is drawn again; after 0.7 s a note, after 10 s a button to reload |
+| the GPU itself (lost context) | play pauses; if it comes back, everything that was drawn once (city, probes, environment, clouds) is drawn again; after 0.7 s a note, after 10 s a button to reload. While a level is being built the build starts again behind the doors |
+| an answer from the browser's database or from the workers | goes on without after 2 and 15 seconds |
 
 A new cache of something drawn only once must be added to `forgetDrawn()` in `Game.ts`; a new pass or effect to `warmScene()` in
 `pipeline.ts` or to `materials` of its class, or its shader is built in the middle of play.

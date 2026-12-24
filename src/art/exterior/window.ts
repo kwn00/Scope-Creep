@@ -82,8 +82,9 @@ export function backdropMesh(): THREE.Mesh {
       varying vec3 vDir;
       void main() {
         vDir = position;
-        // far enough for the haze to take it for the distance, on the far plane for the depth test
-        vec4 p = projectionMatrix * vec4(mat3(viewMatrix) * position * 250.0, 1.0);
+        // far enough for the haze and for patchHole() (lighting.ts, 150 m of view depth) even in the corners of a wide lens, on the far plane
+        // for the depth test
+        vec4 p = projectionMatrix * vec4(mat3(viewMatrix) * position * 1000.0, 1.0);
         gl_Position = p.xyww;
       }`,
     fragmentShader: /* glsl */ `

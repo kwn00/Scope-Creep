@@ -71,6 +71,8 @@ export interface ChunkStats {
 }
 
 const LAYER_OFF = 0;
+/** Longest wait for the workers' pieces while a level loads (ms). */
+const PATIENCE = 15000;
 
 /** Plans of the current level: a restart uses them again. */
 const kept = new Map<string, { split: Split; lods: Lods | null }>();
@@ -186,6 +188,10 @@ export class MeshChunks {
       for (const a of [job.position, job.index, job.normal, job.color, job.light]) if (a) work[k].own.push(a.buffer as ArrayBuffer);
     }
     work.forEach((w, k) => this.workers[k].postMessage(w.jobs, w.own));
+    // the level waits for the pieces: not for ever. The workers go on, their pieces take the place of the whole meshes when they come.
+    setTimeout(() => {
+      if (this.toSplit > 0) this.settle();
+    }, PATIENCE);
   }
 
   /** No worker, or it broke: go on without what is missing. */
@@ -445,6 +451,7 @@ function suitable(m: THREE.Mesh): boolean {
   if ((m as THREE.SkinnedMesh).isSkinnedMesh || (m as THREE.InstancedMesh).isInstancedMesh || g.morphAttributes.position) return false;
   if (g.drawRange.start !== 0 || g.drawRange.count !== Infinity) return false;
   if (m.material.transparent) return false; // blended surfaces are sorted by object
+  if (!m.material.depthWrite) return false; // coats of paint: only the order of their triangles says what is on top
   if (Object.prototype.hasOwnProperty.call(m, 'onBeforeRender')) return false;
   return g.index.count / 3 >= MIN_TRIS && (g.getAttribute('position') as THREE.BufferAttribute).array instanceof Float32Array;
 }

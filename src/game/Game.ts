@@ -29,7 +29,7 @@ import { LevelLighting } from '../lighting/level';
 import { GI } from '../lighting/shader';
 import { lodReady } from '../render/chunks';
 import { Occlusion } from '../render/occlusion';
-import { run, runInSlices, type Steps } from '../render/slices';
+import { run, runInSlices, turn, type Steps } from '../render/slices';
 import { bufferSteps, compileSteps, firstUseSteps, gpuDone, linked } from '../render/warm';
 import { DirectView, GpuTimer, QualityGovernor, RenderPipeline, gpuName, installGBuffer, qualityProfile, supportsHdr, timeFrame, type FrameInfo, type GovernorState, type GradeParams, type Measurement, type PipelineStats } from '../render';
 
@@ -46,6 +46,12 @@ export interface GameEvents {
   onPauseRequest?(): void;
   /** The GPU was taken away (true), or is back and everything is drawn again (false). */
   onContextLost?(lost: boolean): void;
+}
+
+/** `dress` adds objects to the finished level before it is lit; `progress` gets 0 … 1. */
+interface LoadOptions {
+  dress?: (rt: Readonly<LevelRuntime>) => void;
+  progress?: (f: number) => void;
 }
 
 export interface GameOptions {
@@ -575,8 +581,9 @@ export class Game {
 
   /** The load that is under way (its own object, so that a newer one can tell). */
   private building: object | null = null;
-  /** The tier was changed while a level was being built. */
+  /** The tier, the language was changed while a level was being built. */
   private tierPending = false;
+  private textPending = false;
 
   /** A level is being built: `runtime` is not complete yet. */
   get loading(): boolean {
@@ -587,10 +594,42 @@ export class Game {
    * Like load(), but in slices, with the shaders compiled in the background before anything is drawn. `dress` adds
    * objects to the finished level before it is lit; `progress` gets 0 … 1. False: superseded.
    */
-  async loadAsync(def: LevelDef, o: { dress?: (rt: Readonly<LevelRuntime>) => void; progress?: (f: number) => void } = {}): Promise<boolean> {
+  async loadAsync(def: LevelDef, o: LoadOptions = {}): Promise<boolean> {
     const mine = (this.building = {});
-    const alive = (): boolean => this.building === mine;
+    const wanted = (): boolean => this.building === mine;
     this.warming++;
+    try {
+      for (;;) {
+        const life = this.lives;
+        const alive = (): boolean => wanted() && this.lives === life && !this.lost;
+        let done = false;
+        try {
+          done = await this.attempt(def, o, alive);
+        } catch (err) {
+          if (alive()) throw err; // without a GPU everything fails: not the level's fault
+        }
+        if (!wanted()) return false;
+        if (done && alive()) break;
+        // The browser took the GPU away in the middle of it. What is there is of no use on the next one: begin again when it is back.
+        if (this.lost) await new Promise<void>((r) => { this.waiting.push(r); });
+        if (!wanted()) return false;
+        this.unload();
+        this.buildPipeline();
+      }
+    } finally {
+      this.warming--;
+      if (wanted()) this.building = null;
+    }
+    if (this.tierPending) {
+      this.tierPending = false;
+      this.applyQuality();
+    }
+    if (this.textPending) this.refreshText();
+    return true;
+  }
+
+  /** One go at building a level. False: `alive` said no. */
+  private async attempt(def: LevelDef, o: LoadOptions, alive: () => boolean): Promise<boolean> {
     const ahead = this.ahead(new Promise((r) => { this.lampsOn = r; }));
     try {
       let t = performance.now();
@@ -620,16 +659,10 @@ export class Game {
       if (!alive()) return false;
       mark('timing', t);
       o.progress?.(1);
+      return true;
     } finally {
       ahead.return(true); // not finished when a newer load took over
-      this.warming--;
-      if (alive()) this.building = null;
     }
-    if (this.tierPending) {
-      this.tierPending = false;
-      this.applyQuality();
-    }
-    return true;
   }
 
   /** Tier (and canvas size) that has been measured on this machine. */
@@ -665,6 +698,12 @@ export class Game {
     const key = `${this.settings.quality}|${this.cssW}x${this.cssH}`;
     const { rt, timer } = this;
     if (this.testMode || this.calibrated === key || !rt || !qualityProfile(this.settings.quality).dynamicRes || document.hidden) return;
+    // the governor may have switched things off in the last level: a whole frame is timed
+    this.dynres.reset();
+    // the goal depends on the display, and an idle page shows its rate
+    const since = performance.now(), seen = this.dynres.quietFrames;
+    while (this.dynres.quietFrames - seen < 30 && performance.now() - since < 320) await Promise.race([new Promise((r) => requestAnimationFrame(r)), turn(120)]);
+    if (this.rt !== rt || this.lost) return;
     const full = this.startScale || 1;
     const gpu: number[] = [];
     timer?.poll();
@@ -873,12 +912,15 @@ export class Game {
 
   /** Rebuild language-dependent in-world text (signs). */
   refreshText(): void {
-    if (!this.rt) return;
+    this.textPending = this.building !== null; // the parts that are there already get it when the rest is
+    if (!this.rt || this.building) return;
     for (const el of this.rt.elements) {
       el.refreshText?.();
       if (el.phase === Phase.Static) el.prime?.(); // merged batches rebuild now, so the new meshes get their light
     }
+    this.rt.props.relabel();
     this.rt.lighting.bind();
+    this.pipeline?.meshesChanged();
     this.dirty = true;
   }
 
@@ -960,7 +1002,10 @@ export class Game {
     const rawMs = now - this.last;
     const frameDt = clamp(rawMs / 1000, 0, 0.1);
     this.last = now;
-    if (this.suspended || this.warming > 0 || this.lost) return;
+    if (this.suspended || this.warming > 0 || this.lost) {
+      if (!document.hidden) this.dynres.idle(rawMs);
+      return;
+    }
     this.renderClock += frameDt;
     this.frameCount++;
     const rt = this.rt;
@@ -1024,12 +1069,24 @@ export class Game {
     this.events.onContextLost?.(true);
   }
 
+  /** How many times the GPU has come back, and the loads that wait for the next time. */
+  private lives = 0;
+  private readonly waiting: Array<() => void> = [];
+
   /** Textures and buffers upload themselves again; everything that was drawn once has to be drawn again. */
   private onRestored(): void {
     this.lost = false;
+    this.lives++;
+    this.timer?.renew();
     try {
       forgetDrawn(this.renderer);
       this.calibrated = '';
+      if (this.building) {
+        // half a level: loadAsync() starts it again, nothing can be drawn before that
+        this.events.onContextLost?.(false);
+        for (const go of this.waiting.splice(0)) go();
+        return;
+      }
       this.applyQuality();
       this.renderFrame(0);
       this.events.onContextLost?.(false);

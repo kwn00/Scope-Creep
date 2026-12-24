@@ -65,9 +65,13 @@ function fingerprint(job: PlanJob): string {
   return `${VERSION}|${job.loose ? 1 : 0}|${job.position.length}|${job.index.length}|${(a >>> 0).toString(36)}|${(b >>> 0).toString(36)}`;
 }
 
+/** Some browsers' databases never answer (older versions of Safari, now and then): go on without after this long (ms). */
+const PATIENCE = 2000;
+
 let db: Promise<IDBDatabase | null> | null = null;
 function open(): Promise<IDBDatabase | null> {
   return (db ??= new Promise((res) => {
+    setTimeout(() => res(null), PATIENCE);
     try {
       const r = indexedDB.open('scope-creep', 1);
       r.onupgradeneeded = () => r.result.createObjectStore(STORE).createIndex('at', 'at');
@@ -85,6 +89,7 @@ async function recall(keys: readonly string[]): Promise<Array<Plan | null>> {
   const d = await open();
   if (!d) return none;
   return new Promise((res) => {
+    setTimeout(() => res(none), PATIENCE + 1000); // a dozen megabytes on a slow disk
     try {
       const out: Array<Plan | null> = none.slice();
       const t = d.transaction(STORE, 'readonly');

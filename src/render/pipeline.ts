@@ -322,7 +322,8 @@ export class RenderPipeline {
       if (this.ao && ao) list.push(...this.ao.materials(P.aoSlices, P.aoSteps), ...this.ao.materials(1, 3));
       if (this.ssr && ssr) list.push(...this.ssr.materials);
       // governor levels: all on · no reflections · analytic haze
-      list.push(this.lighting.material(ao, ssr, haze && !vol), this.lighting.material(ao, false, haze && !vol), this.lighting.material(ao, false, haze));
+      const air = !!info.volume;
+      list.push(this.lighting.material(ao, ssr, haze && !vol, air), this.lighting.material(ao, false, haze && !vol, air), this.lighting.material(ao, false, haze, air));
       if (this.vol && vol) {
         const sun = !!info.sun?.light.visible && G.shafts > 0;
         list.push(...this.vol.materials(sun, !!info.volume, (info.cones?.length ?? 0) > 0, !!G.mist && G.mist.density > 0));
@@ -359,6 +360,11 @@ export class RenderPipeline {
     this.reset = true;
     this.newLevel = true;
     this.snapExposure = true;
+  }
+
+  /** Meshes of the running level were replaced (signs in another language): look its panes up again. */
+  meshesChanged(): void {
+    this.newLevel = true;
   }
 
   /** Output (canvas drawing-buffer) size in device pixels. */
@@ -407,10 +413,10 @@ export class RenderPipeline {
     this.vol?.setSize(this.half.width, this.half.height);
     this.taa.setSize(this.outW, this.outH);
     this.bloom?.setSize(this.outW, this.outH);
-    this.halfHistory = false;
+    this.ssrHistory = false;
   }
-  /** Do the half-res history buffers belong to the current size? */
-  private halfHistory = false;
+  /** Were reflections traced in the last frame, at the current size? Else what they left is from another time and place. */
+  private ssrHistory = false;
 
   // ───────────────────────────── frame ─────────────────────────────
 
@@ -500,7 +506,7 @@ export class RenderPipeline {
     projInfo(camera.projectionMatrix, this.proj);
 
     const useVol = this.useVolumetric;
-    const cur = (this.cur = { camera, info, blend: accumulate || this.reset || !this.halfHistory ? 1 : 0.09, ran: false, useHaze: !useVol });
+    const cur = (this.cur = { camera, info, blend: accumulate || this.reset || !this.ssrHistory ? 1 : 0.09, ran: false, useHaze: !useVol });
     this.syncFog(scene);
     const auto = r.autoClear;
     r.autoClear = true;
@@ -556,7 +562,7 @@ export class RenderPipeline {
 
     this.prevVP.copy(this.vp);
     this.prevHalfMap.copy(this.halfMap);
-    this.halfHistory = this.useAO || this.useSSR || useVol; // nobody drew the half-res depth otherwise
+    this.ssrHistory = this.useSSR; // its last picture is from the frame before, and so is the half-res depth it is compared with
   }
 
   /** Runs between the opaque and the transparent objects of renderer.render(). */
@@ -595,7 +601,7 @@ export class RenderPipeline {
       main: this.main, z: needHalf ? this.half.z : null, n: needHalf ? this.half.n : null,
       ao: useAO && this.ao ? this.ao.texture : null, ssr: useSSR && this.ssr ? this.ssr.texture : null,
       proj: this.proj, halfMap: this.halfMap, halfW: this.half.width, halfH: this.half.height, camWorld: camera.matrixWorld,
-      haze: cur.useHaze ? this.grade.haze : null, aoStrength: this.grade.ao, ssrStrength: Math.min(1, this.grade.ssr), ssrRoughest: this.ssr?.roughest ?? 0,
+      haze: cur.useHaze ? this.grade.haze : null, volume: cur.info.volume ?? null, volumeGain: this.grade.volumeGlow, aoStrength: this.grade.ao, ssrStrength: Math.min(1, this.grade.ssr), ssrRoughest: this.ssr?.roughest ?? 0,
     });
     // the lit target stays bound: the transparent objects that follow blend onto it
   }

@@ -50,7 +50,10 @@ float radicalInverse(uint b) {
 void main() {
   vec3 n = dirOf(gl_FragCoord.xy);
   float r = uParams.y;
-  if (r >= 0.0 && r < 0.01) { pc_fragColor = vec4(fetchCube(n, 0.0), 1.0); return; }
+  // The sharp levels: a texel here covers six or more of the cube. Reading only one of them would turn every thin bright thing (a tube,
+  // the rim of a window) into a row of dashes on glass and mirrors.
+  float foot = r >= 0.0 && r < 0.2 ? max(0.5 * log2(6.0 * uParams.z * uParams.z / (uParams.x * uParams.x)) + 0.25, 0.0) : 0.0;
+  if (r >= 0.0 && r < 0.01) { pc_fragColor = vec4(fetchCube(n, foot), 1.0); return; }
   vec3 t = normalize(cross(abs(n.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), n));
   vec3 b = cross(n, t);
   vec3 sum = vec3(0.0);
@@ -79,7 +82,7 @@ void main() {
       pdf = a * a / (3.14159265 * d * d) * 0.25;
     }
     if (w <= 0.0) continue;
-    float lod = max(0.5 * log2(1.0 / (float(N) * max(pdf, 1e-4)) / texelSr) + 0.6, 0.0);
+    float lod = max(0.5 * log2(1.0 / (float(N) * max(pdf, 1e-4)) / texelSr) + 0.6, foot);
     sum += fetchCube(normalize(t * l.x + b * l.y + n * l.z), lod) * w;
     wsum += w;
   }

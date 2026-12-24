@@ -123,6 +123,31 @@ describe('quality governor', () => {
   });
 });
 
+describe('a fast display in front of a slow GPU', () => {
+  const idle = (g: QualityGovernor, ms: number, n = 60, noise = 0.1): void => { for (let i = 0; i < n; i++) g.idle(ms + ((i * 7) % 5 - 2) * noise * 0.5); };
+  it('is recognised while nothing is drawn, and the frames come out at its rhythm', () => {
+    for (const hz of [144, 165, 240]) {
+      for (const gpu of [14, 18, 24, 30]) {
+        for (const timer of [true, false]) {
+          const g = new QualityGovernor(0.6);
+          idle(g, 1000 / hz);
+          g.prime(gpu);
+          const s = simulate(g, { hz, gpu, timer }, 30);
+          // what does not fit even at the bottom is not the governor's fault
+          if (gpu * costOf(0.6, 3) < g.state.goalMs * 0.9) expect(fps(s), `${hz} Hz, ${gpu} ms, timer ${timer}`).toBeGreaterThan(60);
+        }
+      }
+    }
+  });
+  it('is not invented by a busy page', () => {
+    const g = new QualityGovernor(0.6);
+    for (let i = 0; i < 400; i++) g.idle([16.7, 33.4, 12.1, 21.3, 50][i % 5]); // loading: frames late, then early
+    expect(g.state.goalMs).toBeCloseTo(1000 / 60, 3);
+    idle(g, 1000 / 60);
+    expect(g.state.goalMs).toBeCloseTo(1000 / 60, 3);
+  });
+});
+
 describe('governor started from a measurement', () => {
   it('leaves fast machines alone and starts slow ones lower', () => {
     const g = new QualityGovernor(0.6);

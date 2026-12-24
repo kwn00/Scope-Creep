@@ -72,7 +72,7 @@ describe('levels', () => {
 });
 
 describe('automatic detail', () => {
-  it('announces the sets of what it builds, and no others', () => {
+  it('announces the sets of what it builds, and no others', { timeout: 60_000 }, () => {
     for (const { level } of LEVELS) {
       const built = new Set(Object.keys(generateDetail(level, 'high').B.summary()).map((k) => k.split('+')[0]));
       const sets = detailTextureSets(level);

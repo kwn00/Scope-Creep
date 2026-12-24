@@ -34,7 +34,7 @@ export interface TaggedMesh {
   dynamic: boolean;
 }
 
-const DYNAMIC_ROOTS = /^(prop:|illusion:|door-panel$|decor:clockHands$|beam-impact$)/;
+const DYNAMIC_ROOTS = /^(prop:|illusion:|door-panel$|decor:clockHands$|beam-impact$|exit-mirror$)/;
 /** Elements whose lamps change state in play: their glow is realtime, never baked. */
 const SIGNAL_ROOTS = /^(door:|plate:|beam:|field:)/;
 
