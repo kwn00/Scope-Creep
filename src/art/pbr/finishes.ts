@@ -93,7 +93,7 @@ export const FINISHES: Record<FinishName, FinishSpec> = {
   boardConcrete: {
     color: '#ffffff',
     surface: () => ({
-      set: S('boardConcrete'), cells: { mode: 'planks', grid: [1, 8], tilt: 0.012, tone: 0.12 }, relief: 0.006,
+      set: S('boardConcrete'), cells: { mode: 'planks', grid: [1, 8], tilt: 0.008, tone: 0.05 }, relief: 0.006,
       drift: { albedo: 0.2, rough: 0.12, grime: 0.5 }, detail: grit(0.35),
     }),
   },

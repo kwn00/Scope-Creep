@@ -550,13 +550,13 @@ const STUDIO_ARCH: ArchDef[] = arch(
   ], { on: ['n', 'w', 'e', 'ceiling'], wear: 0 }),
   RA.anamorph(EYE_IN, LOOK_IN, matt([
     circle(DISC_IN, COBALT, 2.9, 2.7), circle(DISC_IN, WHITE, 2.7, 2.55), circle(DISC_IN, FLOOR_PINK), circle(ORANGE_IN, FLOOR_ORANGE),
-    // the dimension of a circle that is not there
-    { t: 'line', pts: [[DISC_IN.x - 2.9, -2.96], [DISC_IN.x + 2.9, -2.96]], w: 0.03, color: COBALT },
+    // the dimension of a circle that is not there (white: cobalt drowns in the shadows on the concrete)
+    { t: 'line', pts: [[DISC_IN.x - 2.9, -2.96], [DISC_IN.x + 2.9, -2.96]], w: 0.03, color: WHITE },
     ...[-1, 1].flatMap((q): ArchShape[] => [
-      { t: 'line', pts: [[DISC_IN.x + q * 2.9, -2.72], [DISC_IN.x + q * 2.9, -3.2]], w: 0.03, color: COBALT },
-      { t: 'arrow', x: DISC_IN.x + q * 2.6, y: -2.96, len: 0.29, w: 0.05, turn: q > 0 ? 0 : 180, color: COBALT },
+      { t: 'line', pts: [[DISC_IN.x + q * 2.9, -2.72], [DISC_IN.x + q * 2.9, -3.2]], w: 0.03, color: WHITE },
+      { t: 'arrow', x: DISC_IN.x + q * 2.6, y: -2.96, len: 0.29, w: 0.05, turn: q > 0 ? 0 : 180, color: WHITE },
     ]),
-    lettering('5.80 M, IF YOU ASK FROM HERE', 0.2, COBALT, { align: 'c', x: DISC_IN.x, y: -3.32, weight: 0.17 }),
+    lettering('5.80 M, IF YOU ASK FROM HERE', 0.2, WHITE, { align: 'c', x: DISC_IN.x, y: -3.32, weight: 0.17 }),
   ]), { on: ['floor'], wear: 0 }),
   RA.anamorph(EYE, LOOK, drawnFromTheEye, { on: ['e'], wear: 0 }),
   RA.anamorph(EYE, LOOK, matt(drawnFromTheEye), { on: ['floor'], wear: 0 }),

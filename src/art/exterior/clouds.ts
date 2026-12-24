@@ -60,13 +60,12 @@ function density(px: number, py: number, coverage: number): number {
   return smooth(thr, thr + 0.11, base) * (0.75 + 0.25 * smooth(thr + 0.05, thr + 0.25, base));
 }
 
-/** Fraction of sampled sky directions (elevations lo…hi deg) covered by cloud for an offset. */
-function coverageAt(look: ExteriorLook, ox: number, oy: number, lo: number, hi: number): number {
+/** Share of the sky covered by cloud for an offset, in `rows` bands of elevation between lo and hi degrees. */
+function coverageAt(look: ExteriorLook, ox: number, oy: number, lo: number, hi: number, rows = 3): number[] {
   const c = look.clouds;
-  let hit = 0;
-  let n = 0;
-  for (let e = 0; e < 3; e++) {
-    const el = ((lo + ((hi - lo) * (e + 0.5)) / 3) * Math.PI) / 180;
+  return Array.from({ length: rows }, (_, e) => {
+    const el = ((lo + ((hi - lo) * (e + 0.5)) / rows) * Math.PI) / 180;
+    let hit = 0;
     for (let k = 0; k < 20; k++) {
       const az = (k / 20) * Math.PI * 2 + e * 0.3;
       const dy = Math.sin(el);
@@ -75,16 +74,18 @@ function coverageAt(look: ExteriorLook, ox: number, oy: number, lo: number, hi: 
       const px = Math.sin(az) * h * t * c.scale + ox;
       const py = Math.cos(az) * h * t * c.scale + oy;
       if (density(px, py, c.coverage) > 0.35) hit++;
-      n++;
     }
-  }
-  return hit / n;
+    return hit / 20;
+  });
 }
 
-/** Pick a cloud offset for this level (deterministic in `seed`). */
-export function chooseCloudOffset(look: ExteriorLook, seed: number, atrium: boolean): [number, number] {
-  const [lo, hi] = atrium ? [35, 85] : [5, 32];
-  const target = look.clouds.coverage >= 0.7 ? 0.75 : 0.42;
+/**
+ * Pick a cloud offset for this level (deterministic in `seed`). `painted`: the clouds stand still in the captured sky (tier low), where
+ * one big cloud overhead would be all that a tall window ever shows: every band of the sky up to 60 degrees has to be mixed then.
+ */
+export function chooseCloudOffset(look: ExteriorLook, seed: number, atrium: boolean, painted = false): [number, number] {
+  const [lo, hi] = atrium ? [35, 85] : painted ? [6, 60] : [5, 32];
+  const target = look.clouds.coverage >= 0.7 ? 0.75 : painted ? 0.35 : 0.42;
   let best: [number, number] = [0, 0];
   let bestErr = Infinity;
   let s = seed >>> 0;
@@ -95,10 +96,11 @@ export function chooseCloudOffset(look: ExteriorLook, seed: number, atrium: bool
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
-  for (let i = 0; i < 14; i++) {
+  for (let i = 0; i < (painted ? 40 : 14); i++) {
     const ox = rnd() * 170;
     const oy = rnd() * 170;
-    const err = Math.abs(coverageAt(look, ox, oy, lo, hi) - target);
+    const bands = coverageAt(look, ox, oy, lo, hi, painted ? 5 : 3);
+    const err = painted ? Math.max(...bands.map((c) => Math.abs(c - target))) : Math.abs(bands.reduce((a, c) => a + c, 0) / bands.length - target);
     if (err < bestErr) {
       bestErr = err;
       best = [ox, oy];

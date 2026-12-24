@@ -29,7 +29,7 @@
  */
 import * as THREE from 'three';
 import { makeTarget, passMaterial, targetBytes, type FullScreen } from '../fullscreen';
-import { NO_MOTION } from './velocity';
+import { NO_MOTION, THROUGH } from './velocity';
 
 const TAA_FRAG = /* glsl */ `
 layout(location = 0) out highp vec4 oColor;    // tone-mapped colour, weight
@@ -154,10 +154,11 @@ void main() {
   }
   vec3 pc = before(zBest);
   vec2 huv = pc.xy;
-  bool dyn = false;
+  bool dyn = false, through = false;
   if (uHasVelocity > 0.5) {
     vec2 v = texelFetch(tVelocity, pBest, 0).xy;
     if (v.x < ${(NO_MOTION / 2).toFixed(1)}) { huv = vUv - v; dyn = true; }
+    else through = v.x < ${((NO_MOTION + THROUGH) / 2).toFixed(1)};
   }
   oMoment = vec4(packDeviation(0.0, 0.0), packDepth(inv, dyn));
   bool inside = all(greaterThanEqual(huv, vec2(0.0))) && all(lessThanEqual(huv, vec2(1.0))) && pc.z > 0.0;
@@ -200,7 +201,7 @@ void main() {
   // drifting the same way (a shadow passing, a lamp fading), the light really changes
   vec2 dev = histW > 0.0 ? deviation(textureLod(tMoment, huv, 0.0).rg) : vec2(0.0);
   float change = smoothstep(0.45, 0.9, abs(dev.y) / (dev.x + 0.003));
-  float calm = live ? 0.0 : (1.0 - smoothstep(0.7, 1.6, abs(m1.x - toY(around).x) / (dev.x + 0.01))) * (1.0 - change);
+  float calm = live || through ? 0.0 : (1.0 - smoothstep(0.7, 1.6, abs(m1.x - toY(around).x) / (dev.x + 0.01))) * (1.0 - change);
   vec3 wide = dev.x * calm * mix(1.0, 0.4, clamp(speed * 2.0, 0.0, 1.0)) * vec3(2.0, 1.2, 1.2);
   lo -= wide;
   hi += wide;
@@ -215,7 +216,7 @@ void main() {
     oMoment.rg = packDeviation(sqrt(mix(dev.x * dev.x, e * e, max(0.1, 1.0 / (histW + 1.0)))), mix(dev.y, e, 0.15));
   }
   // on the move a line thinner than a pixel fades over a few frames instead of breaking up
-  float pull = 1.0 - (dyn || live ? 0.0 : 0.9 * ridge * (1.0 - clamp(speed / 30.0, 0.0, 1.0)));
+  float pull = 1.0 - (dyn || live || through ? 0.0 : 0.9 * ridge * (1.0 - clamp(speed / 30.0, 0.0, 1.0)));
   if (over > 1.0) hist = mix(hist, ce + dv / over, pull);
 
   // the further the history had to be pulled, the less it is worth

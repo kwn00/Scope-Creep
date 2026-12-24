@@ -169,7 +169,7 @@ export class Game {
   private readonly frameInfo: FrameInfo = {};
   private readonly dynamic: THREE.Object3D[] = [];
   /** Door panels of the runtime they were collected from. */
-  private movers: { rt: LevelRuntime; list: THREE.Object3D[] } | null = null;
+  private movers: { rt: LevelRuntime; list: THREE.Object3D[]; sheets: THREE.Mesh[] } | null = null;
   private readonly toSun = new THREE.Vector3();
   private frameSun: FrameInfo['sun'] = null;
   /** devicePixelRatio cap of the current tier (dynamic resolution scales below it on 'low'). */
@@ -1134,6 +1134,7 @@ export class Game {
     f.volume = null;
     f.illuminant = null;
     f.cones = undefined;
+    f.sheets = undefined;
     if (!rt) {
       this.movers = null;
       this.frameSun = null;
@@ -1141,9 +1142,14 @@ export class Game {
     }
     if (this.movers?.rt !== rt) {
       const list: THREE.Object3D[] = [];
-      rt.root.traverse((o) => { if (o.name === 'door-panel') list.push(o); });
-      this.movers = { rt, list };
+      const sheets: THREE.Mesh[] = [];
+      rt.root.traverse((o) => {
+        if (o.name === 'door-panel') list.push(o);
+        if (o.userData.motion) sheets.push(o as THREE.Mesh);
+      });
+      this.movers = { rt, list, sheets };
     }
+    f.sheets = this.movers.sheets;
     for (const p of rt.props.list) dyn.push(p.mesh);
     for (const o of this.movers.list) dyn.push(o);
     const sun = rt.env.sun;

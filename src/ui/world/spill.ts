@@ -44,7 +44,7 @@ export function spillMaterial(): THREE.ShaderMaterial {
     uniforms: { uGain: { value: new THREE.Vector3() }, uGap: { value: new THREE.Vector2() } },
     transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true, fog: false, toneMapped: false,
     blending: THREE.CustomBlending, blendSrc: THREE.DstColorFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
-    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+    polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -8,
   });
 }
 

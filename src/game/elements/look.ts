@@ -273,8 +273,8 @@ export function lightPools(shapes: readonly PoolShape[], bin: { add<T extends { 
       transparent: true,
       depthWrite: false,
       polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -2,
+      polygonOffsetFactor: 0,
+      polygonOffsetUnits: -8,
     });
     bin.add(add ? addsLight(mat, true) : multipliesLight(mat));
     const mesh = new THREE.Mesh(g, mat);

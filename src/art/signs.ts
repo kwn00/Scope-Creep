@@ -374,10 +374,10 @@ function memoModel(o: SignInput, p: Parsed, seed: number): SignModel {
       paper(c, W, H, tint, rr, { folds: finish === 'letter' ? 2 : 0, age: 0.6 });
       const hh = Math.min(top * 0.62, size * 0.95);
       if (finish === 'letter' && hh > size * 0.38) {
-        // letterhead
+        // letterhead; the number at the right end needs its room
         c.fillStyle = '#1f2a33';
         brandMark(c, x0 + hh * 0.36, top * 0.42, hh * 0.72, '#1f2a33');
-        print(c, dept, x0 + hh * 0.95, top * 0.43, Math.min(hh * 0.46, (blockW * 0.72) / (dept.length * 0.62)), sans(800), 'left', 0.05);
+        print(c, dept, x0 + hh * 0.95, top * 0.43, Math.min(hh * 0.46, (blockW * 0.72) / (dept.length * 0.62), Math.max(blockW * 0.4, blockW - hh * 2.7) / (dept.length * 0.74)), sans(800), 'left', 0.05);
         print(c, `No. ${100 + (seed % 899)}`, x0 + blockW, top * 0.43, hh * 0.34, mono(600), 'right');
         c.fillStyle = '#c8452f';
         c.fillRect(x0, top * 0.8, blockW, Math.max(0.0016, size * 0.035));
@@ -420,7 +420,7 @@ function memoModel(o: SignInput, p: Parsed, seed: number): SignModel {
         c.fillRect(0.0155, 0.0155, W - 0.031, hh);
         c.fillStyle = '#22262b';
         c.fillRect(0.0148, 0.0148 + hh, W - 0.0296, 0.0016);
-        print(c, dept, 0.028, 0.0155 + hh / 2, Math.min(hh * 0.5, ((W - 0.06) * 0.68) / (dept.length * 0.66)), sans(800), 'left', 0.04);
+        print(c, dept, 0.028, 0.0155 + hh / 2, Math.min(hh * 0.5, ((W - 0.06) * 0.68) / (dept.length * 0.66), Math.max(W * 0.4, W - 0.056 - hh * 2.5) / (dept.length * 0.74)), sans(800), 'left', 0.04);
         print(c, `FORM ${20 + (seed % 70)}-B`, W - 0.028, 0.0155 + hh / 2, hh * 0.42, mono(700), 'right');
       }
       write(c, '#22262b');

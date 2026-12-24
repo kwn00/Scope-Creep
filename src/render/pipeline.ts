@@ -79,6 +79,8 @@ export interface DynamicSun {
 export interface FrameInfo {
   /** Objects that may move on their own (props, held prop, door panels): they get motion vectors. */
   dynamic?: readonly THREE.Object3D[];
+  /** Sheets of light one looks through, with `userData.motion` (passes/velocity.ts). */
+  sheets?: readonly THREE.Mesh[];
   /** Sun for the light shafts (its shadow map must cover what is on screen). */
   sun?: DynamicSun | null;
   /** Baked light volume: lights the haze (pools under lamps). */
@@ -130,11 +132,12 @@ function testSamples(): number {
 }
 
 const NO_CONES: readonly LightCone[] = [];
+const NO_SHEETS: readonly THREE.Mesh[] = [];
 
 const PASS_OF: Record<string, 'ssr' | 'glass' | 'volumetric' | 'dust' | 'ao' | 'velocity' | 'bloom' | 'fatal'> = {
   'sc:ssrTrace': 'ssr', 'sc:ssrResolve': 'ssr', 'sc:halfColor': 'ssr', 'sc:glass': 'glass',
   'sc:volumetric': 'volumetric', 'sc:volumetricBlur': 'volumetric', 'sc:volumetricApply': 'volumetric', 'sc:dust': 'dust',
-  'sc:ao': 'ao', 'sc:aoBlur': 'ao', 'sc:velocity': 'velocity',
+  'sc:ao': 'ao', 'sc:aoBlur': 'ao', 'sc:velocity': 'velocity', 'sc:sheetMotion': 'velocity',
   'sc:bloomDown': 'bloom', 'sc:bloomPrefilter': 'bloom', 'sc:bloomUp': 'bloom',
   'sc:half': 'fatal', 'sc:lighting': 'fatal', 'sc:taa': 'fatal', 'sc:output': 'fatal', 'sc:exposure': 'fatal',
 };
@@ -330,6 +333,7 @@ export class RenderPipeline {
       }
       if (this.dust && info.sun?.light.visible && G.dust > 0) list.push(this.dust.material(!!info.volume));
       if (this.glass && ssr) list.push(this.glass.material);
+      for (const m of info.sheets ?? NO_SHEETS) list.push(m.userData.motion as THREE.Material);
       list.push(this.velocity.material, this.taa.material, this.exposure.material);
       if (this.bloom) list.push(...this.bloom.materials);
     }
@@ -337,7 +341,7 @@ export class RenderPipeline {
     // what moves has normals, and three builds another program for that
     const solid = this.hook.geometry.clone();
     solid.setAttribute('normal', solid.getAttribute('position'));
-    for (const m of new Set(list)) scene.add(new THREE.Mesh(m === this.velocity.material ? solid : this.hook.geometry, m));
+    for (const m of new Set(list)) scene.add(new THREE.Mesh(m === this.velocity.material || m.name === 'sc:sheetMotion' ? solid : this.hook.geometry, m));
     return scene;
   }
 
@@ -532,7 +536,7 @@ export class RenderPipeline {
 
     // motion of things that move on their own; uses the jittered camera for its depth test
     if (!accumulate && info.dynamic && !this.failed.has('velocity')) {
-      this.velocity.render(r, camera, info.dynamic, this.vp, this.prevVP, this.reset);
+      this.velocity.render(r, camera, info.dynamic, info.sheets ?? NO_SHEETS, this.vp, this.prevVP, this.reset);
     } else {
       this.velocity.active = false;
     }

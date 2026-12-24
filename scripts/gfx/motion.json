@@ -20,5 +20,7 @@
   {"name": "server", "what": "blinking lights, racks, light cones", "level": "sc-106", "pos": [-0.5, 0, -11.0], "yaw": 0, "pitch": 3, "screen": [1920, 1080], "at": [320, 180],
    "legs": [{"kind": "still", "n": 28}, {"kind": "walk", "n": 20, "forward": 1}]},
   {"name": "studio", "what": "evening, glass walls, neon", "level": "sc-108", "pos": [-4.5, 0, -15.5], "yaw": 0, "pitch": 2, "screen": [1920, 1080], "at": [320, 180],
-   "legs": [{"kind": "still", "n": 28}, {"kind": "turn", "n": 20, "forward": 0.6, "yaw": 45}]}
+   "legs": [{"kind": "still", "n": 28}, {"kind": "turn", "n": 20, "forward": 0.6, "yaw": 45}]},
+  {"name": "barrier", "what": "lines of a scope barrier in front of a room", "level": "sc-107", "pos": [0.6, 0, -2.6], "yaw": 0, "pitch": 6, "screen": [1920, 1080], "at": [320, 180],
+   "legs": [{"kind": "still", "n": 24}, {"kind": "walk", "n": 20, "right": 1}, {"kind": "stop", "n": 9, "yaw": 300}]}
 ]

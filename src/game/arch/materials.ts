@@ -82,10 +82,10 @@ export function paintMaterial(key: string, wear: number): THREE.Material {
   own('uuid', THREE.MathUtils.generateUUID());
   own('_listeners', undefined);
   own('polygonOffset', true);
-  // Only against the wall behind it. Half a pixel along the slope hides the rounding of two different triangulations;
-  // much more would put the coat in front of skirtings a few metres away.
-  own('polygonOffsetFactor', -0.5);
-  own('polygonOffsetUnits', -4);
+  // Only against the wall behind it. A tenth of a pixel along the slope hides the rounding of two different triangulations; half a pixel
+  // already comes through the edge of a notice when one looks along the wall.
+  own('polygonOffsetFactor', -0.1);
+  own('polygonOffsetUnits', -6);
   own('depthWrite', false); // coats lie on each other in drawing order, see staticWorld.ts
   own('userData', { ...base.userData, shared: true });
   Object.defineProperty(m, 'version', { get: () => base.version + local, set: (n: number) => { local = n - base.version; }, enumerable: true });

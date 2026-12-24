@@ -110,7 +110,7 @@ export class IllusionElement implements GameElement {
     const glsl = (vertexShader: string, fragmentShader: string, uniforms: Record<string, THREE.IUniform>, multiply = false): THREE.ShaderMaterial =>
       bin.add((multiply ? multipliesLight : addsLight)(new THREE.ShaderMaterial({
         vertexShader, fragmentShader, uniforms, transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true,
-        polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+        polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -8, // no slope factor: seen edge-on it would come through walls
       })));
 
     // ── the marker

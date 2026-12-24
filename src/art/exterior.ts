@@ -136,7 +136,7 @@ export function* exteriorSteps(
   }
   const seed = hashString(`${preset}|${size.x.toFixed(1)}|${size.y.toFixed(1)}|${size.z.toFixed(1)}|${centre.x.toFixed(1)}|${centre.z.toFixed(1)}`);
   const exclR = Math.max(18, 0.5 * Math.hypot(Math.min(size.x, 70), Math.min(size.z, 70)));
-  applyLook(look, sunDir, chooseCloudOffset(look, seed, preset === 'atrium'));
+  applyLook(look, sunDir, chooseCloudOffset(look, seed, preset === 'atrium', !tier.live));
   WINDOW_U.uFx.value = tier.windowFx ? 1 : 0;
 
   let cube: THREE.Texture | null = null;

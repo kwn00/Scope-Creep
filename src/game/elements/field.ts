@@ -12,6 +12,7 @@
 import * as THREE from 'three';
 import { CONFIG } from '../../config';
 import { liveLamp } from '../../render/gbuffer';
+import { sheetMotion } from '../../render/passes/velocity';
 import { addsLight } from '../../render/tonemap';
 import type { FieldDef, Txt } from '../../types';
 import { RAPIER, GROUPS } from '../physics';
@@ -46,6 +47,18 @@ void main() {
 }
 `;
 
+const GRID = /* glsl */ `
+// x: distance to the nearest cell wall (0 there), yz: which cell
+vec3 hexGrid( vec2 uv ) {
+  const vec2 r = vec2( 1.0, 1.7320508 );
+  vec2 a = mod( uv, r ) - r * 0.5;
+  vec2 b = mod( uv - r * 0.5, r ) - r * 0.5;
+  vec2 g = dot( a, a ) < dot( b, b ) ? a : b;
+  vec2 q = abs( g );
+  return vec3( 0.5 - max( dot( q, vec2( 0.5, 0.8660254 ) ), q.x ), uv - g );
+}
+vec2 inPlane( vec3 p ) { return vec2( dot( p, vec3( uThin.z, 0.0, uThin.x ) ), p.y ); }`;
+
 /** Premultiplied output: rgb is emission, alpha the little light the sheet takes away. HQ = 0: tier low. */
 const FRAG = /* glsl */ `
 uniform float uTime;
@@ -65,16 +78,7 @@ float noise( vec2 p ) {
   f = f * f * ( 3.0 - 2.0 * f );
   return mix( mix( hash( i ), hash( i + vec2( 1, 0 ) ), f.x ), mix( hash( i + vec2( 0, 1 ) ), hash( i + vec2( 1, 1 ) ), f.x ), f.y );
 }
-// x: distance to the nearest cell wall (0 there), yz: which cell
-vec3 hexGrid( vec2 uv ) {
-  const vec2 r = vec2( 1.0, 1.7320508 );
-  vec2 a = mod( uv, r ) - r * 0.5;
-  vec2 b = mod( uv - r * 0.5, r ) - r * 0.5;
-  vec2 g = dot( a, a ) < dot( b, b ) ? a : b;
-  vec2 q = abs( g );
-  return vec3( 0.5 - max( dot( q, vec2( 0.5, 0.8660254 ) ), q.x ), uv - g );
-}
-vec2 inPlane( vec3 p ) { return vec2( dot( p, vec3( uThin.z, 0.0, uThin.x ) ), p.y ); }
+${GRID}
 void main() {
   vec3 N = normalize( vNormalW );
   vec3 D = normalize( vWorld - cameraPosition );
@@ -230,6 +234,15 @@ export class FieldElement implements GameElement {
     mesh.renderOrder = 5;
     mesh.castShadow = false;
     mesh.receiveShadow = false;
+    // the lines (both layers of them) belong to the sheet, not to the wall behind it; a pixel more on either side, so that nothing of
+    // them stays there
+    mesh.userData.motion = ctx.bin.add(sheetMotion(`uniform vec3 uHalf;\nuniform vec3 uThin;\n${GRID}`, /* glsl */ `
+      vec3 D = normalize( vWorld - cameraPosition );
+      vec2 p = inPlane( vLocal ), slant = inPlane( D ) / max( abs( dot( D, uThin ) ), 0.12 );
+      float a = hexGrid( p * 3.3 ).x, b = hexGrid( ( p + slant * dot( uHalf, uThin ) * 2.0 ) * 3.3 + 0.5 ).x;
+      float wa = fwidth( a ), wb = fwidth( b );
+      if ( abs( dot( vLocal, uThin ) ) < dot( uHalf, uThin ) - 1e-4 ) discard;
+      if ( wa < 0.24 && ( a < 0.016 + wa * 2.6 || b < 0.02 + wb * 2.0 ) ) own = 1.0;`, { uHalf: this.mat.uniforms.uHalf, uThin: this.mat.uniforms.uThin }));
     ctx.root.add(mesh);
     this.buildEmitters();
   }
