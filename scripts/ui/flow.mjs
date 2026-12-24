@@ -279,6 +279,8 @@ if (flag('--full')) {
 // keyboard: down to the directory
 await page.keyboard.press('ArrowDown');
 await shot('title-keys');
+const isLive = () => page.evaluate(() => document.querySelector('.sc-still')?.hidden === true);
+const live = await isLive();
 await page.locator('[data-fk="title-levels"]').click();
 await screen('levels');
 await page.waitForTimeout(1100);
@@ -300,6 +302,8 @@ if (flag('--unlocked')) {
 }
 await page.keyboard.press('Escape');
 await screen('title');
+// (without a GPU the live scene gives up after a few seconds and the picture comes back: only then it may be there)
+check(!live || (await isLive()), 'the title scene is still alive after a look at the directory');
 await page.locator('[data-fk="title-settings"]').focus();
 await page.keyboard.press('Enter');
 await page.waitForTimeout(700);
@@ -321,6 +325,8 @@ const tile = page.locator(`[data-level="${id}"]`);
 await tile.click();
 await page.locator('[data-fk="dir-play"]').click();
 await page.waitForTimeout(750);
+// whoever cannot wait presses keys on the screen behind the doors: nothing may come of it
+for (const k of ['ArrowRight', 'Enter', 'Escape', 'Tab', 'Enter']) await page.keyboard.press(k);
 await shot('doors');
 await screen('intro', 300000);
 await doorsOpen();
@@ -335,6 +341,7 @@ await contrast('hud', '.sc-hud');
 // hold something for the readout
 const st = await page.evaluate(() => window.__scope.state());
 log('level', st.levelId, 'time', st.time);
+check(st.levelId === id, `the chosen level opened (${st.levelId})`);
 await page.keyboard.press('Escape');
 await screen('pause');
 await page.waitForTimeout(700);
@@ -365,16 +372,24 @@ for (const step of await solution(id)) {
 }
 await page.evaluate(() => { for (let i = 0; i < 40 && !window.__scope.state().complete; i++) window.__scope.move({ forward: 1 }, 15); window.__scope.setRealtime(true); });
 check(await page.evaluate(() => window.__scope.state().complete), 'level completes in the lift');
+await page.waitForFunction(() => document.querySelector('.sc-hud')?.dataset.mode === 'ride');
+await page.keyboard.press('Enter'); // ends the ride, and only that
 await screen('complete');
 await page.waitForTimeout(2600);
+check(await page.evaluate(() => document.querySelector('.sc-ui').dataset.screen === 'complete'), 'the key that ends the ride does not leave the results');
 await shot('results');
 await audit('results');
 await page.locator('[data-fk="complete-next"]').click();
 await page.waitForTimeout(800);
+await page.keyboard.press('Enter');
 await shot('doors-next');
+await page.waitForFunction(() => Number(document.querySelector('.sc-doors__bar')?.getAttribute('aria-valuenow')) > 60 || document.querySelector('.sc-ui').dataset.screen === 'intro');
+for (const k of ['Enter', 'Tab', 'Enter']) await page.keyboard.press(k);
 await screen('intro', 300000);
 await doorsOpen();
 await page.waitForTimeout(900);
+const after = `sc-${Number(id.slice(3)) + 1}`;
+check(await page.evaluate((l) => window.__scope.state().levelId === l, after), `the next level is the next one (${after})`);
 await shot('briefing-next');
 await page.keyboard.press('Enter');
 await screen('playing');

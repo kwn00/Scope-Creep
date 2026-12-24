@@ -55,6 +55,18 @@ page.setDefaultTimeout(900000);
 const problems = [];
 page.on('pageerror', (e) => problems.push(String(e)));
 page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') problems.push(m.text().slice(0, 300)); });
+// The game's own loop is parked while steps are measured: it would move the clock on by real time between two of them, and
+// everything that is animated would count as flicker.
+await page.addInitScript(() => {
+  const raf = window.requestAnimationFrame.bind(window);
+  let parked = null;
+  window.requestAnimationFrame = (f) => (parked ? (parked.push(f), 0) : raf(f));
+  window.__park = (on) => {
+    const wake = parked;
+    parked = on ? wake ?? [] : null;
+    if (!on) for (const f of wake ?? []) raf(f);
+  };
+});
 await page.goto(`${base}/?test=1&q=${Q}&aa=1`, { waitUntil: 'load' });
 await page.waitForFunction(() => window.__scope?.ready === true);
 await page.addStyleTag({ content: 'body *:not(canvas){visibility:hidden !important} canvas{visibility:visible !important}' });
@@ -72,6 +84,7 @@ for (const p of list) {
     console.log(`${p.name}: ${String(e.message).split('\n')[0]}`);
     continue;
   }
+  await page.evaluate(() => { window.__park(true); return new Promise((r) => setTimeout(r, 200)); });
   const { w, h } = info;
   const old = TILES ? JSON.parse(fs.readFileSync(path.join(TILES, 'report.json'), 'utf8'))[p.name] : null;
   const R = (report[p.name] = { level: p.level, size: [w, h], legs: {} });
@@ -136,6 +149,7 @@ for (const p of list) {
     else console.log(`${p.name} ${id}: ${rec.flicker ? `flicker ${s(rec.flicker)}` : `crawl ${s(rec.crawl)}`}  sharp ${rec.sharp}  ghost ${s(rec.ghost)}  rough ${s(rec.rough)}`);
     fs.writeFileSync(path.join(OUT, 'report.json'), JSON.stringify(report, null, 1));
   }
+  await page.evaluate(() => window.__park(false));
   console.log(`${p.name}: ${Math.round((Date.now() - t0) / 1000)} s`);
 }
 if (problems.length) console.log('page:', [...new Set(problems)].slice(0, 12).join('\n'));
