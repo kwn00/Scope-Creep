@@ -38,20 +38,7 @@ const DEG = Math.PI / 180;
 const audio = { play() {}, setScaling() {} };
 const ui = { toast() {}, setHoldInfo() {} };
 
-/**
- * Places where one hangs today, by level (x, z): between a low box and a wall, or a box and a piece of furniture.
- * Take an entry out together with its cause; do not add any.
- */
-const HANGS: Record<string, Array<[number, number]>> = {
-  'sc-101': [[-5.51, -23.51], [-6.49, -30.09], [-2.6, 0.51], [6.69, -0.31], [6.69, 7.29]],                   // behind plants
-  'sc-102': [[2.9, 5.69], [3.35, 5.69], [6.76, 5.69], [7.68, 5.69], [-7.69, 5.69], [-7.65, -5.14], [-7.65, -13.69], [7.69, -13.67]],
-  'sc-103': [[1.75, -1.82]],                                                                               // boxes in the closet
-  'sc-107': [[5.35, -0.31]],
-  'sc-108': [[-3.02, -0.35]],                                                                              // behind the green sofa
-  'sc-109': [[6.55, -8.71]],                                                                               // end of the legal desk
-  'sc-110': [[-10.7, -36.1], [-10.7, -36.95], [-10.69, -2.41]],
-};
-/** Corners where a small thing is out of reach only because of the furniture (x, z). Same rule. */
+/** Corners where a small thing is out of reach only because of the furniture (x, z). Take an entry out together with its cause; do not add any. */
 const LOST: Record<string, Array<[number, number]>> = {};
 
 beforeAll(async () => {
@@ -423,7 +410,7 @@ describe.each(LEVELS.map((m) => [m.level.id, m] as const))('free play in %s', (i
     }
     expect(lost, 'a thing that comes to lie there can no longer be picked up').toEqual([]);
 
-    const hangs = after.hangs().filter((p) => !known(HANGS, id, p)).map(say);
+    const hangs = after.hangs().map(say);
     expect(hangs, 'between two edges, no ground under the feet, no way out').toEqual([]);
     before.world.free();
     after.world.free();

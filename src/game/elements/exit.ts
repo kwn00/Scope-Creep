@@ -50,6 +50,9 @@ const OPEN_TIME = 0.95;
 
 interface Leaf { node: THREE.Group; side: number; parts: Array<{ attr: THREE.BufferAttribute; x: Float32Array }>; at: number }
 
+const UP = new THREE.Vector3(0, 1, 0);
+let mirror: THREE.MeshStandardMaterial | null = null;
+
 export class ExitElement implements GameElement {
   readonly phase = Phase.Trigger;
   readonly def: ExitDef;
@@ -113,6 +116,7 @@ export class ExitElement implements GameElement {
     this.model = this.buildCar(sx, sy, sz, H, yaw);
     this.buildSign();
     this.shaft = this.buildShaft(sx, sy, sz, yaw);
+    this.buildMirror(sx, sy, sz, yaw);
     this.slide(1);
     this.pits = level ? new PitDressing(ctx, level) : null;
   }
@@ -347,6 +351,23 @@ export class ExitElement implements GameElement {
       }
     }
     ind.tex.needsUpdate = true;
+  }
+
+  /**
+   * Face of the bronze mirror, in front of the smooth one of the model. A mirror this big shows how coarse the reflection probe of the
+   * room is, torn edges and all; satin bronze shows its light and colours only. A mesh of its own, lit by the light volume: the baked
+   * model stays as it is.
+   */
+  private buildMirror(sx: number, sy: number, sz: number, yaw: number): void {
+    const { bin, root } = this.ctx;
+    const mh = sy - 0.03 - 1.12;
+    mirror ??= Object.assign(new THREE.MeshStandardMaterial({ color: '#8e6f55', metalness: 1, roughness: 0.28, polygonOffset: true, polygonOffsetUnits: -4 }), { name: 'exit:mirror' });
+    mirror.userData.shared = true;
+    const m = new THREE.Mesh(bin.add(new THREE.PlaneGeometry(sx - 0.346, mh - 0.006)), mirror);
+    m.name = 'exit-mirror';
+    m.position.set(0, 1.04 + mh / 2, -sz / 2 + 0.0112).applyAxisAngle(UP, yaw).add(this.group.position);
+    m.rotation.y = yaw;
+    root.add(m);
   }
 
   private buildSign(): void {

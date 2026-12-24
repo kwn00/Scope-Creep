@@ -18,7 +18,7 @@
 import * as THREE from 'three';
 import { PassVariants, makeTarget, passMaterial, targetBytes, type FullScreen } from '../fullscreen';
 import { NOISE_GLSL, blueNoiseTexture } from '../noise';
-import type { HazeSettings } from './lighting';
+import { AIR_OWN, type HazeSettings } from './lighting';
 
 /** Lamps whose beams are drawn at once (the ones that matter most from where the camera is). */
 export const MAX_CONES = 8;
@@ -426,7 +426,7 @@ export class VolumetricPass {
     (u.uNoisePhase.value as THREE.Vector2).copy(f.phase);
     const h = f.haze;
     (u.uHaze.value as THREE.Vector4).set(h.density, h.baseHeight, Math.max(0, h.falloff), h.maxDist);
-    (u.uAmbient.value as THREE.Color).set(h.color).multiplyScalar(h.intensity * (useVol ? 0.15 : 1));
+    (u.uAmbient.value as THREE.Color).set(h.color).multiplyScalar(h.intensity * (useVol ? AIR_OWN : 1));
     if (useSun && light && f.sun) {
       u.tShadow.value = shadow;
       (u.uShadowMatrix.value as THREE.Matrix4).copy(light.shadow.matrix);

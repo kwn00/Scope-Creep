@@ -34,6 +34,7 @@ import { loadGraphics, defaultGraphics, saveGraphics, type GraphicsPrefs } from 
 import { Gamepads, moveFocus, ownsKey, type Dir } from './nav';
 import { preload, still, thumb } from './media';
 import titleStill from '../title/still.webp';
+import titleTall from '../title/still-tall.webp';
 import { completeScreen, type NameState } from './screens/complete';
 import { endingScreen } from './screens/ending';
 import { introScreen } from './screens/intro';
@@ -113,6 +114,8 @@ class Interface {
   private readonly dipEl = h('div', { class: 'sc-dip', 'aria-hidden': 'true' });
   private readonly doors = new Cover();
   private stillLayer: StillLayer | null = null;
+  /** The title scene is running behind its menu: no still picture in front of it. */
+  private live = false;
   private gfx: GraphicsPrefs = loadGraphics();
   private readonly modal: SettingsModal;
 
@@ -182,8 +185,9 @@ class Interface {
     window.addEventListener('keydown', (e) => this.onKey(e));
     // the focus ring belongs to the keyboard and the pad: a mouse user does not see it until a key is pressed
     this.overlay.addEventListener('pointerdown', () => this.overlay.classList.remove('is-keys'));
+    this.doors.onOpen = () => this.release();
     new Gamepads({
-      active: () => this.modal.isOpen || (this.kind !== 'playing' && this.kind !== 'none'),
+      active: () => !this.doors.closed && (this.modal.isOpen || (this.kind !== 'playing' && this.kind !== 'none')),
       move: (d) => this.navigate(d, true),
       accept: () => {
         const a = document.activeElement;
@@ -196,7 +200,7 @@ class Interface {
       },
       back: () => this.dispatchKey('Escape'),
       start: () => {
-        if (this.kind === 'pause' && !this.modal.isOpen) this.events.onResume();
+        if (this.kind === 'pause' && !this.modal.isOpen && !this.doors.closed) this.events.onResume();
       },
       seen: () => this.overlay.classList.add('is-keys'),
     });
@@ -211,7 +215,7 @@ class Interface {
     this.hud.setTimerVisible(settings.showTimer);
     this.applyLang(settings.lang, false);
     // the splash of index.html already shows the picture: take it over
-    this.stillLayer = new StillLayer(titleStill, document.getElementById('sc-boot'));
+    this.stillLayer = new StillLayer(titleStill, titleTall, document.getElementById('sc-boot'));
     this.overlay.prepend(this.stillLayer.el);
     root.appendChild(this.overlay);
   }
@@ -232,7 +236,7 @@ class Interface {
   showTitle(info: TitleInfo): void {
     this.titleInfo = info;
     this.levelsCache = { levels: info.levels, progress: info.progress };
-    this.stillLayer?.show(this.kind === 'none');
+    if (!this.live) this.stillLayer?.show(this.kind === 'none');
     this.show('title', 'title', () => titleScreen(this.ctx, info), 'off', true);
     for (const l of info.levels) void preload(thumb(l.id));
   }
@@ -329,7 +333,19 @@ class Interface {
 
   closeDoors(level: LevelMeta | null): Promise<void> {
     if (level) void preload(still(level.id));
+    // Nobody sees what is behind the doors: it must not take a key, a click or the pad. release() undoes it.
+    if (this.modal.isOpen) this.modal.close(false);
+    this.screenLayer.inert = true;
+    const a = document.activeElement;
+    if (a instanceof HTMLElement && this.screenLayer.contains(a)) a.blur();
     return this.doors.close(level);
+  }
+
+  /** The doors open: the screen behind them, by now mostly another one, takes keys again. */
+  private release(): void {
+    this.screenLayer.inert = false;
+    const first = this.view?.initialFocus;
+    if (first && !this.modal.isOpen && (!document.activeElement || document.activeElement === document.body)) first.focus({ preventScroll: true });
   }
 
   get doorsClosed(): boolean {
@@ -338,7 +354,9 @@ class Interface {
 
   titleLive(): void {
     this.stillLayer?.progress(null);
-    if (this.kind === 'title' || this.kind === 'levels') this.stillLayer?.fade();
+    if (this.kind !== 'title' && this.kind !== 'levels') return;
+    this.live = true;
+    this.stillLayer?.fade();
   }
 
   titleProgress(p: number | null): void {
@@ -346,6 +364,7 @@ class Interface {
   }
 
   titleStill(): void {
+    this.live = false;
     if (this.kind === 'title' || this.kind === 'levels') this.stillLayer?.show();
   }
 
@@ -375,7 +394,10 @@ class Interface {
     this.render = render;
     this.hud.setMode(hud);
     this.overlay.dataset.screen = kind;
-    if (kind !== 'title' && kind !== 'levels') this.stillLayer?.fade();
+    if (kind !== 'title' && kind !== 'levels') {
+      this.live = false;
+      this.stillLayer?.fade();
+    }
     this.mountView(render(), true);
   }
 
@@ -438,7 +460,7 @@ class Interface {
   }
 
   private onKey(e: KeyboardEvent): void {
-    if (e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.altKey || e.ctrlKey || e.metaKey || this.doors.closed) return;
     const menu = this.modal.isOpen || (this.kind !== 'playing' && this.kind !== 'none');
     if (menu && (e.key === 'Tab' || e.key.startsWith('Arrow'))) this.overlay.classList.add('is-keys');
     if (!this.modal.isOpen && !e.defaultPrevented) this.view?.onKey?.(e);

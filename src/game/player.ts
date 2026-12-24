@@ -56,6 +56,9 @@ export class Player {
   /** Movement computed by the last sweep() (scratch). */
   private readonly mv = { x: 0, y: 0, z: 0 };
   private readonly unstickN = { x: 0, y: 0, z: 0 };
+  private readonly tip = new RAPIER.Cylinder(0.148, 0.02);
+  /** Steps spent falling without getting anywhere. */
+  private hang = 0;
   private readonly probe = new RAPIER.Cylinder(0.06, CONFIG.PLAYER_RADIUS * 0.9);
 
   constructor(world: RAPIER.World, props: PropSystem, audio: Pick<AudioEngine, 'play'>) {
@@ -101,6 +104,7 @@ export class Player {
     this.grounded = false;
     this.coyote = 0;
     this.jumpBuffer = 0;
+    this.hang = 0;
     this.syncBody(true);
   }
 
@@ -177,7 +181,7 @@ export class Player {
       // Only its vertical part is applied (as before the split): sliding off a step's edge during the
       // snap must not shove the player back down the stairs.
       grounded = this.sweep(mx, my, mz, 0, -SNAP_DIST, 0, true);
-      if (grounded) my += m.y;
+      if (grounded && (m.y > -0.02 || !this.inFloor(mx, my + m.y, mz))) my += m.y;
     } else {
       // Airborne (or taking off): one combined sweep. Grounded only on a walkable surface (never on
       // near-vertical seams between stacked boxes), and never while rising — brushing a ledge's
@@ -201,6 +205,10 @@ export class Player {
     if (grounded && !this.grounded && vel.y < -5.5) {
       this.audio.play('land', { volume: clamp((-vel.y - 4) / 12, 0.15, 0.8), pitch: 0.8 });
     }
+    // Hanging between two steep edges (a sofa and the wall): nothing to stand on, nothing to fall into. Count it as ground,
+    // or the player could never jump out.
+    this.hang = !grounded && vel.y < -0.5 && Math.abs(my) < 1e-3 && got < 1e-3 ? this.hang + 1 : 0;
+    if (this.hang > 5) grounded = true;
     if (grounded && vel.y < 0) vel.y = 0;
 
     // Footsteps.
@@ -302,6 +310,13 @@ export class Player {
       if (c && c.normal1.y >= COS_MAX_SLOPE) return true;
     }
     return false;
+  }
+
+  /** The ground sweep now and then ends inside a flat floor (Rapier); a thin rod from the soles to the shins tells. */
+  private inFloor(dx: number, dy: number, dz: number): boolean {
+    const c = this.v;
+    c.x = this.feet.x + dx; c.y = this.feet.y + dy + 0.154; c.z = this.feet.z + dz;
+    return this.world.intersectionWithShape(c, IDENTITY_ROT, this.tip, FLAGS.EXCLUDE_SENSORS, QUERY.playerMove, this.collider) !== null;
   }
 
   private hitCeiling(): boolean {

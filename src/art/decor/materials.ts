@@ -321,7 +321,8 @@ export function labelMaterial(style: 'screen' | 'exit' | 'caption', text: string
     const map = labelTexture(style, text, variant);
     m = style === 'caption'
       ? new THREE.MeshStandardMaterial({ map, vertexColors: true, roughness: 0.75 })
-      : new THREE.MeshBasicMaterial({ color: style === 'screen' ? SCREEN : 0xffffff, map, vertexColors: true });
+      // a screen with a text of its own lies 3 mm in front of the drawn picture of the same model, whose glowing strokes are ON_TOP
+      : new THREE.MeshBasicMaterial({ color: style === 'screen' ? SCREEN : 0xffffff, map, vertexColors: true, ...(style === 'screen' ? { ...ON_TOP, polygonOffsetUnits: 3 * ON_TOP.polygonOffsetUnits } : null) });
     m.name = `decor:label:${style}`;
     m.userData.shared = true;
     labelMats.set(key, m);

@@ -5,10 +5,11 @@
 interface TimerExt { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number }
 
 const POOL = 6;
+const extension = (gl: WebGL2RenderingContext): TimerExt | null => gl.getExtension('EXT_disjoint_timer_query_webgl2') as TimerExt | null;
 
 export class GpuTimer {
   private readonly gl: WebGL2RenderingContext;
-  private readonly ext: TimerExt | null;
+  private ext: TimerExt | null;
   private readonly free: WebGLQuery[] = [];
   private readonly busy: WebGLQuery[] = [];
   private made = 0;
@@ -16,7 +17,7 @@ export class GpuTimer {
 
   constructor(gl: WebGL2RenderingContext) {
     this.gl = gl;
-    this.ext = gl.getExtension('EXT_disjoint_timer_query_webgl2') as TimerExt | null;
+    this.ext = extension(gl);
   }
 
   get available(): boolean {
@@ -63,5 +64,11 @@ export class GpuTimer {
   forget(): void {
     this.free.length = this.busy.length = this.made = 0;
     this.open = false;
+  }
+
+  /** The context is back: extensions have to be asked for again. */
+  renew(): void {
+    this.forget();
+    this.ext = extension(this.gl);
   }
 }

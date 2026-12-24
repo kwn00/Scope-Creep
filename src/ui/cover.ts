@@ -31,6 +31,8 @@ export class Cover {
   private progress = 0;
   private seq = 0;
   private quips = 0;
+  /** The doors begin to open: what is behind them may be used from now on. */
+  onOpen: (() => void) | null = null;
 
   constructor() {
     this.fill = h('i');
@@ -42,16 +44,17 @@ export class Cover {
     this.pct = h('span', { class: 'sc-num' });
     this.el = h(
       'div',
-      { class: 'sc-doors', 'aria-live': 'polite' },
+      { class: 'sc-doors' },
       h('div', { class: 'sc-doors__leaf sc-doors__leaf--l' }, h('div', { class: 'sc-doors__art' })),
       h('div', { class: 'sc-doors__leaf sc-doors__leaf--r' }, h('div', { class: 'sc-doors__art' })),
       h(
         'div',
         { class: 'sc-doors__plate' },
         h('div', { class: 'sc-doors__head' }, svg(markSvg(), 'sc-mark'), this.lead),
-        h('div', { class: 'sc-doors__floor' }, this.key, this.name),
+        // where the lift is going is read out once; the progress bar tells how far it is to those who ask
+        h('div', { class: 'sc-doors__floor', 'aria-live': 'polite' }, this.key, this.name),
         this.bar,
-        h('div', { class: 'sc-doors__meta' }, this.quip, this.pct),
+        h('div', { class: 'sc-doors__meta', 'aria-hidden': 'true' }, this.quip, this.pct),
       ),
     );
     this.el.hidden = true;
@@ -93,6 +96,7 @@ export class Cover {
     if (seq !== this.seq || !this.shut) return;
     this.shut = false;
     this.el.classList.remove('is-shut');
+    this.onOpen?.();
     await wait(prefersReducedMotion() ? 260 : OPEN_MS);
     if (!this.shut) this.el.hidden = true;
   }
@@ -122,12 +126,13 @@ export class StillLayer {
   private readonly bar: HTMLElement;
   private hideTimer = 0;
 
-  /** `boot`: the splash of index.html; its picture is adopted so that nothing flickers when the script takes over. */
-  constructor(url: string, boot: HTMLElement | null) {
-    const own = boot?.querySelector('img') ?? null;
-    const img = own ?? h('img', { src: url, alt: '' });
-    img.removeAttribute('id');
-    img.className = 'sc-still__img';
+  /**
+   * `boot`: the splash of index.html; its picture is adopted so that nothing flickers when the script takes over. `wide` and `tall`
+   * for windows on both sides of 17:10: the camera of the title keeps the whole word in view and shows more above and below it instead.
+   */
+  constructor(wide: string, tall: string, boot: HTMLElement | null) {
+    const img = boot?.querySelector('picture') ?? h('picture', null, h('source', { srcset: wide, media: '(min-aspect-ratio: 17/10)' }), h('img', { src: tall, alt: '' }));
+    img.querySelector('img')!.className = 'sc-still__img';
     this.bar = h('i');
     this.el = h('div', { class: 'sc-still', 'aria-hidden': 'true' }, img, h('div', { class: 'sc-still__bar' }, this.bar));
     boot?.remove();

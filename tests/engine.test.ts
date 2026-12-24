@@ -103,6 +103,24 @@ function plateDef(over: Partial<PlateDef> = {}): PlateDef {
 }
 
 describe('player controller', () => {
+  it('can jump out of a slot that is too narrow to fall into', () => {
+    // a low box half a metre from a wall: the round foot of the capsule hangs between two edges, both too steep to stand on
+    const r = rig();
+    solid(r.world, [-10, -1, -10], [10, 0, 10]);
+    solid(r.world, [-3, 0, -3], [3, 0.8, -1]);
+    solid(r.world, [-3, 0, -0.45], [3, 0.8, 2]);
+    r.player.teleport(0, 1.0, -0.725, Math.PI / 2, 0);
+    for (let i = 0; i < 90; i++) r.step();
+    const y = r.player.feet.y;
+    expect(y).toBeGreaterThan(0.3); // hangs
+    let top = y;
+    for (let i = 0; i < 60; i++) {
+      r.step({}, i % 20 === 0);
+      top = Math.max(top, r.player.feet.y);
+    }
+    expect(top).toBeGreaterThan(y + 0.8);
+  });
+
   it('walks straight across a pressure plate (pad at rest and moving) without freezing', () => {
     for (const toggling of [false, true]) {
       const r = rig();
@@ -270,6 +288,22 @@ describe('pressure plate mass', () => {
     plate.def.minMass = 160; // needs the stacked ones too
     for (let i = 0; i < 20; i++) r.step();
     expect(plate.active).toBe(true);
+  });
+
+  it('gives a prop back that has come to rest inside a wall or a floor', () => {
+    const r = rig();
+    solid(r.world, [-10, -1, -10], [10, 0, 10]);
+    const d = r.props.add({ id: 'd', kind: 'die', pos: [3, 1, 3], scale: 0.24 });
+    for (let i = 0; i < 200; i++) r.step();
+    expect(d.body.isSleeping()).toBe(true);
+    // squeezed into the seam: put there asleep, as the solver leaves it
+    r.props.place(d, new THREE.Vector3(0, -0.3, 0), id, 0.24);
+    r.step();
+    d.curPos.set(0, -0.3, 0);
+    d.body.sleep();
+    d.sleeping = false;
+    r.props.afterStep(DT);
+    expect(d.curPos.y).toBeCloseTo(1, 3);
   });
 
   it('does not count a prop standing on the floor beside the pad', () => {

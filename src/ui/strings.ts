@@ -2,7 +2,7 @@
  * Every player-facing UI string, bilingual. Resolve with `t(key)` (current language via src/i18n.ts)
  * or the small formatter helpers below for strings with parameters.
  */
-import { getLang, tx } from '../i18n';
+import { curly, getLang, tx } from '../i18n';
 import type { Txt } from '../types';
 
 type Pair = { en: string; ko: string };
@@ -21,7 +21,7 @@ export const S = {
   language: { en: 'Language', ko: '언어' },
   touchNotice: {
     en: 'Scope Creep is made for a desktop with mouse & keyboard. Touch controls are not supported.',
-    ko: 'Scope Creep는 마우스와 키보드가 있는 데스크톱용 게임이에요. 터치 조작은 지원하지 않아요.',
+    ko: 'Scope Creep은 마우스와 키보드가 있는 데스크톱용 게임이에요. 터치 조작은 지원하지 않아요.',
   },
 
   // footer hints
@@ -212,6 +212,8 @@ export const DONE_COMMENTS: readonly Pair[] = [
   { en: 'Approved. Also, why is the mug the size of a car?', ko: '승인합니다. 그런데 머그컵이 왜 자동차만 하죠?' },
   { en: 'Ship it. Then ship more of it.', ko: '출시하세요. 그리고 더 출시하세요.' },
   { en: 'Good job! I added three more tickets to your backlog.', ko: '수고했어요! 백로그에 티켓 세 개 더 넣어 뒀어요.' },
+  { en: 'Everybody agreed. We need a meeting about that.', ko: '모두가 동의했어요. 이 일로 회의를 잡아야겠네요.' },
+  { en: 'Scope complete. Please do not touch anything on your way out.', ko: '범위 확정입니다. 나가는 길에 아무것도 건드리지 마세요.' },
 ];
 
 export function pick(list: readonly Pair[], index: number): string {
@@ -277,5 +279,6 @@ export function credits(): Array<[string, string]> {
 
 /** Resolve a level/engine-provided bilingual text. Re-exported for convenience. */
 export function txt(v: Txt | undefined | null): string {
-  return tx(v);
+  // NEXT SPRINT is the name of the lift: never on two lines. Nor does a range (110–180 kg) break, or a Korean particle leave its bracket.
+  return curly(tx(v)).replace(/NEXT SPRINT/g, 'NEXT\u00a0SPRINT').replace(/(\d)–(?=\d)/g, '$1\u2060–\u2060').replace(/\)(?=[\uac00-\ud7a3])/g, ')\u2060');
 }

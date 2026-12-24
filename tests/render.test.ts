@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { exposureFor, inverseLook, meter, viewBlock } from '../src/render/direct';
 import { adaptation, DEFAULT_GRADE, whiteBalance } from '../src/render/grade';
 import { lodReady, MeshChunks } from '../src/render/chunks';
+import { GpuTimer } from '../src/render/gpuTimer';
 import { DepthPicture, type OccluderBox } from '../src/render/occlusion';
 import { ATTRS, buildLods, patched, seamLock } from '../src/render/lod';
 import { ChangeWatch, liveLamp, wrapFragmentSource } from '../src/render/gbuffer';
@@ -411,6 +412,39 @@ describe('static meshes in pieces', () => {
     const c = new MeshChunks('t3', [small, glass], 'low', true);
     expect(c.stats.meshes).toBe(0);
     c.dispose();
+  });
+});
+
+describe('coats of paint', () => {
+  it('are drawn whole: they write no depth, so the order of their triangles is all that tells which is on top', () => {
+    const g = new THREE.PlaneGeometry(10, 10, 60, 60); // more than enough triangles to be cut
+    const make = (name: string, material: THREE.Material): THREE.Mesh => Object.assign(new THREE.Mesh(g, material), { name });
+    const wall = make('static:wall', new THREE.MeshStandardMaterial());
+    const coat = make('static:coat:paint|0|0', new THREE.MeshStandardMaterial({ depthWrite: false }));
+    const order = Array.from(g.index!.array);
+    const c = new MeshChunks('t4', [wall, coat], 'low', true);
+    expect(c.sources.map((m) => m.name)).toEqual(['static:wall']);
+    expect(coat.layers.mask).toBe(1);
+    expect(Array.from(coat.geometry.index!.array)).toEqual(order);
+    c.dispose();
+  });
+});
+
+describe('GPU timer', () => {
+  it('asks for its extension again when the context comes back', () => {
+    let asked = 0;
+    const begun: number[] = [];
+    const gl = {
+      getExtension: () => ({ TIME_ELAPSED_EXT: ++asked, GPU_DISJOINT_EXT: 0 }), createQuery: () => ({}), endQuery: () => {},
+      beginQuery: (target: number) => { begun.push(target); },
+    } as unknown as WebGL2RenderingContext;
+    const t = new GpuTimer(gl);
+    t.begin();
+    t.end();
+    t.forget();
+    t.renew();
+    t.begin();
+    expect(begun).toEqual([1, 2]);
   });
 });
 

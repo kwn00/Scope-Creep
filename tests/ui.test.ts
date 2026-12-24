@@ -6,7 +6,8 @@ import { LEVELS, DEV_LEVELS } from '../src/levels';
 import { defaultGraphics, sanitizeGraphics } from '../src/ui/graphics';
 import { Gamepads, ownsKey, pickNext, type PadHandler } from '../src/ui/nav';
 import { formatPar } from '../src/ui/format';
-import { S, LOADING_QUIPS, MEMO_QUIPS, DONE_COMMENTS } from '../src/ui/strings';
+import { S, LOADING_QUIPS, MEMO_QUIPS, DONE_COMMENTS, txt } from '../src/ui/strings';
+import { curly } from '../src/i18n';
 import beauty from '../src/ui/world/beauty.json';
 
 describe('graphics options', () => {
@@ -62,6 +63,14 @@ describe('texts', () => {
       expect(v.en && v.ko, k).toBeTruthy();
     }
     for (const list of [LOADING_QUIPS, MEMO_QUIPS, DONE_COMMENTS]) for (const v of list) expect(v.en && v.ko).toBeTruthy();
+  });
+  it('Management says something new after every level', () => {
+    expect(DONE_COMMENTS.length).toBeGreaterThanOrEqual(LEVELS.length);
+  });
+  it('sets type: printed quotes, the name of the lift on one line, no lost particle', () => {
+    expect(curly(`"It's fine," he said. ['ok'] "대담하게."`)).toBe('“It’s fine,” he said. [‘ok’] “대담하게.”');
+    expect(txt('Take the NEXT SPRINT elevator')).toBe('Take the NEXT\u00a0SPRINT elevator');
+    expect(txt('(110–180kg)로 출고하세요 (끝)')).toBe('(110\u2060–\u2060180kg)\u2060로 출고하세요 (끝)');
   });
   it('par times', () => {
     expect(formatPar(240)).toBe('4:00');

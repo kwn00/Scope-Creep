@@ -49,7 +49,7 @@ visual: {
 
 `ArchMat` is a string: a **slot** (`paint gloss plastic rubber oak walnut birch ply metal steel chrome brass felt fabric
 velvet leather marble stone concrete cork perf`) or a **finish** (`brick`, `marbleGreen`, `travertine` …), with an
-optional colour that multiplies: `'paint#22313a'`, `'walnut#c9a27e'`, `'brass'`. Colours are vertex colours: a hundred of
+optional colour that multiplies: `'paint#22313a'`, `'walnut#c9a27e'`, `'brass'` (satin brass, `#d9a85c`; the other metals are pale without a tint). Colours are vertex colours: a hundred of
 them cost nothing, but every further **slot or finish** is one more draw call per room.
 
 Where a whole surface is meant (`field`, `floor`, `skin()`, `niche.back`) it is a `Finish`:

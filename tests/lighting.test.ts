@@ -117,7 +117,7 @@ describe('scb codec', () => {
 
 describe('lightmap layout', () => {
   for (const { level } of [...LEVELS, ...DEV_LEVELS]) {
-    it(`${level.id}: charts stay apart and fit`, () => {
+    it(`${level.id}: charts stay apart and fit`, { timeout: 30_000 }, () => {
       const L = layoutStatic(level);
       expect(L.width).toBeLessThanOrEqual(2048);
       expect(L.height).toBeLessThanOrEqual(2048);

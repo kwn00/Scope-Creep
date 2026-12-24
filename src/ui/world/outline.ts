@@ -1,7 +1,8 @@
 /**
  * A clean line around one object: what the crosshair can pick up, what is growing or shrinking in the player's hands,
- * what was just let go (the line runs outwards and fades). The object is drawn as a flat mask (only where it is
- * really visible), then the pixels just outside the mask are painted. Works on the part of the screen it covers.
+ * what was just let go (the line runs outwards and fades). The object is drawn as a flat mask, then the pixels just outside
+ * the mask are painted. What furniture hides of the object at the crosshair counts weakly: it shows as a faint silhouette, or
+ * nobody would know that a thing inside a cabinet can still be picked up. Works on the part of the screen the object covers.
  */
 import * as THREE from 'three';
 import { makeTarget, passMaterial } from '../../render/fullscreen';
@@ -13,14 +14,15 @@ const MASK_FRAG = /* glsl */ `
 layout(location = 0) out highp vec4 oColor;
 uniform highp sampler2D tDepth;
 uniform vec3 uCam;     // near, far, 1 = there is a depth buffer to compare with
+uniform float uHidden; // what counts for a pixel with something in front of it
 void main() {
+  oColor = vec4(1.0);
   if (uCam.z > 0.5) {
     float d = texelFetch(tDepth, ivec2(gl_FragCoord.xy), 0).r;
     float a = uCam.x * uCam.y / (uCam.y - d * (uCam.y - uCam.x));
     float b = uCam.x * uCam.y / (uCam.y - gl_FragCoord.z * (uCam.y - uCam.x));
-    if (b > a * 1.01 + 0.004) discard;
+    if (b > a * 1.01 + 0.004) oColor = vec4(uHidden); // blended with max(): the back of an object never hides its front
   }
-  oColor = vec4(1.0);
 }`;
 const LINE_VERT = /* glsl */ `
 uniform vec4 uRect;    // centre and half size in clip space
@@ -41,12 +43,15 @@ void main() {
   if (uOn < 0.5) discard;
   vec2 uv = gl_FragCoord.xy / vec2(textureSize(tMask, 0));
   vec2 c = abs(uv * 2.0 - 1.0 - uRect.xy);
-  if (c.x > uRect.z || c.y > uRect.w || texture(tMask, uv).r > 0.5) discard;
+  float inside = texture(tMask, uv).r;
+  if (c.x > uRect.z || c.y > uRect.w || inside > 0.7) discard;
   float a = 0.0;
   for (int i = 0; i < 12; i++) {
     float t = float(i) * 0.52359878;
     a = max(a, texture(tMask, uv + vec2(cos(t), sin(t)) * uStep).r);
   }
+  // hidden part: a thin veil, and the line where the visible part begins
+  if (inside > 0.2) a = max(0.13, smoothstep(0.55, 1.0, a));
   vec4 o = vec4(uTint.rgb * uTint.a, uTint.a) * a;
   if (uWave.a > 0.004) {
     // how far away the object is, in rings: the front is where the outer ring touches it and the inner one does not
@@ -65,13 +70,16 @@ void main() {
 }`;
 
 const IVORY = [1, 0.9, 0.74] as const;
+/** Weight of what is behind something else. */
+const HIDDEN = 0.42;
 
 export class Outline {
   readonly object: THREE.Mesh;
   private readonly mask = makeTarget('outline:mask', { type: THREE.UnsignedByteType });
   private readonly maskMat = new THREE.ShaderMaterial({
     name: 'outline:mask', glslVersion: THREE.GLSL3, vertexShader: MASK_VERT, fragmentShader: MASK_FRAG, side: THREE.DoubleSide,
-    uniforms: { tDepth: { value: null }, uCam: { value: new THREE.Vector3() } }, depthTest: false, depthWrite: false, toneMapped: false, fog: false,
+    uniforms: { tDepth: { value: null }, uCam: { value: new THREE.Vector3() }, uHidden: { value: 0 } }, depthTest: false, depthWrite: false, toneMapped: false, fog: false,
+    blending: THREE.CustomBlending, blendEquation: THREE.MaxEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
   });
   private readonly line = passMaterial('outline:line', LINE_FRAG.replace('in vec2 vUv;', ''), {
     tMask: { value: this.mask.texture }, uRect: { value: new THREE.Vector4(0, 0, 1, 1) }, uStep: { value: new THREE.Vector2() }, uTint: { value: new THREE.Vector4(1, 0.93, 0.8, 0) },
@@ -178,6 +186,7 @@ export class Outline {
     const m = this.maskMat.uniforms;
     m.tDepth.value = rt?.depthTexture ?? null;
     (m.uCam.value as THREE.Vector3).set(camera.near, camera.far, rt?.depthTexture ? 1 : 0);
+    m.uHidden.value = this.waveObj === t ? 0 : HIDDEN; // a running line only starts where the object is seen
     // draw the object alone; it stays where it is in the scene graph
     this.scene.children = [t];
     const auto = r.autoClear;

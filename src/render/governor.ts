@@ -387,6 +387,31 @@ export class QualityGovernor {
     this.period = RATES.map((hz) => 1000 / hz).find((k) => Math.abs(p - k) < k * 0.04) ?? Math.max(4, p);
   }
 
+  /**
+   * An animation frame in which nothing was drawn (loading, a screen in front of the picture). Those come as fast as the display goes, so
+   * they show its rate even on a machine that never draws that fast: 20.8 ms are three refreshes of a 144 Hz display, late, and yet nearly
+   * on time for 60 Hz. Only the usual rates count, the main thread is busy at such times.
+   */
+  idle(interval: number): void {
+    const q = this.quiet;
+    q[this.quietCount++ % q.length] = interval;
+    if (this.quietCount < q.length || this.quietCount % 6) return;
+    const s = this.quietSorted;
+    s.set(q);
+    s.sort();
+    if (s[5] - s[1] > s[4] * 0.06) return;
+    const p = RATES.map((hz) => 1000 / hz).find((k) => Math.abs(s[4] - k) < k * 0.04);
+    if (p && p < this.period * 0.9) this.period = p;
+  }
+  private readonly quiet = new Float32Array(24);
+  private readonly quietSorted = new Float32Array(24);
+  private quietCount = 0;
+
+  /** How many such frames there have been. After 30 in a row the rate is known. */
+  get quietFrames(): number {
+    return this.quietCount;
+  }
+
   /** Median of the newest `n` entries (missing GPU times are left out). */
   private median(ring: Float32Array, n: number): number {
     const s = this.sorted;

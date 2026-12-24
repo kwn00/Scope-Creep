@@ -1,8 +1,15 @@
 /** Simple elements: hint trigger, point light. */
 import * as THREE from 'three';
-import type { HintDef, LightDef } from '../../types';
+import { tx } from '../../i18n';
+import type { HintDef, LightDef, Txt } from '../../types';
 import { PLAYER_CENTER } from '../player';
 import { Phase, type ElementCtx, type GameElement } from './types';
+
+/** Time to notice a hint and to read it at an easy pace (ms). Hangul says more per letter. */
+function readingMs(text: Txt): number {
+  const s = tx(text);
+  return 2600 + s.length * (/[\uac00-\ud7a3]/.test(s) ? 110 : 62);
+}
 
 export class HintElement implements GameElement {
   readonly phase = Phase.Trigger;
@@ -26,7 +33,7 @@ export class HintElement implements GameElement {
       Math.abs(cy - d.pos[1]) <= d.size[1] / 2 + PLAYER_CENTER;
     if (inside && !this.inside && (!this.shown || d.once === false)) {
       this.shown = true;
-      this.ctx.ui.toast(d.text, { kind: 'hint', ms: 5200 });
+      this.ctx.ui.toast(d.text, { kind: 'hint', ms: Math.max(5200, readingMs(d.text)) });
     }
     this.inside = inside;
   }

@@ -12,15 +12,33 @@ import type { LevelDef, Quality } from '../types';
 /** `path → content hash`, written by scripts/gfx/manifest.mjs. Empty until loaded (or in dev). */
 let manifest: Record<string, string> = {};
 let manifestPromise: Promise<void> | null = null;
+/** We know what this build has (or that it has no list). */
+let listed = false;
 
-/** Load the version manifest once. Never rejects. */
+const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+/** Pauses before the second and the third try of a download (ms). */
+const AGAIN = [400, 1500];
+
+/** Load the version manifest. Once; only when the network failed the next one who asks tries again. Never rejects. */
 export function loadManifest(): Promise<void> {
   return (manifestPromise ??= (async () => {
-    try {
-      const res = await fetch('/gfx/manifest.json', { cache: 'no-cache' });
-      if (res.ok && (res.headers.get('content-type') ?? '').includes('json')) manifest = (await res.json()) as Record<string, string>;
-    } catch {
-      /* offline / not generated yet: unversioned URLs still work */
+    for (let i = 0; ; i++) {
+      try {
+        const res = await fetch('/gfx/manifest.json', { cache: 'no-cache' });
+        if (res.status >= 500) throw new Error(`HTTP ${res.status}`);
+        // anything else: not generated yet (development), unversioned URLs still work
+        if (res.ok && (res.headers.get('content-type') ?? '').includes('json')) manifest = (await res.json()) as Record<string, string>;
+        listed = true;
+        return;
+      } catch (err) {
+        if (i < AGAIN.length) {
+          await pause(AGAIN[i]);
+          continue;
+        }
+        console.warn('[assets] no list of files, using the fallbacks', err);
+        manifestPromise = null;
+        return;
+      }
     }
   })());
 }
@@ -50,24 +68,40 @@ export function initLoaders(renderer: THREE.WebGLRenderer): void {
 
 /** Load a KTX2 texture, or null when it is missing / unsupported. */
 export async function loadKtx2(path: string): Promise<THREE.CompressedTexture | null> {
-  if (!ktx2 || !hasAsset(path)) return null;
+  const loader = ktx2;
+  if (!loader || !hasAsset(path)) return null;
+  const file = await counted(path);
+  if (!file) return null;
   try {
-    const t = await ktx2.loadAsync(assetUrl(path));
+    const t = await new Promise<THREE.Texture>((resolve, reject) => loader.parse(file, resolve, reject));
     t.name = path;
     return t as THREE.CompressedTexture;
   } catch (err) {
-    console.warn(`[assets] ${path} failed to load, using the fallback`, err);
+    console.warn(`[assets] ${path} cannot be decoded, using the fallback`, err);
     return null;
   }
 }
 
 export async function loadGltf(path: string): Promise<GLTF | null> {
   if (!gltf || !hasAsset(path)) return null;
+  const file = await counted(path);
+  if (!file) return null;
   try {
-    return await gltf.loadAsync(assetUrl(path));
+    return await gltf.parseAsync(file, '/gfx/');
   } catch (err) {
-    console.warn(`[assets] ${path} failed to load, using the fallback`, err);
+    console.warn(`[assets] ${path} cannot be decoded, using the fallback`, err);
     return null;
+  }
+}
+
+/** Downloads that the loading bar counts one by one (Game.prepare listens to three's manager). */
+async function counted(path: string): Promise<ArrayBuffer | null> {
+  const m = THREE.DefaultLoadingManager;
+  m.itemStart(path);
+  try {
+    return await loadBinary(path);
+  } finally {
+    m.itemEnd(path);
   }
 }
 
@@ -83,16 +117,59 @@ export function loadBinary(path: string): Promise<ArrayBuffer | null> {
 
 const flying = new Map<string, Promise<ArrayBuffer | null>>();
 
+/** Files the network did not deliver. Nothing is wrong with them: whoever remembers failures must not remember these. */
+const undelivered = new Set<string>();
+export const wasUndelivered = (path: string): boolean => undelivered.has(path) || !listed;
+
 async function fetchBinary(path: string): Promise<ArrayBuffer | null> {
   if (!hasAsset(path)) return null;
   try {
-    const res = await fetch(assetUrl(path));
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return await res.arrayBuffer();
+    let file = await download(path, 'default');
+    if (CHECKED.test(path) && !(await isRight(path, file))) {
+      // Hosting ignores the version in the address. An old copy of ours may be stored under it, or the site has been
+      // updated while this page was open: then even a fresh download is another file than the one this page was made for.
+      file = await download(path, 'reload');
+      if (!(await isRight(path, file))) outdated = true;
+    }
+    undelivered.delete(path);
+    return file;
   } catch (err) {
+    undelivered.add(path);
     console.warn(`[assets] ${path} failed to load, using the fallback`, err);
     return null;
   }
+}
+
+/** One file, with a second and a third try when the network stumbles. */
+async function download(path: string, cache: RequestCache): Promise<ArrayBuffer> {
+  for (let i = 0; ; i++) {
+    let gone = false;
+    try {
+      const res = await fetch(assetUrl(path), { cache });
+      if (res.ok) return await res.arrayBuffer();
+      gone = res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429;
+      throw new Error(`HTTP ${res.status}`);
+    } catch (err) {
+      if (gone || i >= AGAIN.length) throw err;
+      await pause(AGAIN[i]);
+    }
+  }
+}
+
+/** Belong together with the code of this page: light and models of the levels. Textures fit any version. */
+const CHECKED = /^(bake|decor)\//;
+let outdated = false;
+/** The site was updated since this page was opened: its files no longer fit, a reload gets the new version. */
+export const pageOutdated = (): boolean => outdated;
+
+/** Is this the file that the manifest means? (First ten digits of its SHA-256; true where the browser cannot tell.) */
+async function isRight(path: string, file: ArrayBuffer): Promise<boolean> {
+  const want = manifest[path];
+  if (!want || !globalThis.crypto?.subtle) return true;
+  const [a, b] = new Uint8Array(file, 0, Math.min(2, file.byteLength));
+  if (path.endsWith('.gz') && !(a === 0x1f && b === 0x8b)) return true; // unpacked on its way here by server or browser
+  const d = new Uint8Array(await crypto.subtle.digest('SHA-256', file));
+  return Array.from(d.subarray(0, 5), (b) => b.toString(16).padStart(2, '0')).join('') === want;
 }
 
 // ───────────────────────────── per-level preloaders ─────────────────────────────

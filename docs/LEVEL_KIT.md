@@ -200,6 +200,8 @@ Wall and ceiling kinds take the box centre; `curtain`, `greenWall`, `breakerPane
 0.3 m. Rules: never in or beside a solution path, a doorway, a plate or the way of a prop that grows; 1.2 m of circulation stays free; the back of
 it within 3 m of open floor, and nothing deeper than 1 m away from a wall, so that no prop can get lost behind it. Props fly through decor without a
 collider: keep such pieces out of the zones where props are thrown. Rugs, small things on tables, ceiling and wall pieces do not need it.
+Only for pieces without colliders of their own: over a solid (a `fit()` box, a pot's collider) the blocker ends at that solid, 0.4 m above the
+floor, and becomes one more edge to get stuck on.
 
 **Contact:** things on a table get the height of the table top as `floorY` (`topOf(box)`); check-support lists what floats.
 

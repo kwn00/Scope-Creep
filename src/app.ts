@@ -30,7 +30,7 @@ import { createDebugAPI } from './game/debug';
 import { loadSave, writeSave, recordCompletion, sanitizeSettings, sanitizeName, type SaveData } from './storage';
 import { detectQuality, isQuality, pickTier, reconsider, readTier, stillValid, writeTier } from './render';
 import { warmArt } from './art';
-import { loadManifest } from './assets';
+import { loadManifest, pageOutdated } from './assets';
 import { loadTitle, TITLE_ID, TITLE_MODULE } from './title/attach';
 import { poseAt } from './title/path';
 import { titleSetReady } from './title/set';
@@ -88,6 +88,24 @@ function nextPaint(): Promise<void> {
 }
 
 const wait = (ms: number): Promise<void> => new Promise((res) => window.setTimeout(res, ms));
+
+/** When this tab last reloaded itself to get the new version of the site (App.renewed). */
+const RENEWED = 'scope-creep:renewed';
+function recentlyRenewed(): boolean {
+  try {
+    return Date.now() - Number(sessionStorage.getItem(RENEWED) ?? 0) < 600000;
+  } catch {
+    return false;
+  }
+}
+
+/** This page's address with a level to open, or without. */
+function withLevel(id: string | null): string {
+  const u = new URL(location.href);
+  if (id) u.searchParams.set('level', id);
+  else u.searchParams.delete('level');
+  return u.href;
+}
 
 class App implements ScopeUIEvents {
   private readonly root: HTMLElement;
@@ -152,6 +170,8 @@ class App implements ScopeUIEvents {
     this.audio.setMasterVolume(this.save.settings.masterVolume);
 
     const requested = this.params.get('level');
+    // that address was ours (renewed()): the next reload shows the title again
+    if (requested && recentlyRenewed()) history.replaceState(null, '', withLevel(null));
     const reqMod = requested ? this.find(requested) : undefined;
     this.engine = this.startEngine(stage);
 
@@ -233,7 +253,9 @@ class App implements ScopeUIEvents {
   /** Signs in the levels are painted with the interface's typeface: have it before the first one is drawn. */
   private async loadFonts(): Promise<void> {
     if (!document.fonts?.load) return;
-    const jobs = ['400 16px Pretendard', '700 16px Pretendard', "700 16px 'Scope Display'"].map((f) => document.fonts.load(f, 'Aa0가').catch(() => []));
+    // Hangul comes in two files, and asking for a syllable fetches both
+    const sample = this.save.settings.lang === 'ko' ? 'Aa0가' : 'Aa0';
+    const jobs = ['400 16px Pretendard', '700 16px Pretendard', "700 16px 'Scope Display'"].map((f) => document.fonts.load(f, sample).catch(() => []));
     await Promise.race([Promise.all(jobs), wait(4000)]);
   }
 
@@ -397,6 +419,7 @@ class App implements ScopeUIEvents {
     bar(0.05);
     await this.prepare(m, (f) => bar(0.05 + 0.55 * f));
     if (ticket !== this.ticket) return false;
+    if (m !== TITLE_MODULE && this.renewed(m)) return new Promise(() => {}); // the page is on its way out
     bar(0.6);
     await nextPaint(); // let the bar show first
     if (ticket !== this.ticket) return false;
@@ -411,6 +434,22 @@ class App implements ScopeUIEvents {
     applyLook(this.game, this.ui.graphics());
     this.game.renderFrame(); // compiles what is left while the screen is still covered
     bar(1);
+    return true;
+  }
+
+  /**
+   * The site was updated while this page was open: light and furniture of the new version do not fit the levels of this
+   * one. Behind the shut doors nobody notices a reload that goes on to the same level. Once: should it not help, better
+   * an odd level than a page that reloads for ever.
+   */
+  private renewed(m: LevelModule): boolean {
+    if (this.testMode || !pageOutdated() || recentlyRenewed()) return false;
+    try {
+      sessionStorage.setItem(RENEWED, String(Date.now()));
+    } catch {
+      return false; // nowhere to remember it
+    }
+    location.replace(withLevel(m.level.id));
     return true;
   }
 
@@ -443,6 +482,7 @@ class App implements ScopeUIEvents {
     if (this.state !== 'title') return;
     this.stage.stop();
     this.game.suspended = true;
+    this.ticket++; // the tier may have changed while an earlier call was still loading
     const next = this.continueLevel() ?? LEVELS[0] ?? DEV_LEVELS[0] ?? null;
     let ok = false;
     if (this.save.settings.quality !== 'low') {
@@ -452,7 +492,9 @@ class App implements ScopeUIEvents {
         console.warn('[title] live scene not available', err);
       }
       if (this.state !== 'title') return;
-      ok = ok && titleSetReady() && this.game.runtime?.lighting.baked === true;
+      // measuring may have found 'low' by now, or the player has chosen it
+      const { quality } = this.save.settings;
+      ok = ok && (quality as Quality) !== 'low' && titleSetReady() && this.game.runtime?.lighting.baked === true;
     }
     this.ui.titleProgress(null);
     if (ok) {
@@ -666,12 +708,14 @@ class App implements ScopeUIEvents {
   // ───────────────────────────── UIEvents ─────────────────────────────
 
   onStart(): void {
+    if (this.state === 'loading') return;
     this.audio.unlock();
     const m = this.continueLevel() ?? LEVELS[0] ?? DEV_LEVELS[0];
     if (m) void this.openIntro(m);
   }
 
   onSelectLevel(levelId: string): void {
+    if (this.state === 'loading') return;
     this.audio.unlock();
     const m = this.find(levelId);
     if (!m) return;
@@ -695,7 +739,7 @@ class App implements ScopeUIEvents {
 
   onRestart(): void {
     const m = this.current;
-    if (!m) return;
+    if (!m || (this.state !== 'paused' && this.state !== 'complete')) return;
     this.audio.unlock();
     this.reload(m);
     this.pending = null;
@@ -709,6 +753,7 @@ class App implements ScopeUIEvents {
   }
 
   onNextLevel(): void {
+    if (this.state !== 'complete') return; // a second press while the next level loads: `current` may already be that one
     const m = this.current;
     const next = m ? this.nextOf(m) : null;
     if (next) {
@@ -744,7 +789,7 @@ class App implements ScopeUIEvents {
     if (langChanged) {
       setLang(s.lang);
       this.ui.setLang(s.lang);
-      if (this.running) this.game.refreshText();
+      if (this.running) void this.loadFonts().then(() => this.game.refreshText());
     }
     if (this.running) this.applySettings(s);
     this.audio.setMasterVolume(s.masterVolume);
@@ -754,6 +799,7 @@ class App implements ScopeUIEvents {
   private applySettings(s: Settings): void {
     const tier = this.game.renderDebug().quality;
     this.game.applySettings(s);
+    this.stage.refresh(); // the title has a lens of its own
     if (s.quality !== tier) {
       applyLook(this.game, this.ui.graphics());
       this.scale.apply();

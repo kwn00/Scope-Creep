@@ -101,6 +101,9 @@ export function finishRef(name: FinishName, css?: string, turn: 0 | 90 = 0, scal
   return { name, finish: true, turn, scale, matte, rgb: own ? [1, 1, 1] : rgbOf(css ?? spec.color), tint: own ? css ?? spec.color : '#ffffff', slab: size && [size[0] * scale, size[1] * scale] };
 }
 
+/** Slots whose name says a colour that their texture does not have: brass is the plain metal set, white without a tint. */
+const SLOT_COLOR: Record<string, string> = { brass: '#d9a85c' };
+
 const parsed = new Map<string, MatRef>();
 /** 'walnut#c9a27e' → slot, linear colour. */
 export function parseMat(m: ArchMat | string): MatRef {
@@ -108,7 +111,7 @@ export function parseMat(m: ArchMat | string): MatRef {
   if (!r) {
     const i = m.indexOf('#');
     const name = i < 0 ? m : m.slice(0, i);
-    const css = i < 0 ? undefined : m.slice(i);
+    const css = i < 0 ? SLOT_COLOR[name] : m.slice(i);
     r = Object.prototype.hasOwnProperty.call(FINISHES, name)
       ? finishRef(name as FinishName, css)
       : { name, finish: false, turn: 0, scale: 1, matte: 1, rgb: css ? rgbOf(css) : [1, 1, 1], tint: '', slab: null };

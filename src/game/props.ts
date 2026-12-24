@@ -7,7 +7,7 @@ import { PROP_CATALOG, propMass, type PropSpec } from '../catalog';
 import { buildPropMesh } from '../art';
 import { tx } from '../i18n';
 import type { AudioEngine, PropDef, PropKind, Vec3 } from '../types';
-import { RAPIER, GROUPS, colliderDesc } from './physics';
+import { RAPIER, FLAGS, GROUPS, QUERY, colliderDesc } from './physics';
 import { DEG, clamp, disposeObject, quatFromYaw } from './util';
 
 export class Prop {
@@ -92,18 +92,32 @@ export class PropSystem {
         .setAngularDamping(0.2),
     );
     const collider = this.world.createCollider(this.makeColliderDesc(PROP_CATALOG[def.kind], scale), body);
-    const mesh = buildPropMesh(def.kind, def.label != null ? tx(def.label) : undefined);
+    const mesh = this.model(def);
     mesh.name = `prop:${def.id}`;
     mesh.scale.setScalar(scale);
     mesh.position.set(def.pos[0], def.pos[1], def.pos[2]);
     mesh.quaternion.set(q.x, q.y, q.z, q.w);
-    mesh.traverse((o) => { o.castShadow = true; o.receiveShadow = true; });
     this.scene.add(mesh);
     const prop = new Prop(def, body, collider, mesh, scale);
     this.list.push(prop);
     this.byId.set(prop.id, prop);
     this.byHandle.set(collider.handle, prop);
     return prop;
+  }
+
+  private model(def: PropDef): THREE.Object3D {
+    const mesh = buildPropMesh(def.kind, def.label != null ? tx(def.label) : undefined);
+    mesh.traverse((o) => { o.castShadow = true; o.receiveShadow = true; });
+    return mesh;
+  }
+
+  /** Print in the language that is set now. The object stays what and where it is, only its parts are new. Before the lighting binds again. */
+  relabel(): void {
+    for (const p of this.list) {
+      const parts = this.model(p.def).children.slice();
+      p.mesh.clear();
+      if (parts.length) p.mesh.add(...parts);
+    }
   }
 
   private makeColliderDesc(spec: PropSpec, scale: number): RAPIER.ColliderDesc {
@@ -178,6 +192,7 @@ export class PropSystem {
     for (const p of this.list) {
       if (p.held) continue;
       const sleeping = p.body.isSleeping();
+      if (sleeping && !p.sleeping && this.buried(p)) { this.respawn(p); continue; }
       p.sleeping = sleeping;
       if (sleeping) { p.lastVy = 0; continue; }
       const t = p.body.translation();
@@ -196,6 +211,13 @@ export class PropSystem {
       }
       p.lastVy = vy;
     }
+  }
+
+  /** Small things let go along a wall are now and then squeezed into the seam between wall and floor: nobody could take them again. */
+  private buried(p: Prop): boolean {
+    let inside = false;
+    this.world.intersectionsWithPoint(p.curPos, () => { inside = true; return false; }, FLAGS.ONLY_FIXED | FLAGS.EXCLUDE_SENSORS, QUERY.beam);
+    return inside;
   }
 
   /** Respawn any non-held prop that fell below killY. */

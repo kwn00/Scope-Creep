@@ -63,7 +63,16 @@ export class TitleStage {
     if (sun) this.dust.setSun(new THREE.Vector3().subVectors(sun.position, sun.target.position).normalize());
     this.game.scene.add(this.dust.points);
     this.sprinkle(8);
-    if (still) return;
+    if (still) {
+      // the pose follows the window, nothing else
+      const watch = (): void => {
+        if (!this.running) return;
+        this.raf = requestAnimationFrame(watch);
+        if (this.game.camera.aspect !== this.aspect) this.refresh();
+      };
+      this.raf = requestAnimationFrame(watch);
+      return;
+    }
     window.addEventListener('pointermove', this.onMove, { passive: true });
     this.last = performance.now();
     const tick = (now: number): void => {
@@ -107,10 +116,19 @@ export class TitleStage {
     this.onSlow();
   }
 
+  /** Somebody else has touched the camera (a changed setting gives it the player's own lens): back to the title's. */
+  refresh(): void {
+    if (this.running) this.apply(poseAt(this.clock), this.cur);
+  }
+
+  /** Shape of the window the pose was made for. */
+  private aspect = 0;
+
   /** Put the camera into a pose (also used for the still picture). */
   apply(p: TitlePose, parallax: readonly [number, number] = [0, 0]): void {
     const { game } = this;
     const cam = game.camera;
+    this.aspect = cam.aspect;
     const half = halfFor(p, cam.aspect);
     cam.fov = 2 * Math.atan(half) * RAD;
     // a shifted lens: the window looks at another part of a larger picture

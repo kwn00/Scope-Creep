@@ -295,16 +295,20 @@ uniform vec3 uCloudLit;
 uniform vec3 uCloudShade;
 uniform vec3 uCloudMove;       // offset (cloud space), brightness of the capture
 
+// Clouds are looked up inside branches that neighbouring pixels do not share: there a GPU has no differences to pick a mip level
+// with. outside() takes them for every pixel, before it branches.
+vec2 cloudDx = vec2(0.0), cloudDy = vec2(0.0);
+vec2 cloudAt(vec3 d) { return d.xz * (uCloud.z / max(d.y, 0.01)) * uCloud.w; }
 float cField(vec2 p) {
   vec2 q = p / ${CLOUD_TILE.toFixed(1)};
-  vec2 m = texture2D(uCloudMap, q).rg;
-  float fine = texture2D(uCloudMap, q * 5.3 + 0.37).g;
+  vec2 m = textureGrad(uCloudMap, q, cloudDx, cloudDy).rg;
+  float fine = textureGrad(uCloudMap, q * 5.3 + 0.37, cloudDx * 5.3, cloudDy * 5.3).g;
   return m.r + (m.g - 0.55) * 0.16 + (fine - 0.55) * 0.07;
 }
 vec4 cumulus(vec3 d, vec3 sky) {
   if (d.y < 0.01) return vec4(0.0);
   float t = uCloud.z / d.y;
-  vec2 p = d.xz * t * uCloud.w + uCloudMove.xy;
+  vec2 p = cloudAt(d) + uCloudMove.xy;
   float thr = mix(0.7, 0.42, uCloud.x);
   float f = cField(p);
   float dens = smoothstep(thr, thr + 0.09, f);
@@ -313,7 +317,7 @@ vec4 cumulus(vec3 d, vec3 sky) {
   vec2 sd = uSunDir.xz / ls * min(1.0, 0.35 + ls);
   // light: how much cloud lies towards the sun, how thick it is here
   float s1 = smoothstep(thr, thr + 0.16, cField(p + sd * 0.10));
-  float s2 = smoothstep(thr, thr + 0.2, texture2D(uCloudMap, (p + sd * 0.3) / ${CLOUD_TILE.toFixed(1)}).r);
+  float s2 = smoothstep(thr, thr + 0.2, textureGrad(uCloudMap, (p + sd * 0.3) / ${CLOUD_TILE.toFixed(1)}, cloudDx, cloudDy).r);
   float thick = smoothstep(thr + 0.02, thr + 0.22, f);
   float light = clamp(1.05 - 0.45 * s1 - 0.3 * s2 - 0.3 * thick, 0.0, 1.0);
   // seen from below one looks at the flat, grey base; towards the horizon at the lit sides
@@ -333,6 +337,9 @@ float outsideNear = 0.0;
 
 vec3 outside(vec3 from, vec3 V) {
   #ifdef EXT_LIVE
+    vec2 cp = cloudAt(V) / ${CLOUD_TILE.toFixed(1)};
+    cloudDx = dFdx(cp);
+    cloudDy = dFdy(cp);
     vec3 P = from - uEye;
     vec3 d = V;
     float t = 0.0;

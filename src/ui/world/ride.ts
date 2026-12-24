@@ -1,7 +1,8 @@
 /**
  * The end of a level: inside the lift the camera steps back and turns round, sees the doors shut on the room that was
  * just solved, and feels the car leave. Runs after the level is complete (the clock has stopped, nobody plays any more),
- * in front of the results. Enter, Space, Escape or a click ends it at once.
+ * in front of the results. Enter, Space, Escape or a click ends it at once. (While the mouse is captured the browser keeps Escape to
+ * itself and only lets go of the mouse: that ends it too.)
  */
 import * as THREE from 'three';
 import type { Game } from '../../game/Game';
@@ -50,13 +51,19 @@ export class LiftRide {
         this.cancel = null;
         cancelAnimationFrame(raf);
         for (const k of ['keydown', 'pointerdown'] as const) window.removeEventListener(k, skip, true);
+        document.removeEventListener('pointerlockchange', freed);
         resolve();
       };
       const skip = (e: Event): void => {
         // the keys that brought the player here are still down
         if (e instanceof KeyboardEvent && (e.repeat || !['Escape', 'Enter', ' '].includes(e.key))) return;
         e.stopPropagation();
+        // The results come up at once and put the focus on their first button: without this the rest of the same key stroke presses it.
+        if (e instanceof KeyboardEvent) e.preventDefault();
         done();
+      };
+      const freed = (): void => {
+        if (!document.pointerLockElement) done();
       };
       const tick = (): void => {
         if (!this.cancel || game.runtime !== rt) {
@@ -70,6 +77,7 @@ export class LiftRide {
       };
       this.cancel = done;
       for (const k of ['keydown', 'pointerdown'] as const) window.addEventListener(k, skip, true);
+      document.addEventListener('pointerlockchange', freed);
       tick();
     });
   }

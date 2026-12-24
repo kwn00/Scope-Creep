@@ -34,6 +34,7 @@ const CASES = {
   'phone-gpu': { game: true, wait: 'level', lack: () => { const P = WebGL2RenderingContext.prototype, g = P.getParameter; P.getParameter = function (p) { return p === 0x9246 ? 'Adreno (TM) 740' : g.call(this, p); }; } },
   'no-workers': { q: 'low', lack: () => { window.Worker = class { constructor() { throw new Error('blocked'); } }; } },
   'lost-and-restored': { q: 'high', lose: 900 },
+  'lost-while-loading': { game: true, wait: 'level', quality: 'low', loseAt: [20, 64, 80] },
   'lost-for-good': { game: true, wait: 'level', quality: 'low', lose: -1 },
 };
 
@@ -60,6 +61,16 @@ for (const [name, c] of Object.entries(CASES)) {
   try {
     if (c.game) {
       await page.goto(`${base}/?level=${LEVEL}`, { waitUntil: 'load' });
+      for (const at of c.loseAt ?? []) {
+        // the first one hits the downloads, the others the level that is being built; every time it starts again
+        await page.waitForFunction((p) => Number(document.querySelector('.sc-doors__bar')?.getAttribute('aria-valuenow')) >= p, at, { timeout: 600000, polling: 20 });
+        await page.evaluate(async () => {
+          const x = document.querySelector('.sc-stage canvas').getContext('webgl2').getExtension('WEBGL_lose_context');
+          x.loseContext();
+          await new Promise((r) => setTimeout(r, 400));
+          x.restoreContext();
+        });
+      }
       if (c.wait === 'level') {
         await page.waitForFunction(() => { const d = document.querySelector('.sc-doors'); if (d?.classList.contains('is-shut')) window.__shut = true; return window.__shut && !d.classList.contains('is-shut'); }, null, { timeout: 600000, polling: 200 });
         await page.waitForTimeout(1500);

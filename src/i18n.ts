@@ -11,3 +11,8 @@ export function tx(t: Txt | undefined | null): string {
   if (typeof t === 'string') return t;
   return t[current] ?? t.en;
 }
+
+/** Printed quotes instead of typewriter ones: "word" → “word”, it's → it’s. */
+export function curly(s: string): string {
+  return s.replace(/(^|[\s([{\]:·—–])"/g, '$1“').replace(/"/g, '”').replace(/(^|[\s([{\]:·—–])'(?=\S)/g, '$1‘').replace(/'/g, '’');
+}
