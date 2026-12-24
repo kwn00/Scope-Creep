@@ -303,7 +303,8 @@ if (flag('--unlocked')) {
 await page.keyboard.press('Escape');
 await screen('title');
 // (without a GPU the live scene gives up after a few seconds and the picture comes back: only then it may be there)
-check(!live || (await isLive()), 'the title scene is still alive after a look at the directory');
+if (live) check(await isLive(), 'the title scene is still alive after a look at the directory');
+else log('not checked: the title scene after a look at the directory (it was the still picture before)');
 await page.locator('[data-fk="title-settings"]').focus();
 await page.keyboard.press('Enter');
 await page.waitForTimeout(700);
