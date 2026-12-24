@@ -30,6 +30,7 @@
  * sluice chamber (west) and the boiler hall (south-east), so the chasm reads as one canal that runs through the whole level.
  *   light    warm lamps at the bench → sodium from the water → cold tubes over the landing → fire and red beacons at the
  *            trench → white tiles and the lift. The way always leads to the brighter end.
+ *   walls    the workshop is painted (pale green over the flood line), the landing is raw concrete, the lobby is tiled
  *   floor    a painted yellow lane leads from the bench to the lift; where it stops, the bridge goes. The missing pieces of
  *            it stand in a rack in the workshop.
  *   solids   colliders unchanged; what is drawn differently is hidden (`visible: false`) and rebuilt without collision
@@ -264,11 +265,11 @@ const solids: SolidDef[] = [
 
 /** Swan-neck lamps over notices and work places: x, z of the wall, side it hangs on, height, cd, aim (m out of the wall, m down). */
 const NOTICE_LAMPS: Array<[number, number, 'n' | 's' | 'e' | 'w', number, number, number, number]> = [
-  [-1.6, 0, 's', 3.16, 7.5, 0.1, 1.5], [1.15, 0, 's', 4.72, 5, 0.3, 1.2],
-  [4, -6.75, 'e', 3.46, 7, 0.1, 1.5], [4, -4.4, 'e', 3.62, 34, 0.9, 2.4], [4, -0.85, 'e', 3.62, 34, 0.7, 2.2],
-  [-0.2, -19, 'n', 2.92, 8, 0.1, 1.4], [1.8, -19, 'n', 3.42, 17, 0.4, 2.2], [-4, -15.8, 'w', 2.92, 7, 0.1, 1.4],
-  [5.4, -13, 's', 2.96, 8.5, 0.12, 1.4], [5.4, -19, 'n', 2.86, 22, 0.45, 1.8], [9.6, -19, 'n', 3.9, 9, 0.12, 0.9],
-  [4.2, -16.0, 'w', 4.2, 9, 0.6, 1.8],
+  [-1.6, 0, 's', 3.16, 6.3, 0.1, 1.25], [1.15, 0, 's', 4.72, 5, 0.2, 1.1],
+  [4, -6.75, 'e', 3.46, 5.8, 0.1, 1.25], [4, -4.4, 'e', 3.62, 11, 0.1, 1.5], [4, -0.85, 'e', 3.62, 11, 0.1, 1.6],
+  [-0.2, -19, 'n', 2.92, 6, 0.1, 1.2], [1.8, -19, 'n', 3.42, 17, 0.1, 1.3], [-4, -15.8, 'w', 2.92, 5.5, 0.1, 1.2],
+  [5.4, -13, 's', 2.96, 7, 0.1, 1.2], [5.4, -19, 'n', 2.86, 15, 0.1, 1.2], [9.6, -19, 'n', 3.9, 9, 0.1, 0.9],
+  [4.2, -16.0, 'w', 4.2, 9, 0.1, 1.0],
 ];
 const LAMP: Vec3 = [0.36, 0.62, 0.56];
 const facingIn = { n: [0, 1, 0], s: [0, -1, 180], w: [1, 0, 90], e: [-1, 0, -90] } as const;
@@ -376,13 +377,13 @@ const FACE_N = new ArchRoom([-4.2, WATER, -13, 4.2, -0.2, -12]), FACE_S = new Ar
 const FACE_T = new ArchRoom([6.6, WATER, -19, 12.6, -0.2, -18]);
 const FACE_E = new ArchRoom([11.6, WATER, -19, 12.6, -0.2, -12.8]), FACE_W = new ArchRoom([6.6, WATER, -19, 7.6, -0.2, -12.8]);
 
-const YELLOW = '#b88212', LINE = '#3f9a5c', LINE_TEXT = '#58b476', WHITE = '#cfcec6', INK = '#1b1f20';
+const YELLOW = '#b88212', LANE = '#a87511', SHOP = '#acbcaa', LINE = '#3f9a5c', LINE_TEXT = '#58b476', WHITE = '#cfcec6', INK = '#1b1f20';
 const PIPES = { water: 'paint#2f7d5a', hot: 'paint#a13726', gas: 'paint#d0a02c' } as const;
 const STEEL = 'paint#2b3433' as const;
 
 /** The lane that leads through the level, painted: rectangles x0, z0, x1, z1 on the floor. */
 const lane = (R: ArchRoom, rects: Array<[number, number, number, number]>): ArchDef[] =>
-  R.paint('floor', [0, 0], rects.map(([x0, z0, x1, z1]) => ({ t: 'rect', x: x0, y: -z1, w: x1 - x0, h: z1 - z0, color: YELLOW })), { wear: 0.08 });
+  R.paint('floor', [0, 0], rects.map(([x0, z0, x1, z1]) => ({ t: 'rect', x: x0, y: -z1, w: x1 - x0, h: z1 - z0, color: LANE })), { wear: 0.08 });
 
 /** Browsers and Node differ in the last digit of sine and cosine, and the baked light is keyed to the exact definition. */
 const round = (v: number): number => Math.round(v * 1e4) / 1e4;
@@ -396,6 +397,24 @@ const damp = (R: ArchRoom, on: 'n' | 'e' | 's' | 'w', s?: [number, number]): Arc
     ...R.wall(on, { kind: 'field', finish: WET, size: [2.4, FLOOD], gap: 0.012, thick: 0, tints: ['#a9b1ae', '#9fa7a4', '#b2bab7', '#a3aca8'], s: [a, b], y: [0, FLOOD] }), ...floodLine(R, on, FLOOD, [a, b]),
     ...R.paint(on, [(a + b) / 2, 0], [{ t: 'rect', x: (a - b) / 2, y: 0, w: b - a, h: 0.13, color: '#7c8481', mat: 'polishedConcrete' }], { wear: 0 }),
     ...R.paint(on, [(a + b) / 2, 0], [{ t: 'rect', x: (a - b) / 2, y: 0.13, w: b - a, h: 0.16, color: '#7c8481', mat: 'polishedConcrete' }], { wear: 0.6 }),
+  ];
+};
+/** Above the flood line the workshop is painted, up to SHOP_TOP: somebody works here. Everything that hangs on the walls hangs on this field; the
+ *  landing stays raw and cold, so the two sides of the gap differ at a glance. A surface of its own, not a coat of `paint`: seen along the wall a
+ *  coat comes through the upper edge of the notices, which touches it. Where the water stood the colour has come off. */
+const SHOP_TOP = 3.2;
+/** How far up the paint has come off at x (0 … 0.17 m): patches a metre long with a ragged edge. Ends below the lowest notice. */
+const peeled = (x: number): number => {
+  const v = (i: number): number => { const h = Math.sin(i * 127.1) * 43758.5453; return h - Math.floor(h); };
+  const n = (f: number, k: number): number => { const q = x * f + k, i = Math.floor(q), t = q - i, u = t * t * (3 - 2 * t); return v(i) * (1 - u) + v(i + 1) * u; };
+  return round(Math.max(0, n(0.9, 3) * 0.5 + n(4.3, 17) * 0.3 + n(19, 5) * 0.2 - 0.34) * 0.26);
+};
+const shopPaint = (R: ArchRoom, on: 'e' | 's' | 'w', a: number, b: number, seed: number): ArchDef[] => {
+  const y0 = round(FLOOD + 0.055), n = Math.round((b - a) / 0.045), at = (i: number): number => round(((b - a) * i) / n - (b - a) / 2), h = Array.from({ length: n + 1 }, (_, i) => peeled(at(i) + seed));
+  return [
+    ...R.wall(on, { kind: 'field', finish: { name: 'paintedConcrete', tint: SHOP }, s: [a, b], y: [y0, SHOP_TOP] }, { kind: 'field', finish: { name: 'plaster', tint: YELLOW }, s: [a, b], y: [SHOP_TOP, SHOP_TOP + 0.06] }),
+    ...R.paint(on, [(a + b) / 2, 0], Array.from({ length: n }, (_, i): ArchShape[] => (h[i] + h[i + 1] > 0.008
+      ? [{ t: 'poly', color: '#bdb9af', mat: 'polishedConcrete', pts: [[at(i), y0], [at(i + 1), y0], [at(i + 1), round(y0 + h[i + 1] + 0.001)], [at(i), round(y0 + h[i] + 0.001)]] }] : [])), { wear: 0.3 }),
   ];
 };
 /** Walls that stand in the canal, `y` counted from the water: black edge, algae, two steps of damp up to `top`; the edges are ragged. */
@@ -415,6 +434,8 @@ const sleeve = (at: Vec3, d: 0 | 1 | 2, r: number): ArchDef => {
 
 const HALL_ARCH: ArchDef[] = arch(
   damp(RH, 'n'), damp(RH, 's'), damp(RH, 'w', [-19, -13]), damp(RH, 'w', [WEST_END, 0]), damp(RH, 'e', [-19, -13]), damp(RH, 'e', [-8, 0]),
+  shopPaint(RH, 's', H.x0, H.x1, 11), shopPaint(RH, 'w', WEST_END, 0, 40), shopPaint(RH, 'e', -7.94, 0, 72),
+  RH.paint('w', [-3.2, 3.5], [lettering('WORKSHOP', 0.7, '#cbd5c4', { align: 'c', style: 'stencil', weight: 0.24, width: 1.05, mat: 'paintedConcrete' })], { wear: 0.3 }),
   RH.paint('w', [-13.3, FLOOD + 0.1], [lettering('HIGH WATER', 0.17, LINE_TEXT, { weight: 0.2 }), lettering('FY 1987', 0.11, LINE_TEXT, { y: 0.27, weight: 0.19 })], { wear: 0.12 }),
   // where one is
   RH.paint('n', [-0.05, 3.1], [lettering('B2', 1.95, '#efece2', { align: 'c', style: 'stencil', weight: 0.24, width: 1.05, mat: 'paintedConcrete' })], { wear: 0.3 }),
@@ -430,7 +451,7 @@ const HALL_ARCH: ArchDef[] = arch(
     lettering('GOODS IN, BADS OUT', 0.2, YELLOW, { align: 'c', y: 3.60, weight: 0.17 }),
   ], { wear: 0.04 }),
   RH.wall('s', { kind: 'wallLight', type: 'bulkhead', at: [-0.46, 2.76], h: 2.52, mat: STEEL, glow: { color: '#ffc27a', flux: 22 } }),
-  RH.paint('s', [-3.05, 2.52], [lettering('EXIT STRATEGY', 0.12, WHITE, { align: 'c', weight: 0.19 })], { wear: 0.12 }),
+  RH.paint('s', [-3.05, 2.52], [lettering('EXIT STRATEGY', 0.12, INK, { align: 'c', weight: 0.19 })], { wear: 0.12 }),
   // structure
   RH.top({ kind: 'beams', type: 'concrete', mat: 'concrete#d9e2f2', along: 'x', at: [-1.5, -4.7, -10.5, -14.0, -17.2], w: 0.46, h: 0.42 }),
   RH.top({ kind: 'beams', type: 'steelI', mat: 'paint#d9a521', along: 'x', at: [-7.9], w: 0.3, h: 0.4 }),
@@ -450,10 +471,10 @@ const HALL_ARCH: ArchDef[] = arch(
     [-0.6, -7.86, -0.5, -0.9], [0.5, -7.86, 0.6, -0.9],
     [0.5, -15.4, 0.6, -13.14], [0.6, -15.4, 4.2, -15.3], [-0.6, -16.7, -0.5, -13.14], [-0.5, -16.7, 4.2, -16.6],
   ]),
-  RH.paint('floor', [0, -7.2], [lettering('BRIDGE', 0.23, YELLOW, { align: 'c', weight: 0.145, width: 0.7 })], { wear: 0.06 }),
-  RH.paint('floor', [0, -5.5], [{ t: 'arrow', x: 0, y: 0, len: 0.8, w: 0.13, turn: 90, color: YELLOW }], { wear: 0.12 }),
-  RH.paint('floor', [0, -13.8], [lettering('CONT.', 0.27, YELLOW, { align: 'c', weight: 0.15, width: 0.8 })], { wear: 0.12 }),
-  RH.paint('floor', [2.2, -16.0], [{ t: 'arrow', x: 0, y: 0, len: 0.8, w: 0.13, turn: 0, color: YELLOW }], { wear: 0.12 }),
+  RH.paint('floor', [0, -7.2], [lettering('BRIDGE', 0.23, LANE, { align: 'c', weight: 0.145, width: 0.7 })], { wear: 0.06 }),
+  RH.paint('floor', [0, -5.5], [{ t: 'arrow', x: 0, y: 0, len: 0.8, w: 0.13, turn: 90, color: LANE }], { wear: 0.12 }),
+  RH.paint('floor', [0, -13.8], [lettering('CONT.', 0.27, LANE, { align: 'c', weight: 0.15, width: 0.8 })], { wear: 0.12 }),
+  RH.paint('floor', [2.2, -16.0], [{ t: 'arrow', x: 0, y: 0, len: 0.8, w: 0.13, turn: 0, color: LANE }], { wear: 0.12 }),
   RH.add({ kind: 'floorItem', type: 'channel', at: [[-2.05, -4.0, 0.2, 7.4]] }),
 );
 
@@ -532,8 +553,8 @@ const TRENCH_ARCH: ArchDef[] = arch(
   RT.pendants('linear', [[14.4, -16.0]], { along: 'z', size: 2.6, drop: 0.7, mat: STEEL, glow: { color: '#f2f6ff', flux: 6, look: 9 } }),
   // lane, on to the lift
   lane(RT, [[4.2, -16.7, 6.46, -16.6], [4.2, -15.4, 6.46, -15.3], [12.76, -16.7, 15.7, -16.6], [12.76, -15.4, 15.7, -15.3]]),
-  RT.paint('floor', [5.95, -16.0], [lettering('BRIDGE', 0.23, YELLOW, { align: 'c', weight: 0.145, width: 0.7 })], { wear: 0.06, turn: -90 }),
-  RT.paint('floor', [13.7, -16.0], [{ t: 'arrow', x: 0, y: 0, len: 0.8, w: 0.13, turn: 0, color: YELLOW }], { wear: 0.12 }),
+  RT.paint('floor', [5.95, -16.0], [lettering('BRIDGE', 0.23, LANE, { align: 'c', weight: 0.145, width: 0.7 })], { wear: 0.06, turn: -90 }),
+  RT.paint('floor', [13.7, -16.0], [{ t: 'arrow', x: 0, y: 0, len: 0.8, w: 0.13, turn: 0, color: LANE }], { wear: 0.12 }),
 );
 
 // ───────────────────────────── light ─────────────────────────────
@@ -550,7 +571,8 @@ const LIGHTS: BakedLightDef[] = [
   spot([-2.15, 3.46, -4.0], [-3.15, 0.95, -4.0], 36, 37, BENCH, { beam: 0.2 }),
   { kind: 'rect', pos: [-3.66, 1.86, -4.0], dir: [-0.42, -0.9075, 0], size: [2.3, 0.06], right: [0, 0, 1], color: BENCH, intensity: 17 },
   spot([-3.5, 1.27, -5.04], [-3.40, 0.95, -4.9], 2.6, 52, WARM),
-  spot([0.55, 3.46, -6.2], [0.15, 0, -6.6], 36, 44, BENCH, { beam: 0.2 }),
+  spot([0.55, 3.46, -6.2], [0.15, 0, -6.6], 23, 50, BENCH, { beam: 0.3 }),
+  spot([-1.5, 3.3, -3.2], [-4, 3.95, -3.2], 7, 52, BENCH, { profile: 'flood', penumbra: 1 }),
   ...[[-2.15, -4.0], [0.55, -6.2]].map(([x, z]) => spot([x, 3.5, z], [x, 0, z], 6, 76, BENCH, { profile: 'flood' })),
   // goods lift: the light that comes out under the shutter
   { kind: 'rect', pos: [1.15, 0.036, -0.05], dir: [0, -0.12, -0.993], size: [2.05, 0.05], right: [1, 0, 0], color: '#ffbe80', intensity: 34 },
@@ -589,11 +611,14 @@ const LIGHTS: BakedLightDef[] = [
   ...[[-2.0, -17.7], [1.6, -17.7], [0, -14.9]].map(([x, z]) => spot([x, 4.48, z], [x, 0, z], 15, 78, COLD, { profile: 'flood', penumbra: 1, radius: 0.5 })),
   spot([0, 4.5, -16.2], [0, 3.95, -19], 46, 34, COLD),
   spot([0.6, 3.8, -15.3], [-4, 3.2, -15.9], 13, 46, COLD, { profile: 'flood', penumbra: 1 }),
-  // small lamps over every notice
-  ...NOTICE_LAMPS.map(([x, z, side, y, cd, out, down]) => {
+  // small lamps over every notice. What lights the paper starts a metre in front of the wall: from under the lamp itself the head of the letter
+  // would get ten times the light of its last line. It passes well below the lamp, whose shadow would lie on the head of the letter. A tenth of
+  // it stays under the lamp, for the glow on the wall
+  ...NOTICE_LAMPS.flatMap(([x, z, side, y, cd, out, down]) => {
     const [dx, dz] = facingIn[side];
-    // from under the guard: inside it, its wires would throw their shadows over the paper
-    return spot([x + dx * 0.56, y - 0.3, z + dz * 0.56], [x + dx * out, y - 0.12 - down, z + dz * out], cd, 58, PAPER, { penumbra: 0.85, profile: 'flood' });
+    const from = (o: number, under: number, f: number, angle: number): BakedLightDef =>
+      spot([x + dx * o, y - under, z + dz * o], [x + dx * out, y - 0.12 - down, z + dz * out], round(cd * f), angle, PAPER, { penumbra: 0.9, profile: 'flood' });
+    return [from(1.05, 0.62, 0.62, 50), from(0.56, 0.36, 0.09, 58)];
   }),
   spot([1.0, 4.4, -4.6], [3.4, 0.8, -5.8], 40, 28, PAPER),
   spot([0, 4.6, -5.4], [0, 3.55, -7.84], 30, 24, PAPER),
@@ -610,15 +635,17 @@ const LIGHTS: BakedLightDef[] = [
 ];
 
 const VISUAL: VisualDef = {
-  // workshop, canal, landing, trench, lobby, the two chambers
+  // workshop, canal, landing, trench, lobby, the two chambers. The canal's box is open towards the landing, where three bright tubes hang: seen from
+  // the middle of the box, far below, they lay on the glass at the height of the eye, as a mark over the sluice. Seen from up here they are where
+  // they belong, in the upper panes. The same goes for the trench and the tube in the lobby
   zones: [
-    { min: [H.x0, 0, -8], max: [H.x1, HGT, H.z1] }, { min: [-4.2, WATER, -13], max: [4.2, HGT, -8] }, { min: [H.x0, 0, H.z0], max: [H.x1, HGT, -13] },
-    { min: [T.x0, WATER, T.z0], max: [12.74, HGT, -12.8] }, { min: [12.74, 0, T.z0], max: [T.x1, HGT, T.z1] },
+    { min: [H.x0, 0, -8], max: [H.x1, HGT, H.z1] }, { min: [-4.2, WATER, -13], max: [4.2, HGT, -8], probe: [1.9, 4.0, -9.4] }, { min: [H.x0, 0, H.z0], max: [H.x1, HGT, -13] },
+    { min: [T.x0, WATER, T.z0], max: [12.74, HGT, -12.8], probe: [8.4, 4.0, -15.8] }, { min: [12.74, 0, T.z0], max: [T.x1, HGT, T.z1] },
     { min: [W.x0, WATER, W.z0], max: [W.x1, HGT, W.z1] }, { min: [M.x0, WATER, M.z0], max: [M.x1, HGT, M.z1] },
   ],
-  exposure: 1.06,
+  exposure: 1.18,
   volumetric: 0.75,
-  grade: { contrast: 0.95, dust: 1, haze: { density: 0.45 }, mist: { floor: WATER, height: 0.3, density: 0.12, color: '#46331f' } },
+  grade: { contrast: 0.75, vignette: 0.5, dust: 1, haze: { density: 0.45 }, mist: { floor: WATER, height: 0.3, density: 0.12, color: '#46331f' } },
   arch: arch(HALL_ARCH, CANAL_ARCH, TRENCH_ARCH),
   lights: LIGHTS,
 };

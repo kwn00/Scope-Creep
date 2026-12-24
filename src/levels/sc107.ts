@@ -269,6 +269,8 @@ const KIOSK = [box([-6.55, 0.6, -20.6], [0.4, 1.2, 0.4], 'metal')];
 // ───────────────────────────── palette ─────────────────────────────
 
 const ENAMEL = '#dfe5e6', RAW = '#aab2b4', FORM = '#99a2a3', PALE = '#c6cfd1', BLUE = '#1c56a0', NAVY = '#1d3550', SAFETY = '#e0a01a', GRAPHITE = '#2a3036';
+/** Read through the blue of the barrier: a step deeper than elsewhere. */
+const DEEP_ORANGE = '#d2720c', DEEP_BLUE = '#123f7d';
 const PUTTY = '#b9ab8d', RUST = '#8c4627', UMBER = '#3a2b20', STRAW = '#c9b88f';
 const COLD = '#dcecff', WARM = '#ffc98c', AMBER = '#ffb35c';
 
@@ -343,7 +345,7 @@ const BAY_DECOR: DecorDef[] = [
   ...[-2.06, -1.15].map((z, i) => againstWall(A, 'e', 'locker', z, { size: [0.9, 2.1, 0.45], variant: 2 + i * 6, color: '#77858d', blocksPlayer: true })),
   fit(DRUM_PALLET, 'pallet', { variant: 2 }),
   decor('oilDrum', [5.6, 0.14, -0.88], { size: [1.1, 0.98, 0.72], variant: 2, onFloor: true }),
-  onFloor('handTruck', 4.72, -0.46, 0, { rotY: 164, variant: 1, blocksPlayer: true }),
+  onFloor('handTruck', 4.12, -0.46, 0, { rotY: 164, variant: 1, blocksPlayer: true }),
   fit(BAY_COOLER, 'waterCooler', { rotY: -90, variant: 2, color: BLUE }),
   // the portal between column and wall, the tray it asks for
   mark(1074, [4.932, 1.18, -7], [1.1, 2.36, 0.16], { rotY: 90, blocksPlayer: true }),
@@ -444,11 +446,11 @@ const RV = new ArchRoom([VAULT.x0, 0, VAULT.z0, VAULT.x1, HB, VAULT.z1], [{ side
 
 /** Lamps that aim at different things: a track from a to b (x, z), `drop` below the ceiling. */
 const aimed = (r: ArchRoom, from: Vec2, to: Vec2, drop: number, aim: Vec3[]) => ({ kind: 'track' as const, box: r.box, from, to, aim, drop });
-const releaseTrack = aimed(RA, [-4.95, -11.75], [1.65, -11.75], 0.42, [[-4.3, 5.2, -14], [-2.9, 5.2, -14], [-0.35, 5.35, -14], [1.05, 5.35, -14]]);
+/** The memos over the release bay, and (lamps 1 and 2) the arrow on the wall under them. */
+const releaseTrack = aimed(RA, [-4.95, -11.75], [1.65, -11.75], 0.42, [[-4.3, 5.2, -14], [-4.3, 2.6, -14], [-2.9, 2.6, -14], [-2.9, 5.2, -14], [-0.35, 5.35, -14], [1.05, 5.35, -14]]);
 const wayOutTrack = wallTrack(RA, 'n', { from: 3.4, to: 5.6, n: 2, h: 1.6, off: 1.9, drop: 0.44 });
 /** Behind the spawn: the poster, the cold store, the sign of the department, the drums. */
 const southTrack = aimed(RA, [-5.2, -2.3], [6.2, -2.3], 0.98, [[-4.05, 1.9, 0], [-2.0, 1.1, -0.5], [0.6, 3.2, 0], [5.4, 0.7, -0.8]]);
-const miscTrack = wallTrack(RB, 'e', { from: -26.6, to: -16.4, n: 5, h: 3.3, off: 2.1, drop: 0.3 });
 /** What stands in front of the vault's east wall. */
 const RH = new ArchRoom([-0.8, 0, -28, 7, HB, -21.94]);
 const hatchTrack = wallTrack(RH, 'w', { from: -26.4, to: -22.6, n: 3, h: 1.65, off: 1.9, drop: 0.3 });
@@ -624,9 +626,9 @@ const BAY_ARCH: ArchDef[] = arch(
   RA.wall('n', { kind: 'field', finish: { name: 'plaster', tint: '#d3dbdb' }, s: [-5.7, -1.5], y: [0.14, 4.12] }),
   RA.paint('n', [-3.6, 0], [
     { t: 'rect', x: -2.1, y: 0.14, w: 0.09, h: 3.98, color: BLUE }, { t: 'rect', x: 2.01, y: 0.14, w: 0.09, h: 3.98, color: BLUE }, { t: 'rect', x: -2.1, y: 4.03, w: 4.2, h: 0.09, color: BLUE },
-    { t: 'arrow', x: -0.42, y: 3.86, len: 1.36, w: 0.36, turn: -90, color: SAFETY },
-    lettering('400', 0.56, BLUE, { align: 'c', x: 1.08, y: 3.2, style: 'stencil', weight: 0.21 }),
-    lettering('KG', 0.42, BLUE, { align: 'c', x: 1.08, y: 2.62, style: 'stencil', weight: 0.21 }),
+    { t: 'arrow', x: -0.42, y: 3.86, len: 1.36, w: 0.36, turn: -90, color: DEEP_ORANGE },
+    lettering('400', 0.56, DEEP_BLUE, { align: 'c', x: 1.08, y: 3.2, style: 'stencil', weight: 0.21 }),
+    lettering('KG', 0.42, DEEP_BLUE, { align: 'c', x: 1.08, y: 2.62, style: 'stencil', weight: 0.21 }),
   ], { wear: 0.04 }),
   RA.paint('n', [-5.5, 0], [
     { t: 'rect', x: 0, y: 0.14, w: 0.035, h: 3.86, color: BLUE },
@@ -743,9 +745,37 @@ const MISC: ArchShape[] = (() => {
 const hallParts = [RB.part(-7, -22, 7, -14.2), RB.part(-0.8, -28, 7, -22)];
 const CELL = 14 / 23;
 const tube = (x: number, z: number): [number, number, number, number] => [r4(x), r4(z + 0.03), r4(x), r4(z + 1.17)];
+/** The field of the carpet: an L around the vault, 0.7 m off the furniture along the walls. */
+const FIELD = { x0: -6.2, x1: 6.0, xv: 0.2, z0: -27.1, z1: -21.3, z2: -15.3 };
+/** The rug under the desk: the drawing of the carpet stops at its edges. */
+const RUG = { x0: 0.35, x1: 2.95, z0: -17.0, z1: -14.95 };
+const FIELD_LINES: ArchShape[] = (() => {
+  const seam = (a: Vec2, b: Vec2): ArchShape => ({ t: 'line', color: '#6a4133', mat: 'carpetPlush#ffffff', w: 0.018, pts: [[a[0], -a[1]], [b[0], -b[1]]] });
+  const out: ArchShape[] = [];
+  for (let x = FIELD.x1 - 1.2; x > FIELD.x0; x = r4(x - 1.2)) out.push(seam([x, x > RUG.x0 && x < RUG.x1 ? RUG.z0 : FIELD.z2], [x, x > FIELD.xv ? FIELD.z0 : FIELD.z1]));
+  for (let z = r4(FIELD.z2 - 1.2); z > FIELD.z0; z = r4(z - 1.2)) {
+    const x0 = z < FIELD.z1 ? FIELD.xv : FIELD.x0;
+    if (z > RUG.z0) out.push(seam([x0, z], [RUG.x0, z]), seam([RUG.x1, z], [FIELD.x1, z]));
+    else out.push(seam([x0, z], [FIELD.x1, z]));
+  }
+  const edge: Vec2[] = [[RUG.x1, FIELD.z2], [FIELD.x1, FIELD.z2], [FIELD.x1, FIELD.z0], [FIELD.xv, FIELD.z0], [FIELD.xv, FIELD.z1], [FIELD.x0, FIELD.z1], [FIELD.x0, FIELD.z2], [RUG.x0, FIELD.z2]];
+  return [...out, { t: 'line', color: '#c99a56', w: 0.045, pts: edge.map(([x, z]): Vec2 => [x, -z]) }];
+})();
+/** Big index on the end of a range, in the two tones of the walls. `x` is the middle of the face. */
+const rangeEnd = (b: { min: Vec3; max: Vec3 }, end: 'n' | 's', letter: string): ArchDef[] => {
+  const w = b.max[0] - b.min[0], x = r4((b.min[0] + b.max[0]) / 2), z = end === 's' ? b.max[2] : b.min[2];
+  const air = end === 's' ? new ArchRoom([b.min[0], 0, z, b.max[0], b.max[1], z + 1]) : new ArchRoom([b.min[0], 0, z - 1, b.max[0], b.max[1], z]);
+  return air.paint(end === 's' ? 'n' : 's', [x, 0], [
+    { t: 'rect', x: -w / 2, y: 0.05, w, h: 1.05, color: RUST }, { t: 'rect', x: -w / 2, y: 1.1, w, h: b.max[1] - 1.1, color: STRAW }, { t: 'rect', x: -w / 2, y: 1.1, w, h: 0.035, color: UMBER },
+    lettering('107', 0.13, RUST, { align: 'c', x: 0, y: 1.99, weight: 0.2 }), lettering(letter, 0.36, RUST, { align: 'c', x: 0, y: 1.58, weight: 0.22 }),
+  ], { wear: 0.02 });
+};
 const RECORDS_ARCH: ArchDef[] = arch(
-  RB.add({ kind: 'floor', finish: { name: 'carpetPatch', tint: '#745240' }, rects: [[-7, -22, 7, -14.2], [-1, -28, 7, -22]] }),
-  RB.skin({ ceiling: { name: 'smoothCeiling', tint: '#2f271f' } }),
+  // one calm rust field in a dark border; a thin grid of 1.2 m in it, to judge distances by
+  RB.add({ kind: 'floor', finish: { name: 'carpetPlush', tint: '#54362c' }, rects: [[-7, -22, 7, -14.2], [-1, -28, 7, -22]] }),
+  RB.add({ kind: 'floor', finish: { name: 'carpetPlush', tint: '#7f5142' }, rects: [[FIELD.x0, FIELD.z1, FIELD.x1, FIELD.z2], [FIELD.xv, FIELD.z0, FIELD.x1, FIELD.z1]] }),
+  RB.paint('floor', [0, 0], FIELD_LINES, { wear: 0 }),
+  RB.skin({ ceiling: { name: 'smoothCeiling', tint: '#bdb092' } }),
   // two-tone walls, the dado as high as the counter
   RB.wall('nesw', { kind: 'field', finish: BEHIND, y: [0, 0.19] }),
   drawerWall('e', [-28, -14.2]), drawerWall('s', [-7, 3.56]),
@@ -753,6 +783,7 @@ const RECORDS_ARCH: ArchDef[] = arch(
   rangeFronts(new ArchRoom([-6.5, 0, -15.4, -1.5, 1.3, RANGES.run.min[2]]), 's', [-6.3, -1.7]),
   rangeFronts(new ArchRoom([3.4, 0, -27, RANGES.row.min[0], 2.2, -21]), 'e', [-26.8, -21.2]), rangeFronts(new ArchRoom([RANGES.row.max[0], 0, -27, 5.2, 2.2, -21]), 'w', [-26.8, -21.2]),
   rangeFronts(new ArchRoom([5.6, 0, -27.8, RANGES.east.min[0], 2.2, -23]), 'e', [-27.6, -23.2]),
+  rangeEnd(RANGES.row, 's', 'A'), rangeEnd(RANGES.row, 'n', 'A'), rangeEnd(RANGES.east, 's', 'B'),
   RB.wall('w', { kind: 'field', finish: { name: 'plaster', tint: STRAW }, s: [-22, -14.2] }, { kind: 'field', finish: { name: 'plaster', tint: RUST }, s: [-22, -14.2], y: [0.19, 1.1] }),
   RB.wall('n', { kind: 'field', finish: { name: 'plaster', tint: STRAW }, s: [-0.8, 7] }, { kind: 'field', finish: { name: 'plaster', tint: RUST }, s: [-0.8, 7], y: [0.19, 1.1] }),
   RB.wall('s', { kind: 'field', finish: { name: 'plaster', tint: STRAW }, s: [3.57, 7] }, { kind: 'field', finish: { name: 'plaster', tint: RUST }, s: [5.3, 7], y: [0.19, 1.1] }),
@@ -767,13 +798,15 @@ const RECORDS_ARCH: ArchDef[] = arch(
   RB.wall('w', { kind: 'field', finish: { name: 'plaster', tint: UMBER }, s: [-22, -14.2], y: [4.44, HB] }),
   RB.wall('n', { kind: 'field', finish: { name: 'plaster', tint: UMBER }, s: [-0.8, 7], y: [4.44, HB] }),
   RB.wall('s', { kind: 'field', finish: { name: 'plaster', tint: UMBER }, s: [3.57, 7], y: [4.44, HB] }),
-  // egg-crate ceiling with tubes above it; the ones that still work
-  hallParts.map((p) => p.top({ kind: 'cells', mat: 'paint#7d6d50', cell: 0.6, depth: 0.12, drop: 0.12 })),
-  RB.add({ kind: 'strip', on: 'ceiling', w: 0.14, lines: [tube(2.5, -26.8), tube(2.5, -23.8), tube(5.5, -27.4), tube(-7 + 15.5 * CELL, -20.8), tube(-7 + 20.5 * CELL, -18.4), tube(-7 + 4.5 * CELL, -20.2)], glow: { color: '#ffe9c0', flux: 27 } }),
-  RB.pendants('cylinder', [[r4(-7 + 16.5 * CELL), -19.3], [5.5, -25.9]], { size: 0.12, drop: 0.36, mat: `paint${UMBER}`, glow: { color: '#ffe8c8', flux: 3 } }),
+  // pale egg-crate ceiling with rows of tubes above it, all of them on but two; none over the desk, which has its own light
+  hallParts.map((p) => p.top({ kind: 'cells', mat: 'paint#d2c6a4', cell: 0.6, depth: 0.12, drop: 0.12, back: false })),
+  RB.add({ kind: 'strip', on: 'ceiling', w: 0.14, lines: [
+    ...[2, 8, 14, 20].flatMap((k) => [-21.4, -19].map((z) => tube(-7 + (k + 0.5) * CELL, z))), ...[1.9, 5.5].flatMap((x) => [-26.2, -23.8].map((z) => tube(x, z))),
+  ], glow: { color: '#fff0c8', flux: 26 } }, { kind: 'strip', on: 'ceiling', w: 0.14, lines: [tube(-7 + 8.5 * CELL, -16.6), tube(-7 + 20.5 * CELL, -16.6)], glow: { color: '#fff0c8', flux: 0.3, look: 0.35 } }),
+  RB.pendants('cylinder', [[r4(-7 + 16.5 * CELL), -19.3], [5.5, -26.5]], { size: 0.12, drop: 0.36, mat: `paint${UMBER}`, glow: { color: '#ffe8c8', flux: 3 } }),
   RB.pendants('dome', [[1.6, -16.05]], { size: 1.35, drop: 2.35, mat: 'paint#b5562a', glow: { color: '#ffc27c', flux: 95 } }),
   // under the desk: the only rug the budget allowed
-  RB.add({ kind: 'floor', finish: { name: 'carpetPlush', tint: '#8a744c' }, rects: [[0.35, -17.0, 2.95, -14.95]], edge: `paint${UMBER}`, edgeW: 0.03 }),
+  RB.add({ kind: 'floor', finish: { name: 'carpetPlush', tint: '#8a744c' }, rects: [[RUG.x0, RUG.z0, RUG.x1, RUG.z1]], edge: `paint${UMBER}`, edgeW: 0.03 }),
   RB.paint('n', [0.15, 1.5], PROCESS, { wear: 0.02 }),
   RB.paint('w', [-18.7, 1.42], VIEW, { wear: 0 }),
   // the queue
@@ -781,10 +814,13 @@ const RECORDS_ARCH: ArchDef[] = arch(
     { t: 'line', color: '#d9b26a', w: 0.07, pts: [[1.1, 24.0], [1.1, 26.0]] },
     lettering('WAIT HERE', 0.16, '#d9b26a', { align: 'c', x: 1.34, y: 25.0, turn: -90, weight: 0.2 }),
   ], { wear: 0.25 }),
-  miscTrack, mapTrack, hatchTrack,
+  // one long washer for the index on the east wall: lamps in a row would cut its letters into arches
+  RB.pendants('linear', [[4.9, -21.5]], { along: 'z', size: 10.4, drop: 0.38, mat: `paint${UMBER}`, glow: { color: '#ffe2b4', flux: 1.2, look: 2.4 } }),
+  mapTrack, hatchTrack,
 );
 
-const COLD_WHITE = { name: 'smoothCeiling', tint: '#c9d3d7' } as const, STEEL_BASE = '#46555e';
+/** `COLD_GREY`: the sheet behind the plate stands in the key light, and what is drawn on it has to be read through the hatch. */
+const COLD_WHITE = { name: 'smoothCeiling', tint: '#c9d3d7' } as const, COLD_GREY = { name: 'smoothCeiling', tint: '#aebac0' } as const, STEEL_BASE = '#46555e';
 /** Base of the cold store: dark sheets with cold-air slots, a ledge, a blue line under it. */
 function coldBase(side: 'n' | 'e' | 'w', s: Vec2, sheet: number): ArchDef[] {
   const flip = side === 'w' ? -1 : 1, x0 = Math.min(s[0] * flip, s[1] * flip), w = Math.abs(s[1] - s[0]), n = Math.max(1, Math.round(w / sheet));
@@ -802,7 +838,7 @@ const VAULT_ARCH: ArchDef[] = arch(
   RV.wall('e', { kind: 'field', finish: COLD_WHITE, y: [1.015, HB], size: [1.5, 1.33], gap: 0.012, thick: THIN }),
   RV.wall('w', { kind: 'field', finish: COLD_WHITE, s: [-28, -26.5], y: [1.015, HB], size: [1.5, 1.33], gap: 0.012, thick: THIN }, { kind: 'field', finish: COLD_WHITE, s: [-23.5, -22], y: [1.015, HB], size: [1.5, 1.33], gap: 0.012, thick: THIN }),
   // one sheet without a joint behind the plate, to measure against
-  RV.wall('w', { kind: 'field', finish: COLD_WHITE, s: [-26.5, -23.5], y: [0.14, 3.34], size: [3, 3.2], gap: 0.012, thick: THIN }, { kind: 'field', finish: COLD_WHITE, s: [-26.5, -23.5], y: [3.34, HB], size: [3, 1.66], gap: 0.012, thick: THIN }),
+  RV.wall('w', { kind: 'field', finish: COLD_GREY, s: [-26.5, -23.5], y: [0.14, 3.34], size: [3, 3.2], gap: 0.012, thick: THIN }, { kind: 'field', finish: COLD_GREY, s: [-26.5, -23.5], y: [3.34, HB], size: [3, 1.66], gap: 0.012, thick: THIN }),
   RV.wall('new', { kind: 'moulding', profile: 'skirtSteel', mat: `paint${GRAPHITE}` }),
   RV.add({ kind: 'strip', on: 'n', w: 0.018, lines: [[-6.98, 0.95, -3.4, 0.95], [-1.6, 0.95, -1.02, 0.95]], glow: { color: '#5fb0ff', flux: 1.6, look: 3 } },
     { kind: 'strip', on: 'e', w: 0.018, lines: [[-27.98, 0.95, -22.05, 0.95]], glow: { color: '#5fb0ff', flux: 1.6, look: 3 } },
@@ -820,7 +856,7 @@ const VAULT_ARCH: ArchDef[] = arch(
     lettering('IT IS MERELY UNFINDABLE.', 0.09, BLUE, { align: 'c', y: 2.92, weight: 0.17 }),
   ], { wear: 0 }),
   RV.paint('w', [-25, 0], [
-    { t: 'line', closed: true, color: BLUE, w: 0.035, dash: [0.16, 0.1], pts: [[-0.55, 0.2], [0.55, 0.2], [0.55, 3.08], [-0.55, 3.08]] },
+    { t: 'line', closed: true, color: BLUE, w: 0.05, dash: [0.16, 0.1], pts: [[-0.55, 0.2], [0.55, 0.2], [0.55, 3.08], [-0.55, 3.08]] },
     ...[0.92, 1.64, 2.36].map((y): ArchShape => ({ t: 'line', color: BLUE, w: 0.022, dash: [0.12, 0.1], pts: [[-0.55, y], [0.55, y]] })),
     { t: 'line', color: BLUE, w: 0.02, pts: [[0.85, 0.2], [0.85, 3.08]] }, { t: 'line', color: BLUE, w: 0.02, pts: [[0.76, 3.08], [0.94, 3.08]] }, { t: 'line', color: BLUE, w: 0.02, pts: [[0.76, 0.2], [0.94, 0.2]] },
     lettering('3.0 M', 0.15, BLUE, { align: 'c', x: 1.06, y: 1.64, turn: -90, weight: 0.19 }),
@@ -834,6 +870,8 @@ const LIFT_ARCH: ArchDef[] = arch(
   RX.wall('new', { kind: 'field', finish: COBALT, y: [0.135, 2.72] }, { kind: 'moulding', profile: 'cap', mat: `paint${ENAMEL}`, at: 2.72 }, { kind: 'moulding', profile: 'skirtSteel', mat: `paint${GRAPHITE}` }),
   RX.wall('s', { kind: 'field', finish: COBALT, y: [0.135, 2.72] }, { kind: 'surround', style: 'steel', mat: `paint${ENAMEL}`, to: 'doors' }),
   RX.top({ kind: 'coffers', mat: 'paint#d3dcdf', shape: 'round', grid: [1, 1], rib: 0.55, depth: 0.24, steps: 2, field: { name: 'smoothCeiling', tint: '#dfe7ea' }, glow: { type: 'cove', color: COLD, flux: 2.4 } }),
+  // the edge of the dropped plane against the walls
+  RX.wall('nesw', { kind: 'moulding', profile: 'corniceSmall', mat: 'paint#d3dcdf', at: 3.284 }),
   // final inspection: a frame of light before the lift, a stamp on whoever got this far
   RX.add({ kind: 'strip', on: 'w', w: 0.07, lines: [[-29.52, 0.16, -29.52, 2.7]], glow: { color: '#eaf4ff', flux: 12 } }, { kind: 'strip', on: 'e', w: 0.07, lines: [[-29.52, 0.16, -29.52, 2.7]], glow: { color: '#eaf4ff', flux: 12 } }),
   RX.paint('w', [-28.86, 1.43], [
@@ -883,10 +921,10 @@ const VISUAL: VisualDef = {
     { kind: 'rect', pos: [4.25, 5.82, -14.05], dir: [0, -1, 0], size: [4.0, 0.05], color: '#ffc582', intensity: 26 },
     { kind: 'spot', pos: [4.25, 5.3, -13.8], dir: [0, -0.55, 1], color: '#ffb566', intensity: 26, angle: 62, penumbra: 0.9, profile: 'flood', beam: 0 },
     // ── release bay, notices, desk
-    ...spotLights(releaseTrack, { intensity: 11, angle: 24, color: '#fff3e0', profile: 'flood' }),
+    ...spotLights(releaseTrack, { intensity: 11, angle: 24, color: '#fff3e0', profile: 'flood' }).map((l, i) => (i === 1 || i === 2 ? { ...l, intensity: 60, angle: 30, beam: 0 } : l)),
     ...spotLights(southTrack, { intensity: 58, angle: 24, color: '#fff0dc' }),
     ...spotLights(wayOutTrack, { intensity: 22, angle: 26, color: '#eef4ff', profile: 'scallop' }),
-    { kind: 'spot', pos: [-3.6, 5.85, -12.3], dir: [0, -1, -0.01], color: '#ffdfae', intensity: 210, angle: 17, penumbra: 0.5, profile: 'spot', beam: 0.12 },
+    { kind: 'spot', pos: [-3.6, 5.85, -12.3], dir: [0, -1, -0.01], color: '#ffdfae', intensity: 400, angle: 20, penumbra: 0.5, profile: 'spot', beam: 0.12 },
     { kind: 'spot', pos: [-2.6, 4.2, -0.9], dir: [-0.8, -2.8, -3.4], color: '#f4f4ff', intensity: 46, angle: 15, penumbra: 0.8, profile: 'flood', beam: 0 },
     // from the south, cold: the face of the crown, the portal, the posts
     { kind: 'spot', pos: [0.2, 5.6, -0.5], dir: [0, -0.1, -1], color: '#dfeaff', intensity: 26, angle: 44, penumbra: 0.9, profile: 'flood', beam: 0 },
@@ -902,18 +940,18 @@ const VISUAL: VisualDef = {
     { kind: 'rect', pos: [-0.62, 3.75, -24.97], dir: [1, -0.25, 0], right: [0, 0, 1], size: [5.8, 2.0], color: '#cfe4f7', intensity: 1.3 },
     { kind: 'rect', pos: [-4, 2.5, -21.9], dir: [0, -0.1, 1], size: [5.8, 4.6], color: '#9cc4ff', intensity: 0.45 },
     { kind: 'spot', pos: [-0.35, 2.55, -25], dir: [0.12, -1, 0], color: '#fff0d8', intensity: 6, angle: 40, penumbra: 0.7, profile: 'spot', beam: 0 },
-    ...spotLights(miscTrack, { intensity: 34, angle: 32, color: '#ffd9a0', profile: 'scallop' }),
-    ...spotLights(mapTrack, { intensity: 38, angle: 36, color: '#ffe6c0' }),
-    ...spotLights(hatchTrack, { intensity: 26, angle: 24, color: '#ffeccc' }),
+    { kind: 'rect', pos: [4.98, 4.6, -21.5], dir: [2.0, -1.6, 0], right: [0, 0, 1], size: [10.4, 0.08], color: '#ffe2b4', intensity: 40 },
+    ...spotLights(mapTrack, { intensity: 38, angle: 36, color: '#ffe6c0' }).map((l) => ({ ...l, beam: 0.3 })),
+    ...spotLights(hatchTrack, { intensity: 26, angle: 24, color: '#ffeccc' }).map((l) => ({ ...l, beam: 0.3 })),
     { kind: 'spot', pos: [r4(-7 + 16.5 * CELL), 4.61, -19.3], dir: [0, -1, -0.07], color: '#ffe8c8', intensity: 46, angle: 16, penumbra: 0.7, profile: 'spot', beam: 0.4 },
-    { kind: 'spot', pos: [5.5, 4.61, -25.9], dir: [-0.02, -1, -0.22], color: '#ffe8c8', intensity: 46, angle: 20, penumbra: 0.7, profile: 'spot', beam: 0.4 },
+    { kind: 'spot', pos: [5.5, 4.61, -26.5], dir: [-0.02, -1, -0.09], color: '#ffe8c8', intensity: 46, angle: 20, penumbra: 0.7, profile: 'spot', beam: 0.4 },
     { kind: 'spot', pos: [-4.7, 4.6, -16.4], dir: [-1, -1.05, 0], color: '#ffe6c0', intensity: 34, angle: 28, penumbra: 0.8, profile: 'spot', beam: 0 },
     { kind: 'spot', pos: [-4.4, 4.6, -18.9], dir: [0, -1, 0], color: '#ffe6c0', intensity: 34, angle: 32, penumbra: 0.9, profile: 'flood', beam: 0 },
     { kind: 'spot', pos: [-5.6, 4.6, -19.9], dir: [-0.55, -1, 0], color: '#ffe0b0', intensity: 40, angle: 26, penumbra: 0.7, profile: 'spot', beam: 0 },
     // the lift chamber
     { kind: 'spot', pos: [-2.5, 3.2, -29.1], dir: [0, -1, 0], color: '#e4efff', intensity: 11, angle: 44, penumbra: 0.8, profile: 'flood', beam: 0 },
     // the vault: one cold key on the plate
-    { kind: 'spot', pos: [-5.2, 4.42, -25], dir: [0, -1, 0], color: '#f2f7ff', intensity: 420, angle: 29, penumbra: 0.35, profile: 'spot', beam: 0.35 },
+    { kind: 'spot', pos: [-5.2, 4.42, -25], dir: [0, -1, 0], color: '#f2f7ff', intensity: 270, angle: 29, penumbra: 0.35, profile: 'spot', beam: 0.35 },
   ],
 };
 
@@ -980,7 +1018,7 @@ export const level: LevelDef = {
     { type: 'sign', pos: [-4, 4.24, -21.78], rotY: 0, size: [4.2, 0.62], text: { en: '[cyan]RECORDS VAULT · AUTHORIZED ITEMS ONLY', ko: '[cyan]기록 보관실 · 승인된 물품만' }, style: 'neon' },
     { type: 'sign', pos: [-0.7725, 2.24, HATCH.at], rotY: 90, size: [1.3, 0.3], text: { en: 'RECORDS REQUESTS', ko: '기록 열람 신청' }, style: 'label', finish: 'enamel' },
     {
-      type: 'sign', pos: [-0.7725, 1.92, HATCH.at + 1.45], rotY: 90, size: [0.95, 1.05], style: 'memo',
+      type: 'sign', pos: [-0.7725, 1.92, HATCH.at + 1.45], rotY: 90, size: [1.24, 1.05], style: 'memo', finish: 'letter', tint: '#eadb9c',
       text: {
         en: 'Requests via the\nwindow only.\nDocuments only.\nMax size: A4.\n(No exceptions.)',
         ko: '신청은 창구로만.\n서류만 받습니다.\n최대 크기: A4.\n(예외 없음.)',

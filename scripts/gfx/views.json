@@ -65,7 +65,8 @@
   {"name": "hero-dispatch", "pos": [3.4, 0.0, -9.0], "yaw": -138, "pitch": -4},
   {"name": "hero-return", "pos": [6.9, 0.0, -11.9], "yaw": 80, "pitch": -3},
   {"name": "hero-lift", "pos": [7.6, 0.0, -10.4], "yaw": 90, "pitch": -3},
-  {"name": "hero-scale", "pos": [2.75, 0.0, -10.55], "yaw": -62, "pitch": -7}
+  {"name": "hero-scale", "pos": [2.75, 0.0, -10.55], "yaw": -62, "pitch": -7},
+  {"name": "hero-check", "pos": [6.35, 0.0, -13.9], "yaw": -47, "pitch": -20}
 ],
 "sc-104": [
   {"name": "bench", "pos": [-1.2, 0.0, -3.2], "yaw": 105, "pitch": -14},
@@ -89,7 +90,8 @@
   {"name": "hero-down", "pos": [0, 0.35, -10.5], "yaw": 60, "pitch": -48},
   {"name": "hero-burndown", "pos": [-0.5, 0.35, -10.6], "yaw": -90, "pitch": -2},
   {"name": "hero-goods", "pos": [-0.6, 0, -5.2], "yaw": -160, "pitch": 0},
-  {"name": "hero-lobby", "pos": [12.95, 0, -17.6], "yaw": -128, "pitch": 1}
+  {"name": "hero-lobby", "pos": [12.95, 0, -17.6], "yaw": -128, "pitch": 1},
+  {"name": "hero-workshop", "pos": [2.8, 0, -1.4], "yaw": 55, "pitch": 2}
 ],
 "sc-105": [
   {"name": "recep-south", "pos": [0, 0, -6.8], "yaw": 180, "pitch": 2},
@@ -122,7 +124,9 @@
   {"name": "hero-stairs", "pos": [13.9, 0, -0.75], "yaw": -36, "pitch": 14},
   {"name": "lobby", "pos": [13.7, 3.6, -11.6], "yaw": 0, "pitch": 2},
   {"name": "lobby-in", "pos": [13.7, 3.6, -13.3], "yaw": 0, "pitch": 4},
-  {"name": "exit-back", "pos": [13.7, 3.6, -14.4], "yaw": 180, "pitch": -4}
+  {"name": "exit-back", "pos": [13.7, 3.6, -14.4], "yaw": 180, "pitch": -4},
+  {"name": "hero-trucks", "pos": [8.6, 0, -4.2], "yaw": 48, "pitch": -12},
+  {"name": "mezz-top", "pos": [15.8, 3.6, -9.4], "yaw": 90, "pitch": -4}
 ],
 "sc-106": [
   {"name": "lobby-south", "pos": [0, 0, -8.6], "yaw": 180, "pitch": 2},
@@ -154,7 +158,11 @@
   {"name": "hero-frontrow", "pos": [-2.35, 0, -3.02], "yaw": 146, "pitch": -12},
   {"name": "hero-vaulting", "pos": [8.9, 0, -22.4], "yaw": 133, "pitch": 17},
   {"name": "hero-chapel", "pos": [-5.25, 0, -12.7], "yaw": 14, "pitch": 3},
-  {"name": "hero-loft", "pos": [1.2, 0, -4.3], "yaw": 24, "pitch": 18}
+  {"name": "hero-loft", "pos": [1.2, 0, -4.3], "yaw": 24, "pitch": 18},
+  {"name": "hero-gate", "pos": [-0.4, 0, -2.2], "yaw": -40, "pitch": 4},
+  {"name": "hero-altar", "pos": [-2.7, 0, -23.0], "yaw": -150, "pitch": 10},
+  {"name": "server-goal", "pos": [6.6, 0, -13.4], "yaw": -40, "pitch": 14},
+  {"name": "vault-enter", "pos": [10.9, 0, -21.0], "yaw": -90, "pitch": 6}
 ],
 "sc-107": [
   {"name": "bay-sw", "pos": [5.5, 0, -1.5], "yaw": 45, "pitch": 4},
@@ -180,7 +188,10 @@
   {"name": "hero-release-bay", "pos": [-1, 0, -10.3], "yaw": 55, "pitch": 8},
   {"name": "hero-waiting", "pos": [-1.2, 0, -19.2], "yaw": 95, "pitch": 2},
   {"name": "hero-control", "pos": [1.7, 0, -4.7], "yaw": -124, "pitch": 4},
-  {"name": "hero-aim", "pos": [0, 0, -5.9], "yaw": 24, "pitch": 18.7}
+  {"name": "hero-aim", "pos": [0, 0, -5.9], "yaw": 24, "pitch": 18.7},
+  {"name": "hero-files", "pos": [4.5, 0, -15.4], "yaw": 20, "pitch": 4},
+  {"name": "hero-ranges", "pos": [5.0, 0, -19.8], "yaw": 12, "pitch": -2},
+  {"name": "hero-cage", "pos": [0, 0, -5.9], "yaw": 0, "pitch": -20}
 ],
 "sc-108": [
   {"name": "studio-sw", "pos": [5.5, 0, -1.5], "yaw": 45, "pitch": 4},
@@ -208,7 +219,9 @@
   {"name": "hero-approval", "pos": [3.4, 0, -9.4], "yaw": -10, "pitch": -18},
   {"name": "hero-gate", "pos": [-2.6, 0, -16.2], "yaw": -62, "pitch": 6},
   {"name": "hero-bridge", "pos": [0, 0, -22.3], "yaw": 0, "pitch": 4},
-  {"name": "hero-pit", "pos": [0, 0, -22.3], "yaw": 70, "pitch": -40}
+  {"name": "hero-pit", "pos": [0, 0, -22.3], "yaw": 70, "pitch": -40},
+  {"name": "hero-enter", "pos": [-4.5, 0, -14.6], "yaw": -25, "pitch": 2},
+  {"name": "hero-portal", "pos": [0, 0, -20.5], "yaw": 75, "pitch": 0}
 ],
 "sc-109": [
   {"name": "back", "pos": [0, 0, -9], "yaw": 180, "pitch": 6},
@@ -231,7 +244,9 @@
   {"name": "macro-bench", "pos": [3.7, 0, -6.2], "yaw": -62, "pitch": -26},
   {"name": "macro-refusals", "pos": [-5.6, 0, -2.5], "yaw": 90, "pitch": 2},
   {"name": "hero-portal", "pos": [7.45, 0, -2.5], "yaw": -90, "pitch": 5},
-  {"name": "hero-counter", "pos": [-4.4, 0, -10.2], "yaw": 68, "pitch": 4}
+  {"name": "hero-counter", "pos": [-4.4, 0, -10.2], "yaw": 68, "pitch": 4},
+  {"name": "hero-chandelier", "pos": [0.6, 0, -3.6], "yaw": 0, "pitch": 44},
+  {"name": "hero-minutes", "pos": [9.4, 0, -1.0], "yaw": 25, "pitch": 4}
 ],
 "sc-110": [
   {"name": "rc-ne", "pos": [-8, 0, -9], "yaw": -135, "pitch": 2},
@@ -262,7 +277,10 @@
   {"name": "hero-pit", "pos": [-0.5, 6.6, -35.9], "yaw": -14, "pitch": -34},
   {"name": "hero-terrace", "pos": [-4.4, 6.6, -41.4], "yaw": -46, "pitch": 5},
   {"name": "hero-ramp", "pos": [-2.6, 7.34, -48.8], "yaw": 88, "pitch": 22},
-  {"name": "hero-atrium", "pos": [1.0, 6.6, -35.3], "yaw": 150, "pitch": 16}
+  {"name": "hero-atrium", "pos": [1.0, 6.6, -35.3], "yaw": 150, "pitch": 16},
+  {"name": "hero-tree", "pos": [-4.9, 0, -17.0], "yaw": 90, "pitch": 5},
+  {"name": "hero-ledge", "pos": [0, 4.5, -30.5], "yaw": 180, "pitch": 10},
+  {"name": "hero-arrive", "pos": [-10.2, 12, -46.5], "yaw": -70, "pitch": 2}
 ],
 "sc-000": [
 

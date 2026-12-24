@@ -127,17 +127,14 @@ def chandelier(k: Kit) -> None:
             glow(k, g, bright)
         k.add('brass', ring(R - 0.004, R + 0.004, y - 0.030, y - 0.014, 66, 0), color=BRONZE)
         # blades of cut glass: light enters at the top edge, runs down and leaves at the end. Six sides, each with a
-        # brightness of its own, so that they glitter instead of looking like paper; every fourth one is brass
+        # brightness of its own, so that they glitter instead of looking like paper; they hang close enough to be a curtain
         clip = box(0.014, 0.024, 0.016).drop('py')
-        blades, metal, clips = [], [], []
+        blades, clips = [], []
         for i in range(n):
             a = (i + 0.5) / n * TAU
             c = 0.5 + 0.5 * math.cos(4 * a)                # longest towards the four stakeholders
-            L = (L0 + (L1 - L0) * c ** 1.5) * (0.74 if i % 2 else 1.0)
+            L = (L0 + (L1 - L0) * c ** 1.5) * (0.86 if i % 2 else 1.0)
             m = lambda g: g.move(z=R).rot(y=a / DEG)
-            if i % 4 == 2:
-                metal.append(m(cyl(0.0055, L * 0.86, seg=6, bevel=0).drop('py').move(y=y - 0.034 - L * 0.43)))
-                continue
             clips.append(m(clip.move(y=y - 0.034)))
             h_ = bw / 2
             sec = ((-h_, 0.0), (-h_ * 0.42, -0.0075), (h_ * 0.42, -0.0075), (h_, 0.0), (h_ * 0.42, 0.0075), (-h_ * 0.42, 0.0075))
@@ -152,16 +149,18 @@ def chandelier(k: Kit) -> None:
             out = (P[:, 0] * N[:, 0] + P[:, 2] * N[:, 2]) / r
             facet = np.select([side > 0.25, side < -0.25], [1.55, 0.42], 0.80) * np.where(out < 0, 0.8, 1.0)
             end = np.abs(N[:, 1]) > 0.5
-            k_ = np.where(end, 5.0, (0.20 + 1.35 * np.exp(-1.8 * t)) * facet)
+            # no two blades catch the lamp alike
+            who = np.floor(np.arctan2(P[:, 0], P[:, 2]) / TAU * n)
+            own = 0.82 + 0.36 * np.mod(np.sin(who * 12.9898) * 43758.5453, 1.0)
+            k_ = np.where(end, 4.2, (0.16 + 1.9 * np.exp(-2.6 * t)) * facet * own)
             # amber at the lamp, neutral glass further down
             q = np.where(end, 0.25, t)[:, None]
-            return k_[:, None] * (np.array([1.0, 0.66, 0.36]) * (1 - q) + np.array([0.96, 0.86, 0.74]) * q)
-        k.add('glow', join(blades), color=(0.78, 0.78, 0.78), vcol=fall, cull=False, crevice=0)
-        k.add('brass', join(metal), color=W, uv='box')
+            return k_[:, None] * (np.array([1.06, 0.62, 0.27]) * (1 - q) + np.array([1.0, 0.88, 0.70]) * q)
+        k.add('glow', join(blades), color=(0.95, 0.86, 0.74), vcol=fall, cull=False, crevice=0)
         k.add('brass', join(clips), color=BRONZE)
 
-    halo(R, yb, 0.062, 168, 0.19, 0.305, 0.038, 2.6)
-    halo(R2, yb + 0.26, 0.05, 100, 0.14, 0.22, 0.038, 2.6)
+    halo(R, yb, 0.062, 168, 0.19, 0.305, 0.058, 2.6)
+    halo(R2, yb + 0.26, 0.05, 100, 0.14, 0.22, 0.058, 2.6)
 
     # four hands with the arms of the stakeholders; each a tapered blade over both rings
     for i in range(4):

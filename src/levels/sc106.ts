@@ -33,7 +33,7 @@
  *   kept clear  the laser lines, the throw of the cabinet (x 4 … 8.5, z -20 … -11), the air over the mainframe, all walkways
  */
 import type { ArchDef, ArchShape, DecorDef, DecorKind, LevelDef, SignDef, SolidDef, SolveStep, Vec2, Vec3, VisualDef } from '../types';
-import { arch, ArchRoom, archRoom, heightScale, lettering, pane, run } from './arch';
+import { arch, ArchRoom, archRoom, finishRoom, heightScale, lettering, pane, run } from './arch';
 import {
   againstWall, box, boxFromTo, decor, doorFor, exitAt, onFloor, prop, room, wallDecor, wallSign, type DecorOpts, type RoomSpec,
 } from './builders';
@@ -211,7 +211,10 @@ const PLANTS_V = [plant(19.4, -23.4, 1.6), plant(19.4, -14.6, 1.6)];
 /** Theatre joinery is mahogany: the same grain, redder and darker. Thin beads are gilt paint: narrow polished brass breaks into dashes. */
 const WALNUT = 'walnut' as const, MAHOGANY = 'walnut#a8705a' as const, BRASS = 'brass' as const, GILT = 'paint#8f6a3c' as const, BLACK = 'paint#15171b' as const;
 const OXBLOOD = '#5d1a22', BANK = '#4b5f55', WINE = '#8a1826', CREAM = '#ecdcb8', STAR = '#c08a35', LASER = '#c8261a';
-const WARM = '#ffdcae', AMBER = '#ffc684', COLD = '#cfe2ff', BLUE = '#3f7dff';
+const WARM = '#ffdcae', AMBER = '#ffc684', COLD = '#cfe2ff', BLUE = '#3f7dff', ALTAR = '#ff9440';
+
+/** Middles (z) of the two windows over TRUST: the open one and the shut one. */
+const CLEAR_Z = [-20.97, -17.93] as const;
 
 /** Models of this level only (tools/blender/landmarks/l106.py). */
 const mark = (variant: number, pos: Vec3, size: Vec3, opts: DecorOpts = {}): DecorDef => decor('landmark', pos, { variant, size, onFloor: true, ...opts });
@@ -244,7 +247,7 @@ const LOBBY_DECOR: DecorDef[] = [
   // Foyer: the front row in the last sun, marble table, posts and rope towards the gate.
   fit(SOFA, 'landmark', { rotY: 180, variant: 1069, color: '#560e1a' }),
   fit([COFFEE], 'coffeeTable', { variant: 1 }),
-  onFloor('magazineRack', -5.65, -2.35, 0, { size: [0.55, 1.1, 0.28], rotY: 90, variant: 1, blocksPlayer: true }),
+  onFloor('magazineRack', -5.65, -2.25, 0, { size: [0.55, 1.1, 0.28], rotY: 90, variant: 1, blocksPlayer: true }),
   onFloor('deskClutter', -3.75, -2.1, 0.38, { size: [0.36, 0.13, 0.24], rotY: 14, variant: 3 }),
   onFloor('stanchion', -1.42, -2.55, 0, { size: [1.0, 1.0, 0.3], rotY: 90, variant: 0, blocksPlayer: true }),
   onFloor('stanchion', 1.42, -2.55, 0, { size: [1.0, 1.0, 0.3], rotY: 90, variant: 0, blocksPlayer: true }),
@@ -317,6 +320,9 @@ const SERVER_DECOR: DecorDef[] = [
   mark(1062, [10 - 0.018, 0.12, -11.32], [1.3, 4.84, 0.03], { rotY: -90 }),
   ...[7.4, 9.05].map((x) => mark(1062, [x, 0.96, -24 + 0.018], [1.3, 4.0, 0.03])),
   ...[-14.0, -11.4].map((z) => mark(1062, [-6 + 0.018, 2.92, z], [1.1, 2.1, 0.03], { rotY: 90 })),
+  // every aisle ends in a window of its own, and those are amber: somebody left the light on
+  mark(1062, [-0.5, 0.12, -24 + 0.018], [1.5, 3.5, 0.03], { color: ALTAR }),
+  ...[-3.1, -0.5].map((x) => mark(1062, [x, 0.12, -10.2 - 0.018], [1.1, 3.4, 0.03], { rotY: 180, color: ALTAR })),
   // where a rule hangs there is no window, only its blind arch
   mark(1062, [7.1, 0.12, -10.2 - 0.012], [2.2, 4.84, 0.02], { rotY: 180 }),
   mark(1062, [9.05, 0.12, -10.2 - 0.012], [1.4, 4.84, 0.02], { rotY: 180 }),
@@ -347,18 +353,18 @@ const VAULT_DECOR: DecorDef[] = [
   mark(1067, [(MF.x0 + MF.x1) / 2, 0, (MF.z0 + MF.z1) / 2], [3.2, MF.top, 3.4], { rotY: -90 }),
   // Safe-deposit boxes: south and west wall in steel.
   mark(1066, [11.9, 0.1, -14 - 0.018], [2.4, 2.41, 0.03], { rotY: 180, color: '#59636d' }),
-  mark(1066, [17.6, 0.1, -14 - 0.018], [2.4, 2.4, 0.03], { rotY: 180, color: '#8b939b' }),
+  mark(1066, [18.4, 0.1, -14 - 0.018], [2.4, 2.4, 0.03], { rotY: 180, color: '#8b939b' }),
   mark(1066, [10.2 + 0.018, 0.1, -15.45], [2.4, 2.41, 0.03], { rotY: 90, color: '#59636d' }),
   fit([BENCH], 'bench', { variant: 4, color: '#5b666f' }),
   fit(PLANTS_V[0], 'plant', { variant: 2, color: '#23272c' }),
-  // People wait here to be measured.
-  onFloor('rug', 12.1, -15.05, 0, { size: [2.7, 0.012, 1.8], variant: 2, color: '#4a141c' }),
-  againstWall(V, 's', 'armchair', 11.45, { variant: 2, color: '#6e2c25', blocksPlayer: true, gap: 0.12 }),
-  againstWall(V, 's', 'armchair', 12.75, { variant: 2, color: '#6e2c25', rotY: 172, blocksPlayer: true, gap: 0.14 }),
-  againstWall(V, 's', 'sideTable', 12.1, { variant: 2, gap: 0.16 }),
-  onFloor('deskLamp', 12.1, -14.38, 0.5, { rotY: 180, variant: 1, color: '#1f6a4c' }),
-  wallDecor(V, 's', 'pictureFrame', 14.4, 1.75, { size: [0.62, 0.82, 0.04], variant: 1, label: { en: 'TALLEST EMPLOYEE 2023', ko: '2023 최장신 직원' } }),
-  wallDecor(V, 's', 'pictureFrame', 15.3, 1.75, { size: [0.62, 0.82, 0.04], variant: 2, label: { en: 'TALLEST EMPLOYEE 2024', ko: '2024 최장신 직원' } }),
+  // People wait here to be measured, under those who measured up. East of the middle: what is thrown at the lasers comes to rest further west.
+  onFloor('rug', 16.05, -15.05, 0, { size: [2.7, 0.012, 1.8], variant: 2, color: '#4a141c' }),
+  againstWall(V, 's', 'armchair', 15.45, { variant: 2, color: '#6e2c25', blocksPlayer: true, gap: 0.12 }),
+  againstWall(V, 's', 'armchair', 16.65, { variant: 2, color: '#6e2c25', rotY: 172, blocksPlayer: true, gap: 0.14 }),
+  againstWall(V, 's', 'sideTable', 16.05, { variant: 2, gap: 0.16 }),
+  onFloor('deskLamp', 16.05, -14.38, 0.5, { rotY: 180, variant: 1, color: '#1f6a4c' }),
+  wallDecor(V, 's', 'pictureFrame', 15.6, 1.75, { size: [0.62, 0.82, 0.04], variant: 1, label: { en: 'TALLEST EMPLOYEE 2023', ko: '2023 최장신 직원' } }),
+  wallDecor(V, 's', 'pictureFrame', 16.5, 1.75, { size: [0.62, 0.82, 0.04], variant: 2, label: { en: 'TALLEST EMPLOYEE 2024', ko: '2024 최장신 직원' } }),
   wallDecor(V, 'n', 'wallClock', 18.24, 3.3, { size: [0.5, 0.5, 0.07], variant: 5 }),
 ];
 
@@ -526,14 +532,14 @@ function starry(): ArchShape[] {
 const SUNSET = ['#ff9a4a', '#ffd9a0', '#d8452e', '#ffb765', '#8f2440', '#ffe6c4', '#f0703a', '#5a2a5e', '#ffc98a', '#c23a3a', '#ffdcae'];
 
 const SERVER_ARCH: ArchDef[] = arch(
-  RS.skin({ floor: { name: 'raisedFloor', tint: '#3a4554' }, walls: { name: 'feltPanel', tint: '#1b2842' }, ceiling: { name: 'smoothCeiling', tint: '#1b2c58' } }),
+  RS.skin({ floor: { name: 'raisedFloor', tint: '#3a4554' }, walls: { name: 'feltPanel', tint: '#1b2842' }, ceiling: { name: 'smoothCeiling', tint: '#17233f' } }),
   RS.paint('ceiling', [0, 0], starry(), { wear: 0.05 }),
   RS.paint('s', [0, 0], [blind(7.1, 2.1, -1)], { wear: 0.02 }),
   RS.wall('nesw', { kind: 'moulding', profile: 'skirtSteel', mat: 'metal#5b6675' }),
-  RS.wall('se', { kind: 'cove', mat: 'paint#1a2230', drop: 0.62, out: 0.11, up: true, glow: { color: '#5b8dff', flux: 18, look: 1.2 } }),
+  RS.wall('se', { kind: 'cove', mat: 'paint#1a2230', drop: 0.62, out: 0.11, up: true, glow: { color: '#9db9f5', flux: 18, look: 1.2 } }),
   RS.wall('n', { kind: 'surround', style: 'steel', mat: BLACK, to: 'windows' }, { kind: 'glazing', mat: BLACK, cols: 12, rows: 3, tints: SUNSET }),
-  RS.wall('e', { kind: 'surround', style: 'steel', mat: BLACK, to: 'doors' }),
-  RS.wall('s', { kind: 'surround', style: 'steel', mat: BLACK, to: 'doors' }),
+  RS.wall('e', { kind: 'surround', style: 'steel', mat: BLACK, to: 'doors', w: 0.085 }),
+  RS.wall('s', { kind: 'surround', style: 'steel', mat: BLACK, to: 'doors', w: 0.085 }),
   // where the wall of the lobby ends and the one above it begins: a rail with two conduits, down to the signs of the door
   RS.wall('s', { kind: 'moulding', profile: 'line', mat: 'metal#5b6675', at: 3.79, s: [-6, 4.4] }),
   run('conduit', [[-5.9, 3.84, -10.25], [4.3, 3.84, -10.25], [4.3, 5.36, -10.25]], { n: 2, r: 0.018, mat: 'metal#8794a8' }),
@@ -586,7 +592,7 @@ function authorised(): ArchShape[] {
 /** Roof beams of the vault, with the lasers in the middle of a bay. */
 const VBEAMS = [-22.35, -19.45, -16.55] as const;
 const VAULT_ARCH: ArchDef[] = arch(
-  RV.skin({ floor: { name: 'marbleDark', tint: '#8f8a86', scale: 0.75 }, walls: { name: 'rivetSteel', tint: '#c3cad2' }, ceiling: { name: 'rivetSteel', tint: '#6f7882' } }),
+  RV.skin({ floor: { name: 'marbleDark', tint: '#7a7571', scale: 1.7 }, walls: { name: 'rivetSteel', tint: '#c3cad2' }, ceiling: { name: 'rivetSteel', tint: '#98a2ab' } }),
   RV.add({ kind: 'inlay', pattern: 'perspective', mat: BRASS, at: [15, -24], size: 4.6, w: 0.022 }),
   RV.wall('nesw', { kind: 'moulding', profile: 'skirtSteel', mat: 'metal#69737e' }),
   RV.wall('nesw', { kind: 'field', finish: { name: 'plaster', tint: BANK }, y: [2.86, HV] }),
@@ -600,14 +606,15 @@ const VAULT_ARCH: ArchDef[] = arch(
   RV.paint('e', [0, 2.6], [{ t: 'rect', x: -24, y: 0, w: 10, h: 0.26, color: OXBLOOD }], { wear: 0.05 }),
   // what the bank promises, and the small print
   RV.paint('w', [-19.45, 4.7], [lettering('TRUST', 1.2, '#a08248', { align: 'c', weight: 0.2, track: 0.2 })], { wear: 0.1 }),
-  RV.wall('ns', { kind: 'cove', mat: 'paint#2b3139', drop: 1.15, out: 0.12, up: true, glow: { color: '#ffeede', flux: 13, look: 1.4 } }),
+  RV.wall('nes', { kind: 'cove', mat: 'paint#2b3139', drop: 1.15, out: 0.12, up: true, glow: { color: '#ffeede', flux: 13, look: 1.4 } }),
   RV.top({ kind: 'beams', mat: 'paint#262c34', along: 'x', at: [...VBEAMS], w: 0.3, h: 0.5, type: 'steelI' }),
   RV.add({ kind: 'strip', on: 'ceiling', w: 0.1, lines: [-20.9, -18.0, -15.2].map((z): [number, number, number, number] => [11.2, z, 19.0, z]), glow: { color: AMBER, flux: 5, look: 4 } }),
   RV.wall('s', { kind: 'surround', style: 'steel', mat: 'paint#22272d', to: 'windows' }, { kind: 'glazing', mat: 'paint#22272d', cols: 6, rows: 2, tints: ['#d98a52', '#c9794a', '#e0a066'] }),
   // clerestory above the roof of the server hall: the only window of the vault that the sun looks straight into
-  RV.wall('w', { kind: 'surround', style: 'steel', mat: 'paint#22272d', to: 'windows' }, { kind: 'glazing', mat: 'paint#22272d', cols: 4, rows: 1, bar: 0.12 }),
-  // west side of the wall towards the server hall
-  RV.wall('w', { kind: 'surround', style: 'steel', mat: 'paint#22272d', to: 'doors' }),
+  RV.wall('w', { kind: 'surround', style: 'steel', mat: 'paint#22272d', to: 'windows' }, { kind: 'glazing', mat: 'paint#22272d', cols: 1, rows: 1, tints: ['#ffb765'] }),
+  // west side of the wall towards the server hall, and the exit in the round portal. Cladding ends 8 cm from a door: a narrower casing leaves
+  // a stripe of bare white wall
+  RV.wall('wn', { kind: 'surround', style: 'steel', mat: 'paint#22272d', to: 'doors', w: 0.085 }),
   RV.paint('e', [-15.3, 0], [...heightScale({ from: 0, to: 4, color: '#e2d3ae', h: 0.24, w: 0.4 }), { t: 'rect', x: -1.08, y: HI_Y - 0.03, w: 2.03, h: 0.06, color: LASER }], { wear: 0 }),
   RV.paint('e', [-15.95, 0], authorised(), { wear: 0 }),
 );
@@ -642,16 +649,16 @@ function rig(R: ArchRoom, from: Vec2, to: Vec2, lamps: Aimed[]): { track: ArchDe
 }
 /** Server hall: one line of spots on the east side, for the way out, the scale and the rules. */
 const HALL_RIG = rig(RS, [8.7, -21.8], [8.7, -13.4], [
-  [[9.9, 1.6, -21.0], 170, 20, COLD], [[9.9, 2.8, -19.5], 70, 22, COLD], [[9.98, 1.75, -14.0], 70, 17, '#eef4ff'],
+  [[9.9, 1.6, -21.0], 240, 20, WARM], [[9.9, 2.8, -19.5], 70, 22, COLD], [[9.98, 1.75, -14.0], 70, 17, '#eef4ff'],
 ]);
 /** Vault: gold on the round door from both sides, the leaf, the conditions; the machine and what stands around it. */
 const DOOR_RIG = rig(RV, [11.0, -20.4], [19.0, -20.4], [
   [[11.7, 1.7, -23.6], 430, 20, '#ffe8c8', { profile: 'spot' }], [[14.3, 1.9, -24], 250, 20, AMBER, { beam: 0.5, profile: 'spot' }],
-  [[15.7, 1.9, -24], 250, 20, AMBER, { beam: 0.5, profile: 'spot' }], [[18.24, 1.85, -24], 26, 18, '#fff4e6'],
+  [[15.7, 1.9, -24], 250, 20, AMBER, { beam: 0.5, profile: 'spot' }], [[18.24, 1.85, -24], 18, 18, '#fff4e6'],
 ]);
 const FLOOR_RIG = rig(RV, [11.4, -15.7], [18.8, -15.7], [
-  [[12.0, 0.9, -14.0], 80, 25, WARM], [[13.6, 0.4, -18.0], 330, 13, '#fff0d8', { beam: 0.7, profile: 'spot' }],
-  [[16.6, 1.3, -18.0], 420, 22, '#ffeed8', { profile: 'spot' }], [[17.6, 1.2, -14.0], 80, 24, WARM], [[19.98, 2.4, -15.7], 80, 34, '#fff0dc', { profile: 'flood', penumbra: 0.95 }],
+  [[11.9, 1.3, -14.0], 60, 25, '#fff0dc'], [[13.6, 0.4, -18.0], 330, 13, '#fff0d8', { beam: 0.7, profile: 'spot' }],
+  [[16.6, 1.3, -18.0], 420, 22, '#ffeed8', { profile: 'spot' }], [[16.1, 1.0, -14.0], 90, 25, WARM], [[19.98, 2.4, -15.7], 80, 34, '#fff0dc', { profile: 'flood', penumbra: 0.95 }],
 ]);
 
 const VISUAL: VisualDef = {
@@ -682,7 +689,7 @@ const VISUAL: VisualDef = {
     spot([2.62, 3.33, -7.54], [3.0, 0, -9.05], 190, 17, '#fff0d8', { beam: 1.1, profile: 'spot', penumbra: 0.3 }),
     ...[[-1.42, -1.0], [-0.41, 0], [0.6, 1.0]].map(([x, b]) => spot([x, 3.33, -7.54], [b, 1.5, -10], 24, 30, '#ffe6c4', { profile: 'flood' })),
     spot([1.61, 3.33, -7.54], [5.0, 1.5, -10], 34, 24, '#ffeedd'),
-    spot([-1.42, 3.33, -7.6], [-4.3, 1.4, -10], 60, 26, '#ffe6cc'),
+    spot([-1.42, 3.33, -7.6], [-4.3, 1.4, -10], 42, 26, '#ffe6cc'),
     fill([0, 3.2, -6.8], [10, 5], '#ffd9b4', 0.55),
     // the loft: a little light from below on grid and ropes, and one from behind on the lanterns, so that their yokes stand out
     { kind: 'rect', pos: [0, 2.9, -6.8], dir: [0, 1, 0], size: [10, 5.4], right: [1, 0, 0], color: '#ffe6d0', intensity: 0.35 },
@@ -706,17 +713,24 @@ const VISUAL: VisualDef = {
     // … from the lancets
     ...([[[5.1, 2.9, -10.32], -1], [[7.4, 3.2, -23.9], 1], [[9.05, 3.2, -23.9], 1]] as Array<[Vec3, number]>)
       .map(([pos, q]): Lamp => ({ kind: 'rect', pos, dir: [0, 0, q], size: [1.0, 2.6], right: [1, 0, 0], color: BLUE, intensity: 5 })),
+    ...([[[-0.5, 2.1, -23.9], 1], [[-3.1, 2.0, -10.32], -1], [[-0.5, 2.0, -10.32], -1]] as Array<[Vec3, number]>)
+      .map(([pos, q]): Lamp => ({ kind: 'rect', pos, dir: [0, 0, q], size: [1.0, 2.4], right: [1, 0, 0], color: '#ffb070', intensity: 5 })),
+    spot([-0.5, 3.45, -23.8], [-0.5, 0, -22.3], 300, 15, '#ffb070', { profile: 'blinds', penumbra: 0.3 }),
     { kind: 'rect', pos: [9.88, 2.9, -11.32], dir: [-1, 0, 0], size: [1.0, 2.6], right: [0, 0, 1], color: BLUE, intensity: 5 },
     // … and their glass on the floor, in bars: blue, with a stone of amber
-    ...([[[5.1, 5.2, -10.45], [5.1, 0, -12.3]], [[9.7, 5.2, -11.32], [7.9, 0, -11.5]], [[7.4, 5.3, -23.75], [7.3, 0, -21.4]], [[9.05, 5.3, -23.75], [8.9, 0, -20.9]]] as Array<[Vec3, Vec3]>).flatMap(([a, b]) => [
+    ...([[[5.1, 5.2, -10.45], [5.1, 0, -12.3]], [[9.7, 5.2, -11.32], [7.9, 0, -11.5]], [[7.4, 5.3, -23.75], [7.3, 0, -21.4]]] as Array<[Vec3, Vec3]>).flatMap(([a, b]) => [
       spot(a, b, 420, 14, '#4f86ff', { profile: 'blinds', penumbra: 0.3 }), spot(a, [b[0] + 0.15, 0, b[2] + 0.1], 150, 5, '#ff9a3c', { profile: 'flood', penumbra: 0.5 }),
     ]),
+    // the way out: the only warm floor in the hall (so the lancet beside the door throws no blue)
+    spot([8.6, 5.6, -20.2], [9.1, 0, -21.0], 560, 13, AMBER, { profile: 'spot', penumbra: 0.7 }),
     // … of the slit window: rose and amber in front of the desk
-    spot([1.2, 5.0, -23.7], [1.9, 0, -20.6], 200, 12, '#ff8a4e', { profile: 'blinds', penumbra: 0.4 }), spot([4.6, 5.0, -23.7], [5.3, 0, -20.2], 200, 12, '#ff6d62', { profile: 'blinds', penumbra: 0.4 }),
+    spot([1.2, 5.0, -23.7], [1.9, 0, -20.6], 380, 12, '#ff8a4e', { profile: 'blinds', penumbra: 0.4 }), spot([4.6, 5.0, -23.7], [5.3, 0, -20.2], 380, 12, '#ff6d62', { profile: 'blinds', penumbra: 0.4 }),
     // the vault: light on the capitals of the frames that goes up to the painted sky
-    ...[[1.75, 0.35], [9.45, -0.35]].map(([x, d]): Lamp => ({ kind: 'rect', pos: [x, 4.55, -17.1], dir: unit(d, 1, 0), size: [0.3, 12.4], right: [1, 0, 0], color: '#7d9dff', intensity: 9 })),
-    { kind: 'rect', pos: [-2.1, 3.75, -17.1], dir: [0, 1, 0], size: [7.4, 11], right: [1, 0, 0], color: '#6f94ff', intensity: 1.1 },
-    { kind: 'rect', pos: [5.6, 4.7, -17.1], dir: [0, 1, 0], size: [6, 12], right: [1, 0, 0], color: '#6f94ff', intensity: 0.8 },
+    ...[[1.75, 0.35], [9.45, -0.35]].map(([x, d]): Lamp => ({ kind: 'rect', pos: [x, 4.55, -17.1], dir: unit(d, 1, 0), size: [0.3, 12.4], right: [1, 0, 0], color: '#a9bce6', intensity: 9 })),
+    { kind: 'rect', pos: [-2.1, 3.75, -17.1], dir: [0, 1, 0], size: [7.4, 11], right: [1, 0, 0], color: '#a9bce6', intensity: 1.1 },
+    { kind: 'rect', pos: [5.6, 4.7, -17.1], dir: [0, 1, 0], size: [6, 12], right: [1, 0, 0], color: '#a9bce6', intensity: 0.8 },
+    // … and over the slit window the sunset gets there first: the sky of the hall goes from amber to night
+    { kind: 'rect', pos: [2.0, 5.3, -23.55], dir: unit(0, 0.8, 0.6), size: [9, 0.4], right: [1, 0, 0], color: '#ff8a4a', intensity: 6 },
     // end plates of the rack rows, the far end of the side aisle
     ...ROWS.map((x) => spot([x, 5.3, -10.9], [x, 1.2, -12.58], 55, 20, COLD, { profile: 'flood' })),
     spot([-5.4, 4.6, -21.0], [-5.4, 0, -22.3], 90, 17, '#ffc98e', { penumbra: 0.7 }),
@@ -725,7 +739,7 @@ const VISUAL: VisualDef = {
     spot([3.1, 5.6, -21.2], [3.1, 1.0, -23.6], 90, 22, COLD),
     spot([7.0, 5.42, -12.95], [7.0, 0, -13.0], 300, 13.5, '#e4edff', { beam: 1, profile: 'spot', penumbra: 0.35 }),
     spot([7.0, 5.4, -13.6], [7.1, 2.4, -10.2], 110, 26, COLD),
-    fill([2.0, 5.3, -17.1], [14, 12], '#8fa9e6', 0.95),
+    fill([2.0, 5.3, -17.1], [14, 12], '#a9bce6', 0.95),
     ...HALL_RIG.lights,
     // the top of the scale, from its own bay: the frames would throw their shadow on it
     spot([8.7, 5.72, -19.9], [9.99, 4.25, -19.98], 48, 36, '#fff2e4', { profile: 'flood', penumbra: 0.95 }),
@@ -807,9 +821,14 @@ export const level: LevelDef = {
     ...ROWS.flatMap((x) => [1, -1].map((q) =>
       box([x, RACK_H / 2, (q > 0 ? RACK_Z[1] : RACK_Z[0]) + q * 0.01], [0.9, RACK_H, 0.02], 'metal', { ...NC, finish: { name: 'corrugated', tint: '#4a5b80' } }))),
     // ── Height check
-    ...room(V),
+    // (the reveal of the exit is seen through the round portal, right under its lamps: steel, not white wall)
+    ...finishRoom(room(V), new ArchRoom([14.2, 0, -24.2, 15.8, 2.6, -24]), { walls: 'blackSteel', ceiling: 'blackSteel' }),
     box([15.0, 4.2, -13.62], [6.4, 2.4, 0.06], 'skyWindow', NC),
-    ...[-20.9, -18.0].map((z) => pane(V, 'w', z, 2.4, 6.22, 0.62)),
+    // Clerestory over TRUST: one slit as wide as the bay between two beams, without bars (after 10 m the edge of the sun is a hand wide: bars and
+    // small panes turn into a row of beads). Its light lies as one gold band over the top laser; the other window is shut, for security.
+    pane(V, 'w', CLEAR_Z[0], 2.3, 6.27, 0.42),   // (lower than 40 cm it would get no casing)
+    boxFromTo([10.2, 6.21, CLEAR_Z[1] - 1.21], [10.236, 6.75, CLEAR_Z[1] + 1.21], 'metal', { ...NC, finish: { name: 'plaster', tint: '#22272d' } }),
+    boxFromTo([10.236, 6.27, CLEAR_Z[1] - 1.15], [10.256, 6.69, CLEAR_Z[1] + 1.15], 'metal', { ...NC, finish: { name: 'corrugated', tint: '#7c8781', turn: 90 } }),
     // gussets where the beams meet the piers
     ...VBEAMS.flatMap((z) => [10.2 + 0.05, 20 - 0.05].map((x) => box([x, 6.42, z], [0.1, 0.42, 0.4], 'metal', { ...NC, finish: { name: 'rivetSteel', tint: '#5d6b64' } }))),
     ...hide([MAINFRAME, BENCH, ...PLANTS_V.flat()]),
@@ -905,7 +924,7 @@ export const level: LevelDef = {
     { type: 'sign', pos: [10.2 + 0.012, 4.33, -19.45], rotY: 90, size: [5.2, 0.26], style: 'label', finish: 'painted', tint: '#c79c55', text: { en: 'BUT VERIFY. THEN VERIFY THE VERIFICATION.', ko: '신뢰하되 검증하라. 그리고 그 검증을 검증하라.' } },
     { type: 'sign', pos: [11.75, 4.75, -24 + 0.012], rotY: 0, size: [2.7, 0.6], style: 'label', finish: 'painted', tint: '#c79c55', text: { en: 'NOTHING OF VALUE\nIS KEPT ON THE PREMISES', ko: '이 건물에는\n귀중품이 전혀 없습니다' } },
     // everything that was taken away, in the cloakroom beside the stage
-    { ...wallSign(L, 'n', -4.2, 2.62, [1.4, 0.3], { en: 'CONFISCATED ITEMS', ko: '압수 물품' }, 'label'), finish: 'brass', tint: '#c9a46c' },
+    { ...wallSign(L, 'n', -4.2, 2.62, [1.4, 0.3], { en: 'CONFISCATED ITEMS', ko: '압수 물품' }, 'label'), finish: 'enamel', tint: '#ecdcb8' },
     wallSign(L, 'n', -2.82, 1.5, [0.78, 0.62], {
       en: 'Confiscated today:\n· 1 stapler\n· liquids > 100 ml\n· ambition',
       ko: '오늘의 압수품:\n· 스테이플러 1개\n· 100ml 넘는 액체\n· 야망',

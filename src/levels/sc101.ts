@@ -22,8 +22,8 @@
  *   the rest    decor without colliders (`blocksPlayer` where one could walk into it), `visual.arch`, `visual.lights`,
  *               all kept clear of the plates, the aisle to the CEO's window and the crate's drop line onto the loading bay
  */
-import type { ArchDef, DecorDef, DecorKind, LevelDef, SolidDef, SolveStep, Txt, Vec3, VisualDef } from '../types';
-import { arch, archRoom, lettering, pane, run, spotLights, wallTrack } from './arch';
+import type { ArchDef, ArchShape, DecorDef, DecorKind, LevelDef, SolidDef, SolveStep, Txt, Vec2, Vec3, VisualDef } from '../types';
+import { arch, type ArchRoom, archRoom, lettering, pane, run, spotLights, wallTrack } from './arch';
 import {
   againstWall, box, decor, doorFor, exitAt, onFloor, plate, prop, room, wallDecor, wallSign, type DecorOpts, type RoomSpec,
 } from './builders';
@@ -272,10 +272,16 @@ const SHELF_C = bookshelf(-5.0, -28.9);
 
 // ───────────────────────────── palette ─────────────────────────────
 
-const WALNUT = 'walnut' as const, OAK = 'oak#d2a878' as const, BLACK = 'paint#17181a' as const, BRASS = 'brass' as const;
+const WALNUT = 'walnut' as const, OAK = 'oak#d2a878' as const, BLACK = 'paint#17181a' as const, BRASS = 'brass#d9a85c' as const, BRONZE = 'brass#a57f52' as const;
 const SAND = '#dfcaa8', CREAM = '#eadfc9', PETROL = '#1d4f52', CORAL = '#e0694f', OCHRE = '#dca03a', TEAL = '#1f7a74', BOTTLE = '#21392f';
 
 // ───────────────────────────── decor ─────────────────────────────
+
+/**
+ * A fern in the corner behind a big plant. The big one collides like a box as high as a chest; whoever jumps onto it and slips off
+ * behind it would hang between its edge and the walls for good. The fern stops the player at any height, so nobody gets in there.
+ */
+const cornerFern = (x: number, z: number, turn = 0): DecorDef => onFloor('plant', x, z, 0, { size: [0.4, 0.5, 0.4], rotY: turn, variant: 4, blocksPlayer: true });
 
 const RECEPTION_DECOR: DecorDef[] = [
   // Walnut tambour desk with a travertine leaf that carries the house mark. Only its front half is high: it stands
@@ -305,6 +311,8 @@ const RECEPTION_DECOR: DecorDef[] = [
   onFloor('tallPlant', -2.4, 1.0, 0, { size: [1.15, 2.5, 1.15], variant: 0, color: '#e9e0d0' }),
   onFloor('plant', -2.4, 7.0, 0, { size: [0.95, 1.45, 0.95], variant: 3 }),
   onFloor('tallPlant', 6.35, 6.9, 0, { size: [0.95, 2.1, 0.95], variant: 3 }),
+  cornerFern(-2.79, 0.41),
+  cornerFern(6.79, 7.39, 90),
   againstWall(A, 's', 'magazineRack', 2.2, { variant: 2 }),
   // Walls.
   wallDecor(A, 'n', 'wallClock', 2.65, 2.6, { size: [0.42, 0.42, 0.06], variant: 1 }),
@@ -373,7 +381,7 @@ const OPEN_PLAN_DECOR: DecorDef[] = [
   onFloor('coffeeTable', 5.25, -14.95, 0, { size: [0.95, 0.4, 0.95], variant: 3, color: CREAM, blocksPlayer: true }),
   onFloor('paperStack', 5.3, -14.9, 0.4, { size: [0.3, 0.05, 0.22], rotY: 30, variant: 5 }),
   onFloor('pouf', 4.35, -14.2, 0, { size: [0.62, 0.44, 0.62], variant: 2, color: '#c65a41', blocksPlayer: true }),
-  onFloor('pouf', 6.25, -14.0, 0, { size: [0.62, 0.44, 0.62], variant: 2, color: '#d6a449', blocksPlayer: true }),
+  onFloor('pouf', 6.2, -13.75, 0, { size: [0.62, 0.44, 0.62], variant: 2, color: '#d6a449', blocksPlayer: true }),
   onFloor('pouf', 4.6, -15.9, 0, { variant: 3, color: TEAL, blocksPlayer: true }),
   onFloor('tallPlant', 6.4, -15.4, 0, { size: [1.05, 2.2, 1.05], variant: 3 }),
   // Kitchenette (south-east): petrol cabinets, zellige, terrazzo underfoot.
@@ -382,6 +390,7 @@ const OPEN_PLAN_DECOR: DecorDef[] = [
   onFloor('plant', 6.8, -4.45, topOf(KITCHEN_COUNTER[1]), { size: [0.24, 0.34, 0.24], variant: 4 }),
   fit(COOLER, 'waterCooler', { rotY: -90, variant: 0, color: CORAL }),
   onFloor('plant', 6.4, -0.7, 0, { size: [0.85, 1.35, 0.85], variant: 3 }),
+  onFloor('plant', 6.85, -0.15, 0, { size: [0.28, 0.36, 0.28], variant: 4, blocksPlayer: true }),
   againstWall(B, 's', 'vendingMachine', 4.35, { variant: 1, blocksPlayer: true }),
   onFloor('trashBin', 5.2, -0.3, 0, { variant: 4 }),
   // Green over the partitions, hung from the beam.
@@ -407,8 +416,9 @@ const CEO_DECOR: DecorDef[] = [
   onFloor('paperStack', 3.18, -26.15, topOf(CEO_DESK[0]), { rotY: 75, variant: 2 }),
   onFloor('globe', 4.45, -28.75, 0, { variant: 0, blocksPlayer: true }),
   chairLook(4.4, -26.6, 'w', 2, 0, [0.7, 1.16, 0.7]),
-  wallDecor(C, 'e', 'pictureFrame', -26.6, 1.95, { size: [0.95, 1.2, 0.05], variant: 3, label: { en: 'CEO OF THE MONTH', ko: '이달의 CEO' } }),
-  wallDecor(C, 'e', 'wallSconce', -26.6, 2.72, { size: [0.6, 0.12, 0.22], variant: 5 }),
+  // The portrait hangs in front of a stile of the panelling, which stands 18 mm off the wall: 25 mm of air behind the frame.
+  decor('pictureFrame', [C.x1 - 0.05, 1.95, -26.6], { size: [0.95, 1.2, 0.05], rotY: -90, variant: 3, label: { en: 'CEO OF THE MONTH', ko: '이달의 CEO' } }),
+  decor('wallSconce', [C.x1 - 0.1235, 2.72, -26.6], { size: [0.6, 0.12, 0.245], rotY: -90, variant: 5 }),
   // Lounge corner, rug, trophies for nothing in particular, a reading nook by the lobby door.
   decor('rug', [0.35, 0, -25.4], { size: [4.6, 0.012, 3.0], variant: 2, color: '#93897a' }),
   sofaLook(2.4, -22.65, 2.4, 's', { variant: 0, color: '#8f4a2f' }),
@@ -420,7 +430,7 @@ const CEO_DECOR: DecorDef[] = [
   onFloor('plant', 4.4, -22.75, 0, { size: [0.85, 1.4, 0.85], variant: 2 }),
   onFloor('armchair', -4.2, -22.72, 0, { rotY: 200, variant: 0, color: '#c98f35', blocksPlayer: true }),
   onFloor('floorLamp', -3.35, -22.52, 0, { variant: 0 }),
-  onFloor('sculpture', -4.35, -26.75, 0, { size: [0.7, 1.75, 0.7], rotY: 60, variant: 0, blocksPlayer: true }),
+  onFloor('sculpture', -4.38, -25.85, 0, { size: [0.7, 1.75, 0.7], rotY: 60, variant: 0, blocksPlayer: true }),
   // Heavy curtains on both sides of the view.
   decor('curtain', [-3.62, 0, -30.86], { size: [1.05, 3.24, 0.22], variant: 0, color: '#c98a45' }),
   decor('curtain', [3.62, 0, -30.86], { size: [1.05, 3.24, 0.22], variant: 0, color: '#c98a45' }),
@@ -429,11 +439,13 @@ const CEO_DECOR: DecorDef[] = [
 const LOBBY_DECOR: DecorDef[] = [
   onFloor('tallPlant', -6.0, -29.8, 0, { size: [1.0, 2.3, 1.0], variant: 3 }),
   onFloor('plant', -6.0, -23.8, 0, { size: [0.85, 1.4, 0.85], variant: 3 }),
-  againstWall(D, 'n', 'bench', -7.75, { size: [1.9, 0.45, 0.48], variant: 1, color: '#b9502f', blocksPlayer: true }),
+  cornerFern(-5.41, -23.41, 90),
+  cornerFern(-5.41, -30.19),
+  againstWall(D, 'n', 'bench', -8.0, { size: [1.4, 0.45, 0.48], variant: 1, color: '#b9502f', blocksPlayer: true }),
   onFloor('trashBin', -9.15, -30.1, 0, { variant: 3 }),
   wallDecor(D, 'n', 'fireExtinguisher', -10.4, 0.75, { variant: 3 }),
   wallDecor(D, 's', 'pictureFrame', -6.6, 1.95, { size: [0.7, 0.95, 0.04], variant: 0 }),
-  onFloor('infoTotem', -6.05, -25.4 - 0.1, 0, { size: [0.6, 1.9, 0.28], rotY: -90, variant: 1, color: BOTTLE, blocksPlayer: true }),
+  onFloor('infoTotem', -5.38, -26.0, 0, { size: [0.6, 1.9, 0.28], rotY: -90, variant: 1, color: BOTTLE, blocksPlayer: true }),
   wallDecor(D, 'n', 'wallSconce', -8.75, 2.0, { variant: 0 }),
   wallDecor(D, 'n', 'wallSconce', -6.75, 2.0, { variant: 0 }),
 ];
@@ -441,14 +453,44 @@ const LOBBY_DECOR: DecorDef[] = [
 // ───────────────────────────── architecture ─────────────────────────────
 
 const RA = archRoom(A), RB = archRoom(B), RC = archRoom(C), RD = archRoom(D);
-const tapestryTrack = wallTrack(RA, 's', { from: -1.9, to: 1.9, n: 3, h: 1.7, off: 1.3 });
-const signTrack = wallTrack(RA, 'n', { from: 0.6, to: 4.4, n: 3, h: 1.3, off: 1.25 });
+const tapestryTrack = wallTrack(RA, 's', { from: -1.9, to: 1.9, n: 3, h: 1.7, off: 1.3, drop: 0.2 });
+const signTrack = wallTrack(RA, 'n', { from: 0.6, to: 4.4, n: 3, h: 1.3, off: 1.25, drop: 0.2 });
 const wayTrack = wallTrack(RB, 'n', { from: -3.0, to: 3.0, n: 4, h: 1.5, off: 1.5, drop: 0.5 });
 const bayTrack = wallTrack(RB, 'e', { from: -12.4, to: -8.8, n: 3, h: 1.9, off: 1.7, drop: 0.1 });
 
 /** Beside the beam, onto the aisle side of the long partition. */
 const partitionTrack = { kind: 'track' as const, box: RB.box, from: [-2.2, -19.3] as [number, number], to: [-2.2, -8.7] as [number, number], drop: 0.52, mat: BLACK,
   aim: [-9.9, -12.7, -15.4, -18.1].map((z): Vec3 => [-3.95, 0.7, z]) };
+
+type Coffers = Extract<ArchDef, { kind: 'coffers' }>;
+/**
+ * Coffers with a board planted on every rib. Behind the edge of an opening lies the trough of its hidden light, 10 cm wide and
+ * open below: from far off one looks up into it, past the lamp. The boards close it up to the back of the bead.
+ */
+function coffer(room: ArchRoom, o: Omit<Coffers, 'kind' | 'box'> & { rib: number; depth: number }): ArchDef[] {
+  const [x0, , z0, x1, , z1] = room.box;
+  const [nx, nz] = o.grid;
+  const mids = (a: number, b: number, n: number): number[] => Array.from({ length: n + 1 }, (_, i) => a + o.rib / 2 + ((b - a - o.rib) * i) / n);
+  const board = { kind: 'beams' as const, mat: o.mat, w: o.rib - 0.05, h: 0.012 };
+  return room.top(
+    { kind: 'coffers', ...o },
+    { ...board, along: 'x', at: mids(z0, z1, nz), drop: o.depth - 0.002 },
+    { ...board, along: 'z', at: mids(x0, x1, nx), drop: o.depth + 0.002 },
+  );
+}
+
+/** The path to the sign-in plate: four corners (x, -z), brass along the edges and across, each step 0.78 of the one before. */
+const WELCOME: ArchShape[] = ((): ArchShape[] => {
+  const near = [[2.05, -7.08], [4.25, -7.08]] as const, far = [[0.62, -2.62], [1.98, -2.62]] as const;
+  const at = (k: number, t: number): Vec2 => [near[k][0] + (far[k][0] - near[k][0]) * t, near[k][1] + (far[k][1] - near[k][1]) * t];
+  const n = 7, q = 0.78, cuts = Array.from({ length: n + 1 }, (_, i) => (1 - q ** i) / (1 - q ** n));
+  const brass = { color: '#ffffff', mat: BRASS };
+  return [
+    { t: 'poly', color: '#7d9384', mat: 'terrazzo', pts: [at(0, 0), at(1, 0), at(1, 1), at(0, 1)] },
+    ...[0, 1].map((k): ArchShape => ({ t: 'line', w: 0.024, pts: [at(k, 0), at(k, 1)], ...brass })),
+    ...cuts.map((t): ArchShape => ({ t: 'line', w: 0.016, pts: [at(0, t), at(1, t)], ...brass })),
+  ];
+})();
 
 const RECEPTION_ARCH: ArchDef[] = arch(
   RA.skin({ floor: { name: 'terrazzo', tint: '#cdc5b6' }, walls: { name: 'limewash', tint: SAND }, ceiling: { name: 'smoothCeiling', tint: '#fbf6ee' } }),
@@ -463,12 +505,16 @@ const RECEPTION_ARCH: ArchDef[] = arch(
   // tapestry of felt over the waiting area
   RA.wall('s', { kind: 'tiles', pattern: 'arc', colors: ['#b5532f', OCHRE, '#1f6f66', '#e8d9bd', '#7b2f27', '#d9b48a'], size: 0.42, s: [-1.75, 1.7], y: [0.95, 2.75], thick: 0.024, seed: 5 }),
   RA.wall('s', { kind: 'moulding', profile: 'line', mat: BRASS, s: [-1.8, 1.75], at: 0.86 }),
+  // over the waiting side a tray with light behind its edge; the slot over the slats stays free
+  coffer(RA.part(-3, 0.42, 3.45, 7.6), { mat: 'paint#efe4d2', grid: [1, 1], rib: 0.55, depth: 0.16, steps: 1, field: { name: 'smoothCeiling', tint: '#f3e6cf' }, bead: BRASS, glow: { type: 'cove', color: '#ffdcae', flux: 10 } }),
   // oak raft over the desk with the ring in front of it
   RA.part(3.5, 0.45, 6.75, 5.4).top({ kind: 'ceilingSlats', mat: OAK, along: 'z', pitch: 0.12, width: 0.032, depth: 0.09, drop: 0.04, back: 'paint#2a221c' }),
   RA.pendants('ring', [[4.95, 3.3]], { size: 1.9, drop: 0.82, mat: BRASS, glow: { flux: 95, color: '#ffe0b4' } }),
   RA.pendants('cluster', [[-0.5, 5.6]], { size: 0.34, drop: 1.25, n: 5, mat: BRASS, glow: { flux: 14, color: '#ffd9a6' } }),
-  // floor: a dark border, and a path of green stone from the lift you came out of to the plate and the door
+  // floor: a dark border, and a path of green stone from the lift you came out of to the plate. It narrows on the way and its
+  // steps get shorter: the plate looks further off than it is, the first lie of the house
   RA.add({ kind: 'floor', finish: { name: 'terrazzo', tint: '#5d7a6b' }, border: [0.32, 0.2], edge: BRASS }),
+  RA.paint('floor', [0, 0], WELCOME, { wear: 0 }),
   tapestryTrack, signTrack,
 );
 
@@ -493,12 +539,15 @@ const OPEN_PLAN_ARCH: ArchDef[] = arch(
   run('duct', [[-1.85, 3.86, -21.7], [-1.85, 3.86, -0.3]], { r: 0.17, hang: 4.2, outlets: 3.6, mat: 'steel' }),
   run('tray', [[1.85, 3.92, -21.7], [1.85, 3.92, -0.3]], { size: [0.3, 0.06], hang: 4.2, cables: ['#1f7a74', '#e0694f', '#2a2d30', '#2a2d30'], mat: BLACK }),
   RB.pendants('linear', [-2.7, -6.1, -9.5, -12.9, -16.3, -19.7].map((z): [number, number] => [0, z]), { along: 'z', size: 2.6, drop: 0.72, mat: BLACK, glow: { color: '#ffeed6', flux: 17 } }),
+  // two calm fields in the patchwork: brick red under the cubicles, night green round the loading bay
+  RB.add({ kind: 'floor', finish: { name: 'carpetPatch', tint: '#7a4436' }, rects: [[-6.95, -21.9, -4.05, -7.5]] }),
+  RB.add({ kind: 'floor', finish: { name: 'carpetPatch', tint: '#24484f' }, rects: [[2.7, -13.2, 6.95, -7.0]] }),
   // the way: a sand-coloured runner with brass lines every two metres and two lines of light
-  RB.add({ kind: 'floor', finish: { name: 'carpetPlush', tint: '#b79a6e' }, rects: [[-1.2, -21.9, 1.2, -0.1]], edge: BRASS, edgeW: 0.02 }),
+  RB.add({ kind: 'floor', finish: { name: 'carpetPlush', tint: '#9c8157' }, rects: [[-1.2, -21.9, 1.2, -0.1]], edge: BRASS, edgeW: 0.02 }),
   RB.add({ kind: 'inlay', pattern: 'lines', mat: BRASS, w: 0.022, lines: Array.from({ length: 10 }, (_, i): [number, number, number, number] => [-1.18, -2 - i * 2, 1.18, -2 - i * 2]) }),
   // three times the same words: from the door they look alike, because each is as much bigger as it is further away
   [4, 7.6, 11.6].map((d) => RB.anamorph([-0.4, 1.62, -0.7], [0, 0, -0.7 - d],
-    [lettering('SAME SIZE', 0.031 * d, '#7a5f38', { align: 'c', width: 0.72, weight: 0.16 })], { on: ['floor'], wear: 0.05 })),
+    [lettering('SAME SIZE', 0.031 * d, '#4d3a20', { align: 'c', width: 0.72, weight: 0.16 })], { on: ['floor'], wear: 0.05 })),
   RB.add({ kind: 'strip', on: 'floor', w: 0.028, lines: [[-1.27, -21.8, -1.27, -0.2], [1.27, -21.8, 1.27, -0.2]], glow: { color: '#ffdca8', flux: 0.7, look: 3 } }),
   // kitchenette: terrazzo underfoot, glazed tiles behind the counter, three globes
   RB.add({ kind: 'floor', finish: { name: 'terrazzo', tint: '#d9cdb8' }, rects: [[4.7, -6.0, 7, 0]], edge: BRASS }),
@@ -529,7 +578,7 @@ const CEO_ARCH: ArchDef[] = arch(
   RC.wall('nesw', { kind: 'moulding', profile: 'corniceSmall', mat: WALNUT, at: 3.12 }),
   RC.wall('n', { kind: 'surround', style: 'bronze', to: 'windows' }, { kind: 'glazing', mat: BLACK, cols: 6, rows: 1, transom: 2.35 }),
   RC.wall('sw', { kind: 'surround', style: 'bronze', to: 'doors' }),
-  RC.top({ kind: 'coffers', mat: WALNUT, grid: [3, 3], rib: 0.42, depth: 0.3, steps: 2, field: { name: 'limewash', tint: '#e8d8b4' }, bead: BRASS, glow: { type: 'cove', color: '#ffdcae', flux: 4 } }),
+  coffer(RC, { mat: WALNUT, grid: [3, 3], rib: 0.42, depth: 0.3, steps: 2, field: { name: 'limewash', tint: '#e8d8b4' }, bead: BRASS, glow: { type: 'cove', color: '#ffdcae', flux: 4 } }),
   RC.add({ kind: 'floor', finish: { name: 'carpetPlush', tint: '#b98f4a' }, border: [0.55, 0.07] }),
 );
 
@@ -538,8 +587,9 @@ const LOBBY_ARCH: ArchDef[] = arch(
   RD.wall('nesw', { kind: 'field', finish: { name: 'zellige', tint: '#e4d9bd' }, y: [1.35, 2.32] }, { kind: 'field', finish: { name: 'zellige', tint: '#2f6b58' }, y: [0.1, 1.35] }),
   RD.wall('nesw', { kind: 'moulding', profile: 'line', mat: BRASS, at: 1.34 }, { kind: 'moulding', profile: 'cap', mat: BRASS, at: 2.32 }, { kind: 'moulding', profile: 'skirtTall', mat: 'marbleGreen' }),
   RD.wall('nesw', { kind: 'moulding', profile: 'corniceDeco', mat: 'paint#e8dcc7' }),
-  RD.wall('e', { kind: 'surround', style: 'deco', mat: BRASS, to: 'doors' }),
-  RD.wall('sw', { kind: 'surround', style: 'bronze', mat: BRASS, to: 'windows' }, { kind: 'glazing', mat: BRASS, cols: 2, rows: 3 }),
+  RD.wall('e', { kind: 'surround', style: 'deco', mat: BRONZE, to: 'doors' }),
+  // reeded glass as high as the green tiles: the city begins above them
+  RD.wall('sw', { kind: 'surround', style: 'bronze', mat: BRONZE, to: 'windows' }, { kind: 'glazing', mat: BRONZE, cols: 2, rows: 3, reeded: [0.55, 1.35] }),
   RD.top({ kind: 'coffers', mat: 'paint#e8dcc7', shape: 'round', grid: [1, 1], rib: 0.8, depth: 0.3, steps: 2, field: { name: 'smoothCeiling', tint: '#f0e4cc' }, bead: BRASS, glow: { type: 'cove', color: '#ffd7a0', flux: 4 } }),
   RD.add({ kind: 'inlay', pattern: 'medallion', mat: BRASS, mat2: 'marbleGreen', mat3: 'marbleDark', at: [-7.55, -26.6], size: 1.25 }),
 );
@@ -550,8 +600,8 @@ const VISUAL: VisualDef = {
   sun: { azimuth: -80, elevation: 26, intensity: 8, color: '#ffe6c2' },
   sky: 1.4,
   exposure: 1.3,
-  volumetric: 0.7,
-  grade: { contrast: 0.92, adapt: 0.7, dust: 1 },
+  volumetric: 0.42,
+  grade: { contrast: 0.8, vignette: 0.5, adapt: 0.7, dust: 1, haze: { density: 0.6 } },
   arch: arch(RECEPTION_ARCH, OPEN_PLAN_ARCH, CEO_ARCH, LOBBY_ARCH),
   lights: [
     ...spotLights(tapestryTrack, { intensity: 14, angle: 30 }),
@@ -565,9 +615,12 @@ const VISUAL: VisualDef = {
     { kind: 'spot', pos: [2.6, 3.22, -26.6], dir: [0.28, -1, -0.2], color: '#ffd8a6', intensity: 90, angle: 30, penumbra: 0.7, profile: 'spot', beam: 0.4 },
     { kind: 'spot', pos: [3.7, 3.22, -26.6], dir: [0.95, -1, 0], color: '#ffe0b8', intensity: 40, angle: 24, profile: 'spot', beam: 0 },
     { kind: 'spot', pos: [-3.4, 3.22, -28.9], dir: [-0.75, -1, 0], color: '#ffe0b8', intensity: 60, angle: 32, profile: 'scallop', beam: 0 },
+    // the plate on the front of the desk, the one over the coaster
+    { kind: 'spot', pos: [0.9, 3.22, -26.6], dir: [0.55, -0.8, 0], color: '#ffe0b8', intensity: 60, angle: 15, penumbra: 0.8, profile: 'spot', beam: 0 },
+    { kind: 'spot', pos: [0, 3.2, -28.9], dir: [0, -0.07, -1], color: '#ffe6c8', intensity: 16, angle: 24, penumbra: 0.8, profile: 'spot', beam: 0 },
     // the rug in front of the desk, the sculpture
     { kind: 'spot', pos: [0.2, 3.22, -25.6], dir: [0, -1, 0], color: '#ffe0b8', intensity: 24, angle: 40, penumbra: 0.9, profile: 'flood', beam: 0 },
-    { kind: 'spot', pos: [-3.2, 3.22, -26.2], dir: [-0.55, -1, -0.25], color: '#ffe0b8', intensity: 60, angle: 22, profile: 'spot', beam: 0.3 },
+    { kind: 'spot', pos: [-3.25, 3.22, -25.3], dir: [-0.55, -1, -0.25], color: '#ffe0b8', intensity: 60, angle: 22, profile: 'spot', beam: 0.3 },
     // the lift
     { kind: 'spot', pos: [-7.9, 3.25, -26.6], dir: [-0.55, -1, 0], color: '#ffe2b8', intensity: 30, angle: 30, profile: 'spot', beam: 0.5 },
   ],
@@ -724,8 +777,8 @@ export const level: LevelDef = {
     // ── CEO office ──
     plate('p3', 'coffee', P3[0], P3[1], 500, { size: [2.4, 2.4] }),
     doorFor(C, C.doors![0], { id: 'd3', requires: ['coffee'], latch: true }),
-    { type: 'sign', pos: [2.77, 0.5, -26.6], rotY: -90, size: [1.7, 0.19], text: { en: 'CHIEF EXECUTIVE OFFICER', ko: '최고경영자' }, style: 'label', finish: 'brass' },
-    wallSign(C, 'n', P3[0], 3.05, [2.3, 0.24], { en: 'CEO’S COASTER · 500 kg', ko: 'CEO 전용 코스터 · 500kg' }, 'label'),
+    { type: 'sign', pos: [2.77, 0.5, -26.6], rotY: -90, size: [1.7, 0.19], text: { en: 'CHIEF EXECUTIVE OFFICER', ko: '최고경영자' }, style: 'label', finish: 'plastic', tint: '#16191b' },
+    { ...wallSign(C, 'n', P3[0], 3.05, [2.3, 0.24], { en: 'CEO’S COASTER · 500 kg', ko: 'CEO 전용 코스터 · 500kg' }, 'label'), finish: 'enamel', tint: '#1c4436' },
     wallSign(C, 'e', -24.0, 1.7, [1.5, 1.0], {
       en: 'Small mug.\nBig ambitions.\nThe further you stand,\nthe bigger it lands.',
       ko: '작은 머그,\n큰 야망.\n멀리 설수록\n크게 놓입니다.',

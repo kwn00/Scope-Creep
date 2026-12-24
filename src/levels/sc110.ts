@@ -110,6 +110,8 @@ const DAIS = DECK + 0.4;
 // elevator shaft on the deck (east end)
 const SHAFT = { x0: 7.4, x1: AX, z0: -47, z1: -41 };
 const SHAFT_DOOR = { at: -44, width: 1.8, height: 2.8 };
+/** Ceiling of the room in the shaft (seen only: the colliders go up to the roof). */
+const LID = DECK + 4.1;
 
 // ───────────────────────────── props ─────────────────────────────
 const crate = prop('crate', 'crate', -1.8, LOW_Z, { scale: 2, rotY: 12, label: { en: 'MISSION CRITICAL', ko: '최우선 과제' } });
@@ -130,11 +132,12 @@ const CORD = 'paint#18181a' as const;
 const TEAL = '#1f7a74', CORAL = '#e0694f', INK = '#1d2426';
 const STONE: Finish = { name: 'limestone', tint: '#edf0ef' };       // walls: ashlar
 const PAVING: Finish = { name: 'limestone', tint: '#b9bbb6' };      // floors in the sun
-const PAVING_DK: Finish = { name: 'limestone', tint: '#b5b3ab' };   // reception
+const PAVING_DK: Finish = { name: 'limestone', tint: '#aba89f' };   // reception
 const SLATE: Finish = { name: 'limestone', tint: '#a8a59c' };       // under the deck, where the lamps draw pools
 const DAIS_STONE: Finish = { name: 'limestone', tint: '#c9cbc8' };
-const CONCRETE: Finish = { name: 'boardConcrete', tint: '#fff8ec' };   // terraces and beams, with the marks of the shuttering
-const RENDER: Finish = { name: 'plaster', tint: '#d5d2c7' };        // the white walls high up
+const CONCRETE: Finish = { name: 'boardConcrete', tint: '#ece9e1' };   // terraces and planters in daylight, with the marks of the shuttering
+const UNDERCROFT: Finish = { name: 'boardConcrete', tint: '#dfe5e8' }; // the same under the deck, where lamps are warm: cooler, or it reads as timber beside the oak
+const RENDER: Finish = { name: 'plaster', tint: '#bdb8aa' };        // the walls high up: a stop below the white steel, so that its shadows show on them
 const NIGHT: Finish = { name: 'plaster', tint: '#26343c' };         // war room
 const MARBLE: Finish = { name: 'marbleGreen', scale: 1.8, tint: '#dce6e0' };
 const BOARDS: Finish = { name: 'oakPlank', turn: 90, tint: '#d3c4ad' };  // slats that people walk along: flat fronts keep the exact light
@@ -303,9 +306,9 @@ const solids: SolidDef[] = [
   ...planter(10.2, -23.4, L1, 1.2, 1.2, 0.6, { plants: 0.8, bloom: true }),
 
   // ── L2 upper walk (2.1 m above L1), hazard edge over the chasm, the ruler's workbench
-  boxFromTo([-AX, BOTTOM, CHASM.z1], [AX, L2 - 0.05, CHASM.z1 + 0.4], 'wall', { finish: CONCRETE }),
+  boxFromTo([-AX, BOTTOM, CHASM.z1], [AX, L2 - 0.05, CHASM.z1 + 0.4], 'wall', { finish: UNDERCROFT }),
   boxFromTo([-AX, BOTTOM, CHASM.z1 + 0.4], [AX, L2 - 0.05, -32], 'wall', { finish: CONCRETE }),
-  boxFromTo([-AX, L2 - 0.05, CHASM.z1], [AX, L2, -32], 'wall', { finish: { py: DECKING, pz: CONCRETE, nz: CONCRETE } }),
+  boxFromTo([-AX, L2 - 0.05, CHASM.z1], [AX, L2, -32], 'wall', { finish: { py: DECKING, pz: CONCRETE, nz: UNDERCROFT } }),
   boxFromTo([-AX, L2, CHASM.z1], [AX, L2 + 0.008, CHASM.z1 + 0.14], 'hazard', { collide: false }),
   // the ruler's work table (walnut, its modesty panel carries the label); nothing stands on its top
   ...furnish([boxFromTo([-8.1, L2, -35.6], [-3.9, BENCH_TOP, -34.4], 'wood')], 'desk', 180, { variant: 1 }),
@@ -321,20 +324,20 @@ const solids: SolidDef[] = [
   // How deep also decides which city stands outside, see src/art/exterior.ts)
   boxFromTo([-AX, PIT_VOID - 0.2, CHASM.z0], [AX, PIT_VOID, CHASM.z1], 'void', { collide: false, visible: false }),
   boxFromTo([-AX, -5.6, CHASM.z0], [AX, -5.4, CHASM.z1], 'wall', { collide: false, finish: { name: 'plaster', tint: '#060708' } }),
-  box([-10.5, (BOTTOM + DECK_SOFFIT) / 2, -39.4], [0.7, DECK_SOFFIT - BOTTOM, 0.7], 'wall', { finish: CONCRETE }),
-  box([10.5, (BOTTOM + DECK_SOFFIT) / 2, -39.4], [0.7, DECK_SOFFIT - BOTTOM, 0.7], 'wall', { finish: CONCRETE }),
+  box([-10.5, (BOTTOM + DECK_SOFFIT) / 2, -39.4], [0.7, DECK_SOFFIT - BOTTOM, 0.7], 'wall', { finish: UNDERCROFT }),
+  box([10.5, (BOTTOM + DECK_SOFFIT) / 2, -39.4], [0.7, DECK_SOFFIT - BOTTOM, 0.7], 'wall', { finish: UNDERCROFT }),
   // the deck's edge beam spans the chasm, 2.7 m over L2/L3: you walk across a bridge under it, but a
   // jump can't carry over 4.5 m with that little headroom (and a launch box under it only lowers the
   // arc; a box behind it can't be jumped from without hitting its face).
-  boxFromTo([-AX, L2 + CHASM_HEAD, CHASM.z0], [AX, DECK_SOFFIT, CHASM.z1], 'wall', { finish: CONCRETE }),
+  boxFromTo([-AX, L2 + CHASM_HEAD, CHASM.z0], [AX, DECK_SOFFIT, CHASM.z1], 'wall', { finish: UNDERCROFT }),
 
   // oak screens behind two of the gardens on the deck's edge: without them a sliver of sun gets through to the wall of the gap.
   // (their backs are painted, see SCREENS)
   ...[-3.8, 3.8].map((x) => box([x, 10.92, -32.2], [2.9, 1.56, 0.05], 'wall', { ...NC, finish: BOARDS })),
 
   // ── L3 north terrace (under the deck)
-  boxFromTo([-AX, BOTTOM, -50], [AX, L3 - 0.05, CHASM.z0], 'wall', { finish: CONCRETE }),
-  boxFromTo([-AX, L3 - 0.05, -50], [AX, L3, CHASM.z0], 'wall', { finish: { py: SLATE, pz: CONCRETE } }),
+  boxFromTo([-AX, BOTTOM, -50], [AX, L3 - 0.05, CHASM.z0], 'wall', { finish: UNDERCROFT }),
+  boxFromTo([-AX, L3 - 0.05, -50], [AX, L3, CHASM.z0], 'wall', { finish: { py: SLATE, pz: UNDERCROFT } }),
   boxFromTo([-AX, L3, CHASM.z0 - 0.14], [AX, L3 + 0.008, CHASM.z0], 'hazard', { collide: false }),
   // invisible props-only backstop 35 cm in from L3's edge: a bridge's far end rests on that strip,
   // but nothing narrower than the strip can come to rest on L3 itself (it tips back into the chasm
@@ -355,16 +358,18 @@ const solids: SolidDef[] = [
   // rooftop ramp in a sealed glass enclosure, door at its foot
   { ...ramp({ x0: RAMP.x0, x1: RAMP.x1, z0: RAMP.z0, z1: RAMP.z1, y0: L3, y1: DECK, dir: 'w', material: 'wall' }), finish: SLATE },
   boxFromTo([-AX, L3, RAMP_WALL_Z - 0.05], [RAMP_DOOR_X, DECK_SOFFIT, RAMP_WALL_Z], 'glass'),
+  // (a downstand along its head: the glass ends in concrete, not in the slats of the ceiling)
+  boxFromTo([-AX, DECK_SOFFIT - 0.34, RAMP_WALL_Z - 0.09], [RAMP_DOOR_X, DECK_SOFFIT, RAMP_WALL_Z + 0.04], 'wall', { ...NC, finish: UNDERCROFT }),
   ...wall([RAMP_DOOR_X, -50], [RAMP_DOOR_X, RAMP_WALL_Z], {
     height: DECK_SOFFIT - L3, y: L3, material: 'wall', openings: [RAMP_DOOR],
-  }).map((s): SolidDef => ({ ...s, finish: CONCRETE })),
+  }).map((s): SolidDef => ({ ...s, finish: UNDERCROFT })),
 
   // ── Rooftop deck (timber decking) around the stairwell hole, glass railing on its south edge
   ...[
     boxFromTo([-AX, DECK_SOFFIT, HOLE.z1], [AX, DECK, DECK_EDGE], 'wall'),
     boxFromTo([-AX, DECK_SOFFIT, -50], [HOLE.x0, DECK, HOLE.z1], 'wall'),
     boxFromTo([HOLE.x1, DECK_SOFFIT, -50], [AX, DECK, HOLE.z1], 'wall'),
-  ].map((s): SolidDef => ({ ...s, finish: { py: DECKING, ny: CONCRETE, pz: CONCRETE, nz: CONCRETE, px: CONCRETE, nx: CONCRETE } })),
+  ].map((s): SolidDef => ({ ...s, finish: { py: DECKING, ny: UNDERCROFT, pz: CONCRETE, nz: CONCRETE, px: CONCRETE, nx: CONCRETE } })),
   // the Board's dais (raised above step height so nobody wanders onto the plate by accident)
   boxFromTo([DAIS_R.x0, DECK, DAIS_R.z0], [DAIS_R.x1, DAIS, DAIS_R.z1], 'wall', { finish: DAIS_STONE }),
   boxFromTo([-AX, DECK, DECK_EDGE - 0.08], [AX, ROOF_Y, DECK_EDGE], 'glass'),      // curtain wall (scope freeze zone)
@@ -386,6 +391,7 @@ const solids: SolidDef[] = [
   }).map((s): SolidDef => ({ ...s, finish: MARBLE })),
   boxFromTo([SHAFT.x0 - 0.1, DECK, SHAFT.z0 - 0.2], [SHAFT.x1, ROOF_Y, SHAFT.z0], 'wall', { finish: MARBLE }),
   boxFromTo([SHAFT.x0 - 0.1, DECK, SHAFT.z1], [SHAFT.x1, ROOF_Y, SHAFT.z1 + 0.2], 'wall', { finish: MARBLE }),
+  boxFromTo([SHAFT.x0 + 0.1, LID, SHAFT.z0], [SHAFT.x1, LID + 0.1, SHAFT.z1], 'wall', { ...NC, finish: { name: 'limewash', tint: '#e2c792' } }),
 ];
 
 // ───────────────────────────── set dressing (visual only) ─────────────────────────────
@@ -418,6 +424,8 @@ DECOR.push(
   garden(-AX, BAY[0], 6.5, 4.0, 2.4, 90),
   garden(AX, BAY[0], 6.9, 4.0, 2.7, -90, true),
   garden(AX, BAY[1], 7.7, 4.2, 3.1, -90),
+  // on the ledge over the gate, for whoever turns round upstairs
+  garden(0, -12.2, 9.55, 3.4, 1.5, 180),
   // over the edge of the mezzanine and of the deck
   ...[-8.75, -4.15, 4.15, 8.86].map((x, i) => garden(x, -22, L1 - 0.02, i === 3 ? 4.1 : 4.4, i === 0 ? 1.0 : 1.35, 0, i === 3, 0.62)),
   ...[-8.8, -4.4, 0, 4.4, 8.8].map((x, i) => garden(x, -32, DECK + 0.03, 4.3, [2.3, 1.5, 1.25, 2.5, 2.2][i], 0, i === 1, 0.7)),
@@ -534,6 +542,9 @@ const DK = new ArchRoom([-AX, DECK, -50, AX, ROOF_Y, DECK_EDGE - 0.08]);
 const TOWER_W = new ArchRoom([-AX, DECK, SHAFT.z0 - 0.2, SHAFT.x0 - 0.1, ROOF_Y, SHAFT.z1 + 0.2]);   // west face of the lift shaft
 const TOWER_S = new ArchRoom([SHAFT.x0 - 0.1, DECK, SHAFT.z1 + 0.2, AX, ROOF_Y, DECK_EDGE - 0.08]);  // its south face
 
+/** The room around the lift, under a ceiling of its own. */
+const LANTERN = new ArchRoom([SHAFT.x0 + 0.1, DECK, SHAFT.z0, AX, LID, SHAFT.z1]);
+
 /** The one point every brass line runs to: the lift. */
 const LIFT = [9.2, -44] as const;
 type Seg = [number, number, number, number];
@@ -567,7 +578,7 @@ const rays = (area: Seg, degrees: number[]): Seg[] =>
 
 /** Joints and tie holes of the formwork, painted, on a north wall: x0 … x1 (world), y0 … y1 (above the floor of the box). */
 function formwork(R: ArchRoom, [x0, x1]: [number, number], [y0, y1]: [number, number], w = 2.2, h = 1.05): ArchDef[] {
-  const color = '#7d786c', nx = Math.round((x1 - x0) / w), ny = Math.max(1, Math.round((y1 - y0) / h));
+  const color = '#74787a', nx = Math.round((x1 - x0) / w), ny = Math.max(1, Math.round((y1 - y0) / h));
   const W = (x1 - x0) / nx, H = (y1 - y0) / ny;
   const shapes: Parameters<ArchRoom['paint']>[2] = [];
   for (let i = 1; i < nx; i++) shapes.push({ t: 'rect', x: x0 + i * W - 0.007, y: y0, w: 0.014, h: y1 - y0, color });
@@ -575,12 +586,12 @@ function formwork(R: ArchRoom, [x0, x1]: [number, number], [y0, y1]: [number, nu
   return R.paint('n', [0, 0], shapes, { wear: 0 });
 }
 /** Concrete cast in panels one can reach: real joints, two tie holes to a panel. */
-function shuttered(R: ArchRoom, side: 'n' | 's', s: [number, number], y: [number, number], size: [number, number] = [2.2, 1.05]): ArchDef[] {
+function shuttered(R: ArchRoom, side: 'n' | 's', s: [number, number], y: [number, number], size: [number, number] = [2.2, 1.05], finish = UNDERCROFT): ArchDef[] {
   const nx = Math.round((s[1] - s[0]) / size[0]), ny = Math.max(1, Math.round((y[1] - y[0]) / size[1]));
   const W = (s[1] - s[0]) / nx, H = (y[1] - y[0]) / ny, x0 = side === 'n' ? s[0] : -s[1];
-  const holes = [[0.036, '#a8a294'], [0.024, '#4a463f']] as const;
+  const holes = [[0.036, '#a2a6a6'], [0.024, '#45484a']] as const;
   return [
-    ...R.wall(side, { kind: 'field', finish: CONCRETE, s, y }, { kind: 'field', finish: CONCRETE, size, thick: 0.018, gap: 0.014, s, y }),
+    ...R.wall(side, { kind: 'field', finish, s, y }, { kind: 'field', finish, size, thick: 0.018, gap: 0.014, s, y }),
     ...R.paint(side, [0, 0], holes.flatMap(([r, color]) => Array.from({ length: nx * ny * 2 }, (_, k) => ({
       t: 'circle' as const, x: x0 + (Math.floor(k / 2 / ny) + (k % 2 ? 0.8 : 0.2)) * W, y: y[0] + ((Math.floor(k / 2) % ny) + 0.5) * H, r, color,
     }))), { wear: 0 }),
@@ -597,20 +608,22 @@ const RECEPTION_ARCH: ArchDef[] = arch(
   R0.wall('ew', { kind: 'piers', style: 'flat', mat: OAK, at: [-0.35, -5.3, -8.35, -11.65], w: 0.62, d: 0.03, y: [0, 8.4], base: BRONZE, capital: BRASS }),
   R0.wall('s', { kind: 'piers', style: 'flat', mat: OAK, at: [-10.65, -6.5, -3.24, 3.24, 6.4, 10.65], w: 0.44, d: 0.03, y: [0, 8.4], base: BRONZE, capital: BRASS }),
   R0.wall('sew', { kind: 'moulding', profile: 'skirtTall', mat: 'paint#1c3a31' }),
-  R0.wall('s', { kind: 'cove', mat: 'oak#d8d2c6', up: false, drop: 0.55, out: 0.26, glow: { color: '#ffdcae', flux: 38 } }),
-  R0.wall('ew', { kind: 'cove', mat: 'oak#d8d2c6', drop: 0.95, out: 0.24, glow: { color: '#ffdcae', flux: 38 } }),
+  R0.wall('s', { kind: 'cove', mat: 'oak#d8d2c6', up: false, drop: 0.55, out: 0.26, glow: { color: '#ffdcae', flux: 30 } }),
+  R0.wall('ew', { kind: 'cove', mat: 'oak#d8d2c6', drop: 0.95, out: 0.24, glow: { color: '#ffdcae', flux: 30 } }),
   R0.wall('n', { kind: 'surround', style: 'bronze', to: 'doors' }),
   R0.wall('ns', { kind: 'surround', style: 'steel', mat: BRONZE, to: 'windows' }),
   R0.wall('n', { kind: 'glazing', mat: BRONZE, cols: 3, rows: 3 }),
   R0.wall('s', { kind: 'glazing', mat: BRONZE, cols: 2, rows: 5 }),
   R0.wall('ew', { kind: 'wallLight', type: 'updown', at: [-6.8], h: 3.3, mat: BRASS, glow: { color: '#ffd8a4', flux: 50 } }),
   // the ceiling runs to the gate: oak slats with lines of light
-  R0.top({ kind: 'ceilingSlats', mat: OAK, along: 'z', pitch: 0.42, width: 0.1, depth: 0.22, drop: 0.05, back: 'plaster#52402c', glow: { every: 7, color: '#ffe0b4', flux: 5 } }),
+  R0.top({ kind: 'ceilingSlats', mat: OAK, along: 'z', pitch: 0.42, width: 0.1, depth: 0.22, drop: 0.05, back: 'plaster#52402c' }),
+  // the lines hang a finger below the slats, in the gaps between them (52 slats, so one gap lies on the axis): seen from the door, slats would cut them to dashes
+  R0.add({ kind: 'strip', on: 'ceiling', w: 0.08, h: 0.288, mat: 'paint#202020', lines: [-3, -2, -1, 0, 1, 2, 3].map((i): Seg => [(i * 7 * 22) / 52, -11.95, (i * 7 * 22) / 52, -0.35]), glow: { color: '#ffe0b4', flux: 5 } }),
   // two crowns of rings, over the desk and over the sofa
   ...[[8.6, -2.6], [-8.7, -3.2]].map(([x, z]) => [
-    R0.pendants('ring', [[x, z]], { cord: CORD, size: 2.5, drop: 4.5, mat: BRASS, glow: { flux: 200, color: '#ffe0b4' } }),
-    R0.pendants('ring', [[x, z]], { cord: CORD, size: 1.7, drop: 3.7, mat: BRASS, glow: { flux: 125, color: '#ffe0b4' } }),
-    R0.pendants('ring', [[x, z]], { cord: CORD, size: 0.95, drop: 3.0, mat: BRASS, glow: { flux: 65, color: '#ffe0b4' } }),
+    R0.pendants('ring', [[x, z]], { cord: CORD, size: 2.5, drop: 4.5, mat: BRASS, glow: { flux: 105, color: '#ffe0b4' } }),
+    R0.pendants('ring', [[x, z]], { cord: CORD, size: 1.7, drop: 3.7, mat: BRASS, glow: { flux: 68, color: '#ffe0b4' } }),
+    R0.pendants('ring', [[x, z]], { cord: CORD, size: 0.95, drop: 3.0, mat: BRASS, glow: { flux: 36, color: '#ffe0b4' } }),
   ]),
   R0.add({ kind: 'floor', finish: MARBLE, border: [0.45, 0.42], edge: BRASS }),
   R0.add({ kind: 'floor', finish: MARBLE, rects: [[-RUNNER, -11.13, RUNNER, -2.52]], edge: BRASS }),
@@ -631,7 +644,7 @@ const ATRIUM_ARCH: ArchDef[] = arch(
   AT.wall('esw', { kind: 'surround', style: 'steel', mat: WHITE, to: 'windows' }),
   AT.wall('ew', { kind: 'glazing', mat: WHITE, cols: 2, rows: 3, bar: 0.07 }),
   AT.wall('n', { kind: 'surround', style: 'steel', mat: WHITE, to: 'windows' }, { kind: 'glazing', mat: WHITE, cols: 2, rows: 4, bar: 0.07 }),
-  AT.wall('s', { kind: 'glazing', mat: WHITE, cols: 6, rows: 4, bar: 0.1, at: 0 }),
+  AT.wall('s', { kind: 'glazing', mat: WHITE, cols: 6, rows: 4, bar: 0.1, at: 0 }, { kind: 'moulding', profile: 'cornice', mat: WHITE, at: 9.12 }),
   // ground floor: a green band around it, and a slab of marble for whoever is meant to look up
   A0.skin({ floor: PAVING }),
   A0.add({ kind: 'floor', finish: MARBLE, border: [0.45, 0.42], edge: BRASS }),
@@ -642,12 +655,14 @@ const ATRIUM_ARCH: ArchDef[] = arch(
   A0.wall('n', { kind: 'moulding', profile: 'skirtTall', mat: BRONZE }),
   A0.wall('n', { kind: 'cove', mat: WHITE, up: false, drop: ROOF_Y - L1 + 0.96, out: 0.12, glow: { color: '#ffd8a4', flux: 42 } }),
   A0.add({ kind: 'strip', on: 'floor', w: 0.04, lines: [[-10.7, -21.78, 10.7, -21.78]], mat: BRONZE, glow: { color: '#ffd8a4', flux: 2.6 } }),
-  A0.wall('ew', { kind: 'wallLight', type: 'updown', at: [BAY[0], BAY[1]], h: 3.1, mat: BRONZE, glow: { color: '#ffd8a4', flux: 170 } }),
+  A0.wall('ew', { kind: 'wallLight', type: 'updown', at: [BAY[0], BAY[1]], h: 3.1, mat: BRONZE, glow: { color: '#ffd8a4', flux: 320 } }),
+  // light along the foot of the ashlar
+  A0.add({ kind: 'strip', on: 'floor', w: 0.04, lines: [[-10.79, -21.6, -10.79, -12.6], [10.79, -21.6, 10.79, -12.6]], mat: BRONZE, glow: { color: '#ffd8a4', flux: 3.5 } }),
   // mezzanine
   A1.add({ kind: 'floor', finish: MARBLE, border: [0.45, 0.42], edge: BRASS }),
   A1.add({ kind: 'inlay', pattern: 'lines', mat: LINE, w: 0.026, lines: toTheLift([-10.12, -31.12, 10.12, -22.88]) }),
   A1.add({ kind: 'strip', on: 'n', lines: [[-10.9, 1.96, 10.9, 1.96]], w: 0.05, mat: BRONZE, glow: { color: '#ffd8a4', flux: 9 } }),
-  shuttered(A1, 'n', [-AX, AX], [0, 2.1]),
+  shuttered(A1, 'n', [-AX, AX], [0, 2.1], [2.2, 1.05], CONCRETE),
   // how far out of reach, exactly
   A1.paint('n', [1.0, 0], [
     { t: 'rect', x: -0.03, y: 0.06, w: 0.06, h: 1.8, color: INK }, { t: 'rect', x: -0.2, y: 0.06, w: 0.4, h: 0.06, color: INK }, { t: 'rect', x: -0.2, y: 1.8, w: 0.4, h: 0.06, color: INK },
@@ -660,9 +675,17 @@ const ATRIUM_ARCH: ArchDef[] = arch(
     { t: 'rect', x: -w / 2, y: 3.96, w, h: w, color: '#efe6d2' }, { t: 'rect', x: -w / 2, y: 3.96 + w * 0.46, w, h: w * 0.08, color: '#d9a02b' },
     lettering(t, 0.16, '#efe6d2', { align: 'c', y: 3.68, weight: 0.18 }),
   ], { wear: 0 })),
-  A2.add({ kind: 'corners', mat: 'paint#8d867a', h: 1.3, at: [-7.75, -7.25, 7.25, 7.75].flatMap((x): [number, number][] => [[x, -32.7], [x, -32.2]]) }),
+  A2.add({ kind: 'corners', mat: 'paint#858a8b', h: 1.3, at: [-7.75, -7.25, 7.25, 7.75].flatMap((x): [number, number][] => [[x, -32.7], [x, -32.2]]) }),
   A2.pendants('dome', [[-6, -34.6]], { cord: CORD, size: 1.15, drop: 2.45, mat: `paint${CORAL}` as `paint#${string}`, glow: { flux: 150, color: '#ffd9a6' } }),
   A2.pendants('dome', [[1.2, -34.6], [7.6, -34.6]], { cord: CORD, size: 0.8, drop: 2.2, mat: 'paint#1d2426', glow: { flux: 100, color: '#ffd9a6' } }),
+  // the floor: the brass fan goes on, marble along the front, and beside the gap the scale one needs here
+  A2.add({ kind: 'floor', finish: MARBLE, rects: [[-10.98, -32.46, 10.98, -32.04]], edge: BRASS }),
+  A2.add({ kind: 'inlay', pattern: 'lines', mat: LINE, w: 0.026, lines: toTheLift([-10.9, -34.95, 10.9, -32.55]) }),
+  A2.paint('floor', [0, -35.86], [
+    ...Array.from({ length: 45 }, (_, i) => ({ t: 'rect' as const, x: -11 + i * 0.5 - (i % 2 ? 0.009 : 0.014), y: i % 2 ? -0.17 : -0.27, w: i % 2 ? 0.018 : 0.028, h: i % 2 ? 0.17 : 0.27, color: INK })),
+    ...Array.from({ length: 23 }, (_, i) => lettering(`${i}`, 0.19, INK, { align: i ? (i > 21 ? 'r' : 'c') : 'l', x: i ? (i > 21 ? 10.94 : i - 11) : -10.94, y: -0.52, weight: 0.18 })),
+    lettering('METRES (ESTIMATED)', 0.085, INK, { align: 'c', y: -0.7, weight: 0.17 }),
+  ], { wear: 0.05 }),
   run('duct', [[-10.9, 11.05, -33.35], [10.9, 11.05, -33.35]], { r: 0.2, hang: DECK_SOFFIT, outlets: 7.3, mat: WHITE }),
   shuttered(A2, 'n', [-AX, AX], [CHASM_HEAD, DECK_SOFFIT - L2], [2.75, 1.2]),
   A2.paint('n', [-1.9, 3.45], [
@@ -672,17 +695,17 @@ const ATRIUM_ARCH: ArchDef[] = arch(
   ], { wear: 0 }),
   // the gap: darker with every cast down to black, words for whoever looks over the edge, and the depth, in metres or in millions
   ...Array.from({ length: 11 }, (_, i) => {
-    const k = Math.min(1, ((i + 0.6) / 11) ** 1.35), c = [255, 248, 236].map((v) => Math.round(Math.max(5, v * k)).toString(16).padStart(2, '0')).join('');
+    const k = Math.min(1, ((i + 0.6) / 11) ** 1.35), c = [223, 229, 232].map((v) => Math.round(Math.max(5, v * k)).toString(16).padStart(2, '0')).join('');
     return PIT.wall('nsew', { kind: 'field', finish: { name: 'boardConcrete', tint: `#${c}` }, y: [i * 0.84, (i + 1) * 0.84] });
   }),
-  PIT.wall('ew', { kind: 'field', finish: CONCRETE, y: [9.24, 11.95] }),
+  PIT.wall('ew', { kind: 'field', finish: UNDERCROFT, y: [9.24, 11.95] }),
   formwork(PIT, [-AX, AX], [6.4, 11.9], 2.75, 1.1),
   PIT.paint('n', [-3.05, 5.4 + 3.3], [lettering('MIND THE BUDGET', 1.15, '#e2a72c', { align: 'c', weight: 0.2 })], { wear: 0 }),
   PIT.paint('n', [6.6, 5.4 + 3.3], [lettering('GAP', 1.15, CORAL, { align: 'c', weight: 0.2 })], { wear: 0 }),
   ...[2, 0, -2, -4].map((y, i) => [-9.9, -1.2, 8.6].slice(i ? 0 : 1).map((x) =>
     PIT.paint('n', [x, 5.4 + y], [{ t: 'rect', x: 0, y: -0.05, w: 1.5, h: 0.07, color: '#efe6d2' }, lettering(`-${4 + i * 2} M`, 0.56, '#efe6d2', { align: 'l', y: 0.14, weight: 0.2 })], { wear: 0 }))),
   PIT.wall('n', { kind: 'wallLight', type: 'bulkhead', at: [-5.4, 5.2], h: 0.9, w: 0.4, mat: BRONZE, glow: { color: '#ff4a2c', flux: 7 } }),
-  A3.skin({ ceiling: CONCRETE }),
+  A3.skin({ ceiling: UNDERCROFT }),
   // terrace under the deck: lines to the lift, one wall that shines, and what the way here has cost
   A3.add({ kind: 'inlay', pattern: 'lines', mat: LINE, w: 0.026, lines: rays([-AX, -47.45, WAR.x0 - 0.1, CHASM.z0 - 0.2], [-34, -24, -15, -7, 0, 7, 15, 24, 34]) }),
   A3.part(-AX, -47.5, WAR.x0 - 0.1, CHASM.z0).top({ kind: 'ceilingSlats', mat: OAK, along: 'x', pitch: 0.32, width: 0.25, depth: 0.03, drop: 0.05, back: 'plaster#43321f', glow: { every: 10, color: '#ffe6c4', flux: 8, look: 2.6 } }),
@@ -698,7 +721,7 @@ const ATRIUM_ARCH: ArchDef[] = arch(
     lettering('99 % DONE', 0.62, '#efe6d2', { align: 'c', y: 0.87, weight: 0.2 }), lettering('SINCE SPRINT 12', 0.19, '#efe6d2', { align: 'c', y: -0.38, weight: 0.18 }),
   ], { wear: 0 }),
   // the ramp: marble and a brass rail climb with it, and so does the scale
-  RP.wall('n', { kind: 'field', finish: CONCRETE, y: [0, 5.38] }),
+  RP.wall('n', { kind: 'field', finish: UNDERCROFT, y: [0, 5.38] }),
   RP.paint('n', [0, 0], [
     { t: 'poly', pts: [[-0.6, 0], [-0.6, 0.9], [RAMP.x1, 0.9], [RAMP.x0, 6.3], [RAMP.x0, 5.3], [RAMP.x1, -0.1]], color: '#b9c4bd', mat: 'marbleGreen' },
     { t: 'line', pts: [[-0.6, 0.91], [RAMP.x1, 0.91], [RAMP.x0, 6.31]], w: 0.03, color: '#d8bd84', mat: 'brass' },
@@ -731,7 +754,7 @@ const DECK_ARCH: ArchDef[] = arch(
   // where the ramp comes up
   DK.wall('n', { kind: 'field', finish: STONE, s: [-AX, -7.92], y: [0, 3.72] }, { kind: 'moulding', profile: 'line', mat: BRASS, s: [-AX, -7.92], at: 3.72 }),
   DK.wall('nw', { kind: 'moulding', profile: 'skirtTall', mat: BRONZE }),
-  DK.add({ kind: 'inlay', pattern: 'lines', mat: LINE, w: 0.024, lines: toTheLift([-AX, -39.2, AX, -32.2], 6.8, false) }),
+  DK.add({ kind: 'inlay', pattern: 'lines', mat: LINE, w: 0.024, lines: toTheLift([-AX, -39.2, AX, -32.2], 5.1) }),
   DK.wall('s', { kind: 'glazing', mat: WHITE, cols: 5, rows: 1, bar: 0.1 }),
   // light under the edge of the dais
   DK.add({ kind: 'strip', on: 'floor', w: 0.045, lines: [[-4.53, -39.47, 4.53, -39.47], [-4.53, -48.5, -4.53, -39.47], [4.53, -48.5, 4.53, -39.47]], mat: BRONZE, glow: { color: '#ffdca8', flux: 3.4 } }),
@@ -741,6 +764,10 @@ const DECK_ARCH: ArchDef[] = arch(
   TOWER_W.wall('e', { kind: 'surround', style: 'bronze', to: 'doors' }),
   TOWER_W.wall('e', { kind: 'moulding', profile: 'cap', mat: BRONZE, at: 3.3, size: 1.5 }, { kind: 'moulding', profile: 'skirtTall', mat: BRONZE }),
   TOWER_S.wall('n', { kind: 'moulding', profile: 'cap', mat: BRONZE, at: 3.3, size: 1.5 }, { kind: 'moulding', profile: 'skirtTall', mat: BRONZE }),
+  // and inside it the lightest, warmest room of the building
+  LANTERN.wall('nsew', { kind: 'field', finish: { name: 'plaster', tint: '#94805f' } }),
+  LANTERN.wall('nsew', { kind: 'slats', mat: OAK, pitch: 0.3, width: 0.17, depth: 0.03, y: [0.12, 3.45], back: 'plaster#4a3a28', glow: { every: 3, color: '#ffbf6e', flux: 6, look: 3.6 }, edge: BRASS }),
+  LANTERN.wall('nsew', { kind: 'moulding', profile: 'skirtTall', mat: BRONZE }, { kind: 'cove', mat: BRONZE, y: [3.5, 3.59], out: 0.12, glow: { color: '#ffdcae', flux: 6 } }),
   DK.add({ kind: 'corners', mat: BRONZE, h: 3.3, leg: 0.05, at: [[SHAFT.x0 - 0.1, SHAFT.z1 + 0.2], [SHAFT.x0 - 0.1, SHAFT.z0 - 0.2]] }),
 );
 
@@ -753,35 +780,39 @@ const VISUAL: VisualDef = {
     { min: [WAR.x0, L3, WAR.z0], max: [WAR.x1, DECK_SOFFIT, WAR.z1] },
     { min: [-AX, L3, -50], max: [RAMP_DOOR_X, DECK, RAMP_WALL_Z] },
     { min: [-AX, DECK, -50], max: [AX, ROOF_Y, -32.1] },
+    { min: [SHAFT.x0 + 0.1, DECK, SHAFT.z0], max: [AX, LID, SHAFT.z1], probe: [8.2, DECK + 1.7, -44] },
   ],
   sun: { azimuth: -35, elevation: 36, intensity: 5.6, color: '#fff3e2' },
   sky: 1.0,
   exposure: 1.3,
   volumetric: 0.25,
-  // the pit has no bottom
-  grade: { adapt: 0.85, warmth: 0.04, haze: { density: 0.1, falloff: 0.08 }, mist: { floor: -5.4, height: 3.4, density: 2.4, color: '#07090b' } },
+  // the pit has no bottom. (Its dark lies on all of the level, and thins out by e with every `height`: one metre, or the reception stands in it)
+  grade: { adapt: 0.85, warmth: 0.04, haze: { density: 0.1, falloff: 0.08 }, mist: { floor: -5.4, height: 1.0, density: 3, color: '#07090b' } },
   arch: arch(RECEPTION_ARCH, ATRIUM_ARCH, DECK_ARCH),
   lights: [
     // the beam behind you on the terrace
-    ...[-5.6, -1.4, 2.8].map((x) => ({ kind: 'spot' as const, pos: [x, 11.5, -43.2] as Vec3, dir: [0, -0.36, 1] as Vec3, color: '#ffe2bc', intensity: 75, angle: 34, penumbra: 0.9, profile: 'flood' as const, beam: 0 })),
+    ...[-5.6, -1.4, 2.8].map((x) => ({ kind: 'spot' as const, pos: [x, 11.5, -43.2] as Vec3, dir: [0, -0.36, 1] as Vec3, color: '#fff1de', intensity: 75, angle: 34, penumbra: 0.9, profile: 'flood' as const, beam: 0 })),
     { kind: 'spot', pos: [5.4, 10.4, -41.9], dir: [0, -2.2, -2.0], color: '#fff0d8', intensity: 16, angle: 20, penumbra: 0.7, profile: 'flood', beam: 0 },
     // what is printed: soft spots on the memos, so that they keep their yellow in the shade
-    { kind: 'spot', pos: [-9.3, 6.4, -5.2], dir: [-1.7, -4.4, 2.0], color: '#ffe6c8', intensity: 42, angle: 17, penumbra: 0.7, profile: 'flood', beam: 0 },
+    { kind: 'spot', pos: [-9.3, 6.4, -5.2], dir: [-1.7, -4.4, 2.0], color: '#ffe6c8', intensity: 14, angle: 17, penumbra: 0.7, profile: 'flood', beam: 0 },
     { kind: 'spot', pos: [-3.0, 8.3, -29.4], dir: [0, -2.6, -2.6], color: '#fff0d8', intensity: 20, angle: 24, penumbra: 0.7, profile: 'flood', beam: 0 },
     { kind: 'spot', pos: [5.6, 4.3, -19.4], dir: [0, -2.1, -2.6], color: '#fff0d8', intensity: 16, angle: 24, penumbra: 0.7, profile: 'flood', beam: 0 },
     { kind: 'spot', pos: [-1.0, 17.6, -46.4], dir: [0, -3.2, -3.6], color: '#fff0d8', intensity: 30, angle: 21, penumbra: 0.7, profile: 'flood', beam: 0 },
     { kind: 'spot', pos: [0.9, 11.4, -48.8], dir: [-1.3, -1.5, 0], color: '#ffe6c8', intensity: 40, angle: 27, penumbra: 0.6, profile: 'flood', beam: 0 },
     // the desk and its keys, one lamp over every clock, the gate
-    ...[-2.1, -0.7, 0.7, 2.1].map((x) => ({ kind: 'spot' as const, pos: [x, 8.5, -1.15] as Vec3, dir: [0, -1, 0.34] as Vec3, color: '#ffe2b8', intensity: 170, angle: 20, profile: 'scallop' as const, beam: 0 })),
-    { kind: 'spot', pos: [8.6, 8.4, -3.6], dir: [0, -1, 0.55], color: '#ffd8a6', intensity: 380, angle: 24, profile: 'flood', beam: 0 },
-    { kind: 'spot', pos: [0, 8.4, -8.6], dir: [0, -1, -0.62], color: '#ffe0b8', intensity: 420, angle: 22, profile: 'flood', beam: 0 },
+    ...[-2.1, -0.7, 0.7, 2.1].map((x) => ({ kind: 'spot' as const, pos: [x, 8.5, -1.15] as Vec3, dir: [0, -1, 0.34] as Vec3, color: '#ffe2b8', intensity: 140, angle: 20, profile: 'scallop' as const, beam: 0 })),
+    { kind: 'spot', pos: [8.6, 8.4, -3.6], dir: [0, -1, 0.55], color: '#ffd8a6', intensity: 190, angle: 24, profile: 'flood', beam: 0 },
+    { kind: 'spot', pos: [0, 8.4, -8.6], dir: [0, -1, -0.62], color: '#ffe0b8', intensity: 320, angle: 22, profile: 'flood', beam: 0 },
     // the palms on both sides of the gate from below, the poster
     ...[-1, 1].map((q) => ({ kind: 'spot' as const, pos: [q * 9.3, 0.62, -10.4] as Vec3, dir: [q * 0.3, 1, -0.28] as Vec3, color: '#ffe2b8', intensity: 48, angle: 36, penumbra: 0.8, profile: 'flood' as const, beam: 0 })),
     { kind: 'spot', pos: [-8.6, 8.3, -8.9], dir: [-2.4, -3.6, -1.1], color: '#ffe6c8', intensity: 90, angle: 24, penumbra: 0.7, profile: 'flood', beam: 0 },
     { kind: 'spot', pos: [8.6, 7.6, -8.8], dir: [2.4, -4.6, -1.1], color: '#ffe6c8', intensity: 90, angle: 18, penumbra: 0.7, profile: 'flood', beam: 0 },
-    // trees from below, the paper clip
-    { kind: 'spot', pos: [-7.4, 0.3, -15.6], dir: [0.18, 1, -0.28], color: '#ffe2b8', intensity: 230, angle: 34, profile: 'flood', beam: 0 },
-    { kind: 'spot', pos: [7.4, 0.3, -15.6], dir: [-0.18, 1, -0.28], color: '#ffe2b8', intensity: 230, angle: 34, profile: 'flood', beam: 0 },
+    // the garden behind the glass: two shafts of daylight through the roof onto the floor on both sides of the gate, and the ashlar from below
+    ...[-9.6, -0.2].map((x) => ({ kind: 'spot' as const, pos: [x, 25.8, -13.0] as Vec3, dir: [5.4, -25.8, -4.4] as Vec3, color: '#fff0d8', intensity: 2400, angle: 11, penumbra: 0.6, profile: 'gobo' as const, beam: 0.6 })),
+    ...[-1, 1].map((q) => ({ kind: 'rect' as const, pos: [q * 10.74, 0.35, -17.1] as Vec3, dir: [q * 0.22, 1, 0] as Vec3, right: [0, 0, 1] as Vec3, size: [8.6, 0.06] as [number, number], color: '#ffe2b8', intensity: 34 })),
+    // the crowns from below, past the trunks: pale bark burns out in front of a lamp
+    { kind: 'spot', pos: [-8.5, 0.3, -15.0], dir: [0.22, 1, -0.26], color: '#ffe2b8', intensity: 520, angle: 25, penumbra: 0.8, profile: 'flood', beam: 0 },
+    { kind: 'spot', pos: [8.5, 0.3, -15.0], dir: [-0.22, 1, -0.26], color: '#ffe2b8', intensity: 520, angle: 25, penumbra: 0.8, profile: 'flood', beam: 0 },
     // under the escalator
     { kind: 'spot', pos: [0, 0.3, -20.3], dir: [0, 1, 0.25], color: '#ffe2b8', intensity: 45, angle: 58, penumbra: 0.9, profile: 'flood', beam: 0 },
     { kind: 'rect', pos: [0, 1.95, -19.35], dir: [0, -0.886, -0.463], right: [1, 0, 0], size: [2.4, 3.4], color: '#ffd8a4', intensity: 5 },
@@ -801,6 +832,8 @@ const VISUAL: VisualDef = {
     { kind: 'rect', pos: [8.35, 9.6, -49.8], dir: [0, -0.2, 1], size: [4.2, 2.0], color: '#7fc4dc', intensity: 9 },
     { kind: 'spot', pos: [8.6, 11.3, -47.0], dir: [0.9, -1, 0], color: '#ffe6c8', intensity: 130, angle: 32, profile: 'scallop', beam: 0 },
     { kind: 'spot', pos: [7.8, 11.3, -47.2], dir: [0, -1, 0], color: '#ff6a4a', intensity: 90, angle: 40, profile: 'flood', beam: 0.8 },
+    // over the threshold of the lift
+    { kind: 'point', pos: [8.2, 15.3, -44], color: '#ffe6c8', intensity: 5, radius: 0.2 },
     // the window that is a picture (the duck has the lamp on its desk: any spot on it burns its yellow to cream)
     { kind: 'spot', pos: [-9.2, 16.4, BAY[6]], dir: [-1.8, -2.5, 0], color: '#ffe6c8', intensity: 26, angle: 24, profile: 'flood', beam: 0 },
   ],
@@ -841,7 +874,7 @@ const elements: ElementDef[] = [
   { ...wallSign(RC, 'w', -3.2, 2.0, [2.2, 1.5], {
     en: '[red]SECURITY THEATER\nThe gate opens while the LOW laser\nis CLEAR and the HIGH laser is BROKEN.\n(The high one is for very tall intruders.)',
     ko: '[red]보안 연극\n낮은 레이저는 비어 있고\n높은 레이저는 끊겨 있으면 게이트가 열립니다.\n(높은 건 아주 키 큰 침입자용이래요.)',
-  }, 'memo'), ...PAPER },
+  }, 'memo'), ...PAPER, tint: '#e2cf84' },
   // (north of the high laser's emitter at z −7.5, so the laser doesn't come out of the poster)
   { ...wallSign(RC, 'w', -10.0, 4.7, [2.4, 3.2], { en: 'VISION\nLook up. Way up.', ko: '비전\n위를 보세요. 훨씬 더 위를.' }, 'poster'), finish: 'oak' },
   wallSign(RC, 'e', -2.85, 3.9, [4.4, 0.86], { en: '[coral]PARALLAX & PARTNERS', ko: '[coral]패럴랙스 앤 파트너스' }, 'neon'),
@@ -856,7 +889,8 @@ const elements: ElementDef[] = [
     ({ ...wallSign(RC, 's', -2.1 + i * 1.4, 4.24, [1.12, 0.24], text, 'label'), finish: 'enamel' as const, tint: '#efe6d2' })),
 
   // ── signs: atrium & L1
-  { type: 'sign', pos: [-6.2, 2.9, -21.98], rotY: 0, size: [6.4, 1.1], text: { en: '[teal]THE FINAL SPRINT', ko: '[teal]마지막 스프린트' }, style: 'neon' },
+  // (as long as the gap that one sees from the spawn, between the trunk of the tree and the marble beside the gate)
+  { type: 'sign', pos: [-5.63, 2.9, -21.98], rotY: 0, size: [5.25, 0.94], text: { en: '[teal]THE FINAL SPRINT', ko: '[teal]마지막 스프린트' }, style: 'neon' },
   { type: 'sign', pos: [5.6, 2.2, -21.98], rotY: 0, size: [2.2, 1.1], text: {
     en: 'ESCALATOR STATUS:\ndecorative.\nWalk up anyway.',
     ko: '에스컬레이터 상태:\n장식용.\n그래도 걸어 올라가세요.',

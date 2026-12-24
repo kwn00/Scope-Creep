@@ -918,9 +918,10 @@ def afloat(k: Kit) -> None:
 
 
 def _water(k: Kit) -> None:
-    """Standing black water, w × d, its surface in the middle of the box: a mirror with long low waves (4 to 6 mm), so that lamps and pipes
-    break into streaks. Mirror-dark metal instead of a dark varnish: from high above real water shows a twentieth of the light, and
-    that reads as a hole. Large pieces carry a few sheets of what somebody threw off a deck."""
+    """Standing black water, w × d, its surface in the middle of the box: a mirror with long low waves (1 to 2 mm) that hardly breathes, so
+    that lamps and pipes draw out into calm streaks; at three times the slope their reflections fall apart into contour lines, like on oil.
+    Mirror-dark metal instead of a dark varnish: from high above real water shows a twentieth of the light, and that reads as a hole.
+    Large pieces carry a few sheets of what somebody threw off a deck."""
     w, d = k.w, k.d
     k.gap = 1.0
     k.hangs = True
@@ -931,7 +932,7 @@ def _water(k: Kit) -> None:
     for i in range(9):
         L = (0.62, 0.74, 0.9, 1.1, 1.35, 1.6, 2.1, 2.7, 3.4)[i] * (1.0 if step < 0.2 else 1.5)
         a = k.r(0, TAU)
-        waves.append((TAU / L * math.cos(a), TAU / L * math.sin(a), k.r(0, TAU), 0.0165 * L / TAU * (0.7 + 0.6 * k.r())))
+        waves.append((TAU / L * math.cos(a), TAU / L * math.sin(a), k.r(0, TAU), 0.0060 * L / TAU * (0.7 + 0.6 * k.r())))
 
     def y(x, z):
         return sum(A * math.sin(kx * x + kz * z + p) for kx, kz, p, A in waves)

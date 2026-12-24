@@ -25,7 +25,7 @@
  *   the rest    decor without colliders (`blocksPlayer` where one could walk into it), `visual.arch`, `visual.lights`,
  *               kept clear of both windows, the way up the stairs and everything around the chute
  */
-import type { ArchDef, ArchShape, BakedLightDef, DecorDef, DecorKind, LevelDef, SignDef, SolidDef, SolveStep, Vec2, Vec3, VisualDef } from '../types';
+import type { ArchDef, ArchShape, BakedLightDef, DecorDef, DecorKind, Face, Finish, LevelDef, SignDef, SolidDef, SolveStep, Vec2, Vec3, VisualDef } from '../types';
 import { arch, archRoom, ArchRoom, lettering, pane, run } from './arch';
 import {
   againstWall, box, boxFromTo, decor, doorFor, exitAt, onFloor, plate, prop, room, stairs, wall, wallDecor, wallSign,
@@ -133,7 +133,7 @@ function frameRing(h: Rect, y: number, w = 0.06): SolidDef[] {
 
 // ───────────────────────────── palette ─────────────────────────────
 
-const CREAM = '#e6dcc0', SAGE = '#7d9477', BOTTLE = '#2f5742', LIBRARY = '#48674d', OXBLOOD = '#6d2a24', GOLD = '#c9a45c';
+const CREAM = '#ebe4cf', SAGE = '#7d9477', BOTTLE = '#2f5742', LIBRARY = '#48674d', OXBLOOD = '#6d2a24', GOLD = '#c9a45c';
 /** Every painted surface is one material, so that the level stays small. */
 const PAINTED_IRON = { name: 'plaster', tint: '#1d2220' } as const;
 const OAK = 'oak#c4ac90' as const, OAK_DARK = 'oak#8d775f' as const, BRASS = 'brass' as const, IRON = 'paint#1b211e' as const, PAINT = 'paint#e9dfc4' as const;
@@ -340,6 +340,8 @@ function sash(along: 'x' | 'z', at: number, width: number, face: number, into: 1
 }
 const SASHES: SolidDef[] = [...sash('x', -2.6, 2.6, 0, 1), ...sash('x', 2.6, 2.6, 0, 1), ...sash('z', -4, 3.0, -5, -1)];
 
+/** Schoolhouse lamps of the waiting room: [x, z]. */
+const WAITING_LAMPS: Vec2[] = [-3.2, 0, 3.2].flatMap((x): Vec2[] => [[x, -2.1], [x, -5.9]]);
 const RECEPTION_DECOR: DecorDef[] = [
   // The two service windows: one lit and polished, one shut since 2019.
   decor('landmark', [-2.0, 0, -8], { size: [3.0, 3.2, 0.42], variant: 1051, color: '#d2c7a8' }),
@@ -351,7 +353,7 @@ const RECEPTION_DECOR: DecorDef[] = [
   fit(BENCH_E, 'landmark', { rotY: 180, variant: 1056, grow: [0, 0, 0.05] }),
   onFloor('paperStack', -1.7, -3.66, 0.44, { size: [0.3, 0.05, 0.24], rotY: 24, variant: 3 }),
   onFloor('coatRack', 4.62, -6.55, 0, { rotY: -60, variant: 4, blocksPlayer: true }),
-  ...[-3.2, 0, 3.2].flatMap((x) => [-2.1, -5.9].map((z) => decor('pendantLamp', [x, A.height - 0.35, z], { size: [0.42, 0.7, 0.42], variant: 7, color: '#2f5a45' }))),
+  ...WAITING_LAMPS.map(([x, z]) => decor('pendantLamp', [x, A.height - 0.35, z], { size: [0.42, 0.7, 0.42], variant: 7, color: '#2f5a45' })),
   // Forms corner.
   fit([FORMS_TABLE], 'counter', { variant: 22, rotY: 90, color: SAGE }),
   againstWall(A, 'w', 'cardCatalog', -7.2, { size: [1.1, 1.25, 0.46], variant: 2, color: '#7f9a7c', blocksPlayer: true }),
@@ -420,7 +422,7 @@ const HALL_DECOR: DecorDef[] = [
   // lamps in the dark corner beside the door and at the foot of the stairs
   wallDecor(B, 's', 'wallSconce', 6.75, 2.2, { size: [0.17, 0.36, 0.15], variant: 0 }),
   wallDecor(B, 'w', 'wallSconce', -0.95, 2.2, { size: [0.17, 0.36, 0.15], variant: 0 }),
-  onFloor('globe', 5.8, -1.75, 0, { size: [0.7, 1.05, 0.7], variant: 0, blocksPlayer: true }),
+  onFloor('globe', 5.8, -1.97, 0, { size: [0.7, 1.05, 0.7], variant: 0, blocksPlayer: true }),
   // West wall, north of the door: card index and books up to the vault.
   onFloor('cardCatalog', 5.46, -6.35, 0, { size: [1.7, 1.25, 0.5], rotY: 90, variant: 1, blocksPlayer: true }),
   onFloor('deskLamp', 5.44, -5.72, 1.25, { rotY: 70, variant: 1, color: '#1f7a50' }),
@@ -430,9 +432,9 @@ const HALL_DECOR: DecorDef[] = [
   onFloor('infoTotem', 5.42, -2.62, 0, { size: [0.6, 1.85, 0.28], rotY: 90, variant: 1, color: '#22382c', label: { en: 'READING ROOM', ko: '열람실' }, blocksPlayer: true }),
   // Under the stairs every step has its shelf.
   ...[2.72, 2.16, 1.58, 1.0].map((h, i) => decor('bookshelf', [15.43, 0, -6.72 + i], { size: [0.98, h, 0.32], rotY: -90, variant: [37, 41, 45, 49][i], blocksPlayer: true })),
-  // Waiting to be filed, since the merger.
-  fit(UNFILED_A, 'boxStack', { variant: 3 }),
-  fit(UNFILED_B, 'boxStack', { variant: 9 }),
+  // Waiting to be filed, since the merger: the truck, and the truck after the budget cuts. (No boxes here: boxes are what one takes.)
+  fit(UNFILED_A, 'trolley', { variant: 3, rotY: 90, color: '#7c3129' }),
+  fit(UNFILED_B, 'trolley', { variant: 3, rotY: 90, color: '#7c3129', grow: [0, 0.06, 0] }),   // its tray is level with the collider
   fit(PLANT_HALL_1, 'tallPlant', { variant: 3, grow: [0.3, 0.7, 0.3] }),
   fit(PLANT_HALL_2, 'plant', { variant: 3, grow: [0.1, 0.2, 0.1] }),
   // The stacks, under iron columns that carry the gallery.
@@ -467,7 +469,7 @@ const MEZZ_DECOR: DecorDef[] = [
   ...[12.64, 14.76].map((x) => wallDecor(B, 'n', 'wallSconce', x, MZ + 2.2, { size: [0.17, 0.36, 0.15], variant: 0 })),
   wallDecor(B, 'n', 'pictureFrame', 6.3, MZ + 2.14, { size: [0.95, 0.68, 0.04], variant: 7, label: { en: 'DOCUMENT CHUTE, SECTION A TO A', ko: '서류 투입구 단면도' } }),
   // Lookout.
-  onFloor('mannequin', 6.1, -7.98, MZ, { size: [0.5, 1.78, 0.36], rotY: 14, variant: 2, blocksPlayer: true }),
+  onFloor('mannequin', 7.35, -7.98, MZ, { size: [0.5, 1.78, 0.36], rotY: 14, variant: 2, blocksPlayer: true }),
   onFloor('tallPlant', 9.0, -7.95, MZ, { size: [0.7, 1.7, 0.7], variant: 1 }),
   // Under the east windows.
   onFloor('cardCatalog', 16.76, -10.35, MZ, { size: [1.5, 0.68, 0.44], rotY: -90, variant: 1, blocksPlayer: true }),
@@ -475,10 +477,11 @@ const MEZZ_DECOR: DecorDef[] = [
   onFloor('plant', 16.76, -11.2, MZ + 0.68, { size: [0.4, 0.55, 0.4], variant: 4 }),
   onFloor('globe', 16.76, -12.35, MZ + 0.68, { size: [0.34, 0.5, 0.34], variant: 1 }),
   onFloor('paperStack', 16.74, -10.1, MZ + 0.68, { rotY: -80, variant: 2 }),
-  onFloor('floorLamp', 5.55, -10.42, MZ, { variant: 1, blocksPlayer: true }),
-  onFloor('sideTable', 5.62, -8.72, MZ, { variant: 0, blocksPlayer: true }),
-  onFloor('paperStack', 5.62, -8.72, MZ + 0.5, { size: [0.28, 0.08, 0.2], rotY: 30, variant: 2 }),
-  onFloor('armchair', 5.85, -9.6, MZ, { rotY: 70, variant: 0, color: OXBLOOD, blocksPlayer: true }),
+  // The reading corner keeps to the parapet: large boxes that miss the chute come to rest further north.
+  onFloor('floorLamp', 5.55, -9.5, MZ, { variant: 1, blocksPlayer: true }),
+  onFloor('sideTable', 5.5, -9.0, MZ, { variant: 0, blocksPlayer: true }),
+  onFloor('paperStack', 5.5, -9.0, MZ + 0.5, { size: [0.28, 0.08, 0.2], rotY: 30, variant: 2 }),
+  onFloor('armchair', 5.9, -8.17, MZ, { rotY: 118, variant: 0, color: OXBLOOD, blocksPlayer: true }),
 ];
 
 const LOBBY_DECOR: DecorDef[] = [
@@ -511,6 +514,7 @@ const EAST_WINDOWS = [-1.3, -3.9, -6.5, -9.1, -11.7], SOUTH_WINDOWS = [8.3, 10.9
 const lined = (tint: string) => (s: SolidDef): SolidDef => (s.material === 'wall' && !s.finish ? { ...s, finish: { name: 'plaster', tint } } : s);
 /** The low walls under the two service windows end in green marble: a pale sill would outshine the display behind it. */
 const counterTop = (s: SolidDef): SolidDef => (Math.abs(s.pos[2] + 8.1) < 0.02 && Math.abs(s.size[1] - 0.55) < 0.01 ? { ...s, finish: { pz: { name: 'plaster', tint: CREAM }, nz: { name: 'plaster', tint: CREAM }, py: 'marbleGreen' } } : s);
+const allFaces = (f: Finish): Record<Face, Finish> => ({ px: f, nx: f, py: f, ny: f, pz: f, nz: f });
 /** Thin boards inside walls and ceilings (see `solids`). */
 const BEHIND: SolidDef[] = ([
   [[-5, A.height + 0.02, -8], [5, A.height + 0.06, 0]],
@@ -565,7 +569,7 @@ const RECEPTION_ARCH: ArchDef[] = arch(
   // plaster beams, a lamp in every field (RECEPTION_DECOR)
   // (dark above them: light from the cove would sparkle through the hair cracks between the ribs)
   RA.part(-5, -7.76, 5, 0).add({ kind: 'floor', on: 'ceiling', finish: { name: 'plaster', tint: '#4a4d40' } }),
-  RA.part(-5, -7.78, 5, 0).top({ kind: 'coffers', mat: PAINT, grid: [3, 2], rib: 0.34, depth: 0.16, steps: 1, field: { name: 'plaster', tint: '#d5decb' } }),
+  RA.part(-5, -7.78, 5, 0).top({ kind: 'coffers', mat: PAINT, grid: [3, 2], rib: 0.34, depth: 0.16, steps: 1, field: { name: 'plaster', tint: '#dae4d8' } }),
   // hides the sockets that the automatic detail would put over the rail
   RA.wall('e', { kind: 'field', finish: { name: 'plaster', tint: CREAM }, s: [-7.9, -5.0], y: [1.06, 2.95], thick: 0.003 }),
   RA.wall('s', { kind: 'wallLight', type: 'picture', at: [0], h: 2.7, w: 0.9, mat: BRASS, glow: { color: '#ffe2bc', flux: 5 } }),
@@ -577,7 +581,7 @@ const RECEPTION_ARCH: ArchDef[] = arch(
     { t: 'rect', x: -1.55, y: -0.17, w: 3.1, h: 0.44, color: '#26382e' },
     { t: 'rect', x: -1.55, y: 0.19, w: 3.1, h: 0.05, color: '#e0ac2f' },
     lettering('QUEUE BEHIND THE LINE OF SIGHT', 0.15, '#e0ac2f', { align: 'c', y: -0.06, weight: 0.17 }),
-  ], { wear: 0.12 }),
+  ], { wear: 0 }),
 );
 
 const BOOTH_ARCH: ArchDef[] = arch(
@@ -648,8 +652,8 @@ const HALL_ARCH: ArchDef[] = arch(
   RB.wall('w', { kind: 'piers', mat: OAK, style: 'fluted', at: [-0.3, -7.2], w: 0.34, y: [3.16, 6.666], capital: OAK, base: OAK }),
   RB.wall('nesw', { kind: 'field', finish: { name: 'plaster', tint: '#d9cba6' }, y: [6.72, 7.4] }),
   // light behind the cornice makes the vault the lamp of the room; the bookcases have their own under a canopy
-  RB.wall('ew', { kind: 'cove', mat: OAK, y: [6.67, 7.4], out: 0.17, glow: { color: '#ffe8c8', flux: 24 } }),
-  RB.wall('ns', { kind: 'cove', mat: OAK, y: [6.67, 7.4], out: 0.17, glow: { color: '#ffe8c8', flux: 15 } }),
+  RB.wall('ew', { kind: 'cove', mat: OAK, y: [6.67, 7.4], out: 0.17, glow: { color: '#ffe8c8', flux: 15 } }),
+  RB.wall('ns', { kind: 'cove', mat: OAK, y: [6.67, 7.4], out: 0.17, glow: { color: '#ffe8c8', flux: 12 } }),
   RB.wall('s', { kind: 'field', finish: { name: 'plaster', tint: '#d9cba6' }, s: [7.9, 13.9], y: [3.1, 3.5] }), canopyLamp([7.98, -0.475, 13.82, -0.475], 3.5, 11),
   // hides the sockets that the automatic detail would put over the lid
   RB.wall('s', { kind: 'field', finish: { name: 'plaster', tint: LIBRARY }, s: [7.9, 13.9], y: [3.53, 4.15], thick: 0.003 }),
@@ -661,10 +665,12 @@ const HALL_ARCH: ArchDef[] = arch(
   // the face of the gallery
   RG.wall('n', { kind: 'field', finish: { name: 'oakPlank', tint: '#a08a72' }, y: [0, 0.2] }, { kind: 'moulding', profile: 'bullnose', mat: OAK, at: 0.18 }, { kind: 'moulding', profile: 'line', mat: 'paint#c9a45c', at: 0.3 }, { kind: 'moulding', profile: 'line', mat: 'paint#c9a45c', at: 1.12 }),
   // in two halves: from the door the telescope hangs in front of the eye between them, not in front of a word
+  // a dark edge below right: the gold must also read where the sun lies on the wood (a coat of its own, so that nothing can put it on top)
   RG.paint('n', [10.9, 0.57], [
-    // a dark edge below right: the gold must also read where the sun lies on the wood
     lettering('WHAT YOU CAN SEE', 0.32, '#1c110a', { x: -0.726, y: -0.014, align: 'r', weight: 0.17, track: 0.24 }),
     lettering('YOU CAN FILE', 0.32, '#1c110a', { x: 0.754, y: -0.014, align: 'l', weight: 0.17, track: 0.24 }),
+  ], { wear: 0.05 }),
+  RG.paint('n', [10.9, 0.57], [
     lettering('WHAT YOU CAN SEE', 0.32, '#e2bd72', { x: -0.74, align: 'r', weight: 0.17, track: 0.24 }),
     lettering('YOU CAN FILE', 0.32, '#e2bd72', { x: 0.74, align: 'l', weight: 0.17, track: 0.24 }),
     { t: 'line', pts: almond(0.47, 0.19, 24).map(([x, y]): Vec2 => [x, y + 0.16]), w: 0.034, closed: true, color: '#e2bd72' },
@@ -741,13 +747,15 @@ const VISUAL: VisualDef = {
   sky: 2,
   exposure: 1.9,
   volumetric: 0.65,
-  grade: { contrast: 0.94, saturation: 0.94, adapt: 0.72, dust: 1 },
+  grade: { contrast: 0.8, saturation: 0.94, warmth: -0.08, adapt: 0.85, vignette: 0.5, dust: 1 },
   arch: arch(RECEPTION_ARCH, BOOTH_ARCH, HALL_ARCH, VAULT_ARCH, MEZZ_ARCH, LOBBY_ARCH),
   lights: [
     // what the big lens sees
     { kind: 'spot', pos: [SCOPE[0] + RAY[0] * 2.75, SCOPE[1] + RAY[1] * 2.75, SCOPE[2] + RAY[2] * 2.75], dir: RAY, color: '#ffd999', intensity: 190, angle: 6.5, penumbra: 0.3, profile: 'spot', beam: 4.6 },
     // the lamps of the hall throw more light than glass of their size would, all around: the vault of the ceiling lives on it
-    ...HALL_LAMPS.map(([x, z, y], i) => ({ kind: 'point' as const, pos: [x, y - 0.05, z] as Vec3, color: '#ffe0b8', intensity: [10, 12, 8, 8][i] })),
+    ...HALL_LAMPS.map(([x, z, y], i) => ({ kind: 'point' as const, pos: [x, y - 0.05, z] as Vec3, color: '#ffe0b8', intensity: [12.5, 15, 14, 14][i] })),
+    // the same for the waiting room: its cream walls turn khaki in the corners without them
+    ...WAITING_LAMPS.map(([x, z]) => ({ kind: 'point' as const, pos: [x, 2.6, z] as Vec3, color: '#fff0da', intensity: 1.4 })),
     // the open window, the note on the glass of the vault
     { kind: 'spot', pos: [-2, 3.1, -6.2], dir: [0, -0.72, -1.75], color: '#ffe6c4', intensity: 16, angle: 30, penumbra: 0.7, profile: 'flood', beam: 0 },
     { kind: 'spot', pos: [6.1, 3.2, -8.9], dir: [0, -1.4, -1.35], color: '#ffe6c4', intensity: 2.5, angle: 24, penumbra: 0.7, profile: 'flood', beam: 0 },
@@ -832,7 +840,8 @@ export const level: LevelDef = {
     // canopies over the bookcases
     ...canopy('s', 7.9, 13.9, 3.1, 3.5, 0.56), ...canopy('n', 9.4, 12.0, MZ + 2.8, MZ + 3.04, 0.84), ...canopy('n', 14.9, 16.9, MZ + 2.8, MZ + 3.04, 0.84),
     boxFromTo([5.74, 3.0, -10.1], [5.76, MZ - MZ_T, -7.72], 'wood', { collide: false, finish: { name: 'oakPlank', tint: '#a08a72' } }),
-    boxFromTo([5.2, MZ, -7.55], [15.6, MZ + 1.05, -7.4], 'wall', { finish: { name: 'woodPanel', tint: '#ecd2ae' } }), // parapet
+    // parapet; towards the hall it is dull and darker: the sun lies on YOU CAN FILE, and the gold has to stay the brighter one
+    boxFromTo([5.2, MZ, -7.55], [15.6, MZ + 1.05, -7.4], 'wall', { finish: { ...allFaces({ name: 'woodPanel', tint: '#ecd2ae' }), pz: { name: 'woodPanel', tint: '#b3977a', matte: 1.8 } } }),
     boxFromTo([5.2, MZ + 1.05, -7.59], [15.6, MZ + 1.1, -7.36], 'wood', { finish: { name: 'oakPlank', tint: '#a37a54' } }), // parapet cap
     ...stairs({ x: 16.3, z: -7.4 + STAIR_N * STAIR_RUN, dir: 'n', width: 1.4, rise: MZ, steps: STAIR_N, run: STAIR_RUN })
       .map((s): SolidDef => ({ ...s, finish: { px: 'oakPlank', nx: { name: 'woodPanel', tint: '#e0c49e' }, py: { name: 'oakPlank', tint: '#a37a54' }, ny: 'oakPlank', pz: { name: 'oakPlank', tint: '#a37a54' }, nz: { name: 'woodPanel', tint: '#e0c49e' } } })),

@@ -34,7 +34,7 @@
  * both ledges: each of them was the bar once. Morning sun comes in low from the east-south-east and lies
  * on the box, on the face it has to be put against, and on the staircase zone upstairs.
  */
-import type { ArchDef, ArchShape, BakedLightDef, DecorDef, DecorKind, LevelDef, SolidDef, SolveStep, Vec3, VisualDef } from '../types';
+import type { ArchDef, ArchShape, BakedLightDef, DecorDef, DecorKind, LevelDef, SolidDef, SolveStep, Vec2, Vec3, VisualDef } from '../types';
 import { arch, ArchRoom, archRoom, lettering, pane, run, spotLights, wallTrack } from './arch';
 import {
   againstWall, box, boxFromTo, decor, doorInWall, exitAt, onFloor, plate, platform, prop, room, wall, wallDecor, wallSign,
@@ -184,7 +184,7 @@ const FRIDGE: SolidDef[] = [box([FRIDGE_X, MEZ_F + 0.24, -5.8], [0.6, 0.48, 0.6]
 
 // ───────────────────────────── palette ─────────────────────────────
 
-const OAK = 'oak#cdb596' as const, OAK_DK = 'oak#a3866a' as const, BLACK = 'paint#1b1e20' as const, BRASS = 'brass' as const, WALNUT = 'walnut' as const;
+const OAK = 'oak#cdb596' as const, OAK_DK = 'oak#a3866a' as const, BLACK = 'paint#1b1e20' as const, BRASS = 'brass#d9a85c' as const, WALNUT = 'walnut' as const;
 /** The red of the bar. Nothing else in the level may have it. */
 const RED = '#c93a20';
 const CREAM = '#efe5cf', INK = '#22282a', BOTTLE = '#2f5548', COGNAC = '#6b4028', OCHRE = '#8f8054';
@@ -210,10 +210,24 @@ function film(cols: number, rows: number): string[] {
 }
 /** Window bars: dull, so that the sun does not draw a bright line along every ledge. */
 const BARS = 'rubber#1f2325' as const;
-const WHITE_BRICK = { name: 'brickWhite', tint: '#ffffff' } as const;
+const WHITE_BRICK = { name: 'brickWhite', tint: '#f4efe6' } as const;
 
 /** y of a box's top face. */
 const topOf = (s: SolidDef): number => s.pos[1] + s.size[1] / 2;
+
+/** Panes in the brick: wall, centre along it, width, sill, height. */
+const WINDOWS: Array<['e' | 's' | 'w', number, number, number, number]> = [
+  ['e', 2.65, 3.6, 1.1, 6.7], ['e', -2.2, 2.8, 1.1, 6.7], ['e', -6.6, 2.8, MEZ_F + 0.95, 4.63], ['e', -10.15, 1.5, MEZ_F + 0.95, 4.63],
+  ['w', 2.2, 2.8, 1.1, 6.7], ['s', 0, 8.4, 3.95, 4.25],
+];
+/** Mortar behind their quoins and flat arches: between two courses one would see the bright edge of the pane. */
+const WINDOW_BACKS: SolidDef[] = WINDOWS.flatMap(([side, at, w, sill, h]) => {
+  const T = 0.033, E = 0.1;
+  return ([[-(w + E) / 2, sill + (h + E) / 2, E, h + E], [(w + E) / 2, sill + (h + E) / 2, E, h + E], [0, sill + h + E / 2, w, E]] as const).map(([d, y, b, t]) => {
+    const pos: Vec3 = side === 's' ? [at + d, y, HALL.z1 - T / 2] : [side === 'e' ? HALL.x1 - T / 2 : HALL.x0 + T / 2, y, at + d];
+    return box(pos, side === 's' ? [b, t, T] : [T, t, b], 'wall', { ...NC, finish: { name: 'plaster', tint: '#6f6455' } });
+  });
+});
 
 // ───────────────────────────── landmarks ─────────────────────────────
 
@@ -262,6 +276,12 @@ const GLOBES: Array<[number, number, number, number]> = [
 /** Opal globes on long cords, each at its own height: a shaded ball of glass (l102.py), its light is in `visual.lights`. */
 const GLOBE_DECOR: DecorDef[] = GLOBES.map(([x, y, z, d]) => decor('landmark', [x, (y + H) / 2, z], { size: [d, H - y, d], variant: 1028, onFloor: false }));
 
+/**
+ * A fern in the corner behind a big plant. The big one collides like a box as high as a chest; whoever jumps onto it and slips off
+ * behind it would hang between its edge and the walls for good. The fern stops the player at any height, so nobody gets in there.
+ */
+const cornerFern = (x: number, z: number, y: number, turn: number): DecorDef => onFloor('plant', x, z, y, { size: [0.4, 0.5, 0.4], rotY: turn, variant: 4, blocksPlayer: true });
+
 /** Ground floor: two lounges by the entrance under a tree and a cloud of globes. Nothing near the mezzanine face. */
 const GROUND_DECOR: DecorDef[] = [
   // west lounge: ochre, walnut, kilim
@@ -286,6 +306,10 @@ const GROUND_DECOR: DecorDef[] = [
   onFloor('rug', -6.45, 4.75, 0, { size: [0.95, 0.012, 0.95], variant: 6, blocksPlayer: true }),   // keeps people out of the pot
   fit(plant(-7.3, 5.3, 1.2), 'plant', { grow: [0.2, 0.1, 0.2], variant: 3 }),
   fit(plant(7.3, 5.3, 1.2), 'tallPlant', { grow: [0.35, 1.3, 0.35], variant: 0, color: '#2b2d30' }),
+  cornerFern(-7.79, 5.79, 0, 0),
+  cornerFern(7.79, 5.79, 0, 90),
+  // green behind the sofa; without it one could drop into the slot between its back and the wall and not come out again
+  onFloor('planter', 4.12, 5.73, 0, { size: [2.24, 0.62, 0.4], rotY: 180, variant: 1, blocksPlayer: true }),
   fit(plant(7.3, 1.0), 'plant', { grow: [0, 0.1, 0], variant: 7 }),
   fit(plant(-7.3, 0.6), 'plant', { grow: [0.1, 0.3, 0.1], variant: 2 }),
   // trophies for every year the bar went up, water for everybody who tried
@@ -297,7 +321,7 @@ const GROUND_DECOR: DecorDef[] = [
   onFloor('paintCans', -5.95, MEZ_Z + 0.42, 0, { size: [0.62, 0.34, 0.42], rotY: 15, variant: 1, color: RED }),
   // the way in
   onFloor('coatRack', 2.3, 5.62, 0, { variant: 1, blocksPlayer: true }),
-  againstWall(HALL, 's', 'magazineRack', 6.15, { variant: 1, blocksPlayer: true }),
+  againstWall(HALL, 's', 'magazineRack', 5.7, { variant: 1, blocksPlayer: true }),
   onFloor('landmark', 0, 5.935, 0, { size: [3.4, 3.0, 0.12], rotY: 180, variant: 1026, color: '#4b7563' }),
   wallDecor(HALL, 's', 'exitSign', 0, 3.3, { variant: 3 }),
   wallDecor(HALL, 's', 'wallClock', 2.75, 2.75, { size: [0.9, 0.9, 0.07], variant: 3 }),
@@ -324,10 +348,11 @@ const MEZZANINE_DECOR: DecorDef[] = [
   fit(FRIDGE, 'fridge', { rotY: 180, variant: 1, color: '#e9dfc8' }),
   onFloor('trashBin', 7.55, -6.6, MEZ_F, { variant: 3 }),
   fit(plant(-7.35, -5.6, 0.9, MEZ_F, false), 'plant', { variant: 5 }),
+  // closes the gap between the pot and the mast, where one could get caught on the edge
+  onFloor('railing', -7.46, MEZ_Z - 0.12, MEZ_F - 0.023, { size: [1.0, 1.02, 0.06], variant: 3, blocksPlayer: true }),
   // a low one: from the ground floor the memo behind it has to stay readable
   fit(plant(1.9, -5.6, 0.9, MEZ_F, false), 'plant', { grow: [-0.16, -0.79, -0.16], variant: 6 }),
-  // On the balcony face, well left of the staircase zone (and of the EXECUTIVE LEVEL memo).
-  decor('tvScreen', [-3.6, MEZ_F + 1.62, BAL_Z + 0.035], { size: [2.0, 1.15, 0.06], variant: 2, label: { en: 'Q4 OKR: GO UP', ko: '4분기 OKR: 위로' } }),
+  // (nothing on the red brick left of the staircase zone: the EXECUTIVE LEVEL memo beside it is the one thing to read up here)
   wallDecor(HALL, 'w', 'fireExtinguisher', -10.3, MEZ_F + 0.75, { variant: 3 }),
   wallDecor(HALL, 'w', 'wallSconce', -9.27, MEZ_F + 2.66, { size: [0.2, 0.34, 0.16], variant: 2, color: '#2b2f31' }),
   wallDecor(HALL, 'w', 'pictureFrame', -10.75, MEZ_F + 1.75, { size: [0.6, 0.8, 0.04], variant: 5 }),
@@ -340,12 +365,14 @@ const BALCONY_DECOR: DecorDef[] = [
   fit(plant(2.6, -13.3, 1.1, BAL_F), 'plant', { variant: 1 }),
   fit(plant(-7.3, -13.3, 1.0, BAL_F), 'tallPlant', { grow: [0.2, 0.7, 0.2], variant: 3 }),
   fit(plant(7.3, -13.3, 1.0, BAL_F), 'tallPlant', { grow: [0.2, 0.7, 0.2], variant: 1 }),
+  cornerFern(-7.79, -13.79, BAL_F, 180),
+  cornerFern(7.79, -13.79, BAL_F, 270),
   onFloor('sofa', -4.6, -13.45, BAL_F, { size: [2.0, 0.82, 0.9], variant: 2, color: '#2f6050', blocksPlayer: true }),
   onFloor('armchair', 4.0, -13.4, BAL_F, { rotY: 10, variant: 2, color: '#2f6050', blocksPlayer: true }),
   onFloor('armchair', 5.75, -13.4, BAL_F, { rotY: -10, variant: 2, color: '#2f6050', blocksPlayer: true }),
   onFloor('sideTable', 4.88, -13.45, BAL_F, { variant: 0, color: '#1f2528', blocksPlayer: true }),
   onFloor('deskLamp', 4.88, -13.5, BAL_F + 0.5, { size: [0.22, 0.42, 0.3], variant: 1, color: BOTTLE }),
-  onFloor('floorLamp', 6.6, -13.7, BAL_F, { variant: 0 }),
+  onFloor('floorLamp', 6.6, -13.7, BAL_F, { variant: 0, blocksPlayer: true }),
   onFloor('floorLamp', -6.1, -13.6, BAL_F, { variant: 0, blocksPlayer: true }),
   // blackened railing left and right of the climbable part
   onFloor('railing', -6.72, BAL_Z - 0.09, BAL_F, { size: [2.5, 1.02, 0.06], variant: 3, blocksPlayer: true }),
@@ -474,8 +501,59 @@ const canvasTracks = [-3.3, 3.3].map((x) => wallTrack(RH, 'n', { from: x - 2.025
 /** Down the red brick from close by: the light has to graze it, or the joints disappear. */
 const brickTrack = wallTrack(new ArchRoom([-8, MEZ_F, BAL_Z, 8, H, MEZ_Z]), 'n', { from: -7.6, to: 7.6, n: 7, h: 0.95, off: 0.95, drop: 0.32 });
 
+/**
+ * Sixty years of lime on the long walls: a thick coat, broken off along the bricks at corners, sills and edges. So the worn bricks
+ * stand in groups with calm wall between them. One field of it, from / to along the wall (reader's coordinates) and above the floor;
+ * its border steps by courses, up to `deep` bricks inwards.
+ */
+function limeField(x0: number, x1: number, y0: number, y1: number, seed: number, deep = 7): Vec2[] {
+  let q = seed * 7919;
+  const pick = (n: number): number => { q = (q * 16807) % 2147483647; return q % n; };
+  const COURSE = 0.076, HEADER = 0.12;
+  /** Steps along one side: [from, to, depth]. The first and the last are long enough for the depth of their neighbours. */
+  const side = (a: number, b: number, unit: number): Array<[number, number, number]> => {
+    const out: Array<[number, number, number]> = [];
+    for (let t = a, d = -1; t < b - 1e-6;) {
+      const w = unit * (t === a ? deep + 1 : 1 + pick(5));
+      const next = b - t - w < unit * (deep + 1) ? b : t + w;
+      // big bites with small steps in them
+      let e = Math.round(deep * (0.42 + 0.3 * Math.sin(t * 1.9 + seed) + 0.16 * Math.sin(t * 5.3 + 2 * seed))) + pick(3) - 1;
+      e = Math.max(0, Math.min(deep, e === d ? e + 1 : e));
+      out.push([t, next, e]);
+      t = next; d = e;
+    }
+    return out;
+  };
+  const low = side(x0, x1, HEADER), right = side(y0, y1, COURSE), top = side(x0, x1, HEADER), left = side(y0, y1, COURSE);
+  const end = (l: Array<[number, number, number]>): number => l[l.length - 1][2];
+  const xl = (e: number): number => x0 + e * HEADER, xr = (e: number): number => x1 - e * HEADER;
+  const yl = (e: number): number => y0 + e * COURSE, yt = (e: number): number => y1 - e * COURSE;
+  return [
+    [xl(left[0][2]), yl(low[0][2])],
+    ...low.slice(1).flatMap(([a, , e], i): Vec2[] => [[a, yl(low[i][2])], [a, yl(e)]]),
+    [xr(right[0][2]), yl(end(low))],
+    ...right.slice(1).flatMap(([a, , e], i): Vec2[] => [[xr(right[i][2]), a], [xr(e), a]]),
+    [xr(end(right)), yt(end(top))],
+    ...top.slice(1).reverse().flatMap(([a, , e], i): Vec2[] => [[a, yt(e)], [a, yt(top[top.length - 2 - i][2])]]),
+    [xl(end(left)), yt(top[0][2])],
+    ...left.slice(1).reverse().flatMap(([a, , e], i): Vec2[] => [[xl(e), a], [xl(left[left.length - 2 - i][2]), a]]),
+  ];
+}
+/** The broken edge first, then the coats: where two of them overlap there is no seam. */
+const lime = (on: 's' | 'w', fields: Vec2[][]): ArchDef[] => RH.paint(on, [0, 0], [
+  fields.map((pts): ArchShape => ({ t: 'line', pts, closed: true, w: 0.035, color: '#b3a591', mat: 'limewash#ffffff' })),
+  fields.map((pts): ArchShape => ({ t: 'poly', pts, color: '#ebe2d2', mat: 'limewash#ffffff' })),
+], { wear: 0.3 });
+const LIME_COAT = [
+  // behind the olive tree, behind the lettering, over the store
+  lime('w', [limeField(-5.95, -3.95, 1.3, 9.2, 3, 4), limeField(-0.2, 4.0, 2.75, 9.25, 5), limeField(4.75, 13.8, 5.75, 9.25, 7)]),
+  // left and right of the window over the way in, and under it
+  lime('s', [limeField(-7.8, -4.5, 1.3, 9.2, 11), limeField(4.5, 7.8, 1.3, 9.2, 13), limeField(-5.2, 5.2, 1.35, 3.72, 17)]),
+];
+
 const SHELL_ARCH: ArchDef[] = arch(
   RH.skin({ floor: HERRINGBONE, walls: WHITE_BRICK, ceiling: { name: 'beadboard', tint: '#cfcabd' } }),
+  LIME_COAT,
   // windows: red brick heads and quoins, black steel bars
   RH.wall('ews', { kind: 'surround', style: 'brick', to: 'windows' }),
   RH.wall('w', { kind: 'glazing', mat: BARS, cols: 4, rows: 8, bar: 0.045, tints: film(4, 8) }),
@@ -509,7 +587,7 @@ const SHELL_ARCH: ArchDef[] = arch(
     lettering('STANDARDS', 0.63, INK, { align: 'c', y: 5.75, weight: 0.2 }),
     lettering('RAISED', 1.0, RED, { align: 'c', y: 4.42, weight: 0.22 }),
     lettering('WHILE YOU WAIT', 0.4, INK, { align: 'c', y: 3.72, weight: 0.18 }),
-  ], { mode: 'surface', wear: 0.3 }),
+  ], { wear: 0.3 }),
   // the run-up: the old goods track from the door to the ledge, smoked boards between two rails, a mark every two metres
   RH.add({ kind: 'floor', finish: { ...PLANK_DK, tint: '#6f5a47', turn: 90 }, rects: [[-0.62, MEZ_Z, 0.62, 4.62]] }),
   RH.paint('floor', [0, 0], [-1, 1].flatMap((k): ArchShape[] => [
@@ -625,7 +703,7 @@ const VISUAL: VisualDef = {
   sky: 1.6,
   exposure: 1.26,
   volumetric: 0.5,
-  grade: { contrast: 0.93, adapt: 0.8, warmth: -0.08, dust: 1 },
+  grade: { contrast: 0.8, vignette: 0.5, adapt: 0.55, warmth: 0.04, dust: 1 },
   arch: arch(SHELL_ARCH, LEDGE_ARCH, UPSTAIRS_ARCH, CLOSET_ARCH),
   lights: [
     ...spotLights(ghostTrack, { intensity: 46, angle: 26 }),
@@ -706,9 +784,8 @@ export const level: LevelDef = {
     platform(-8, -14, 8, BAL_Z, BAL, { bottom: MEZ_F, material: 'wall' }),
     boxFromTo([-8, BAL, -14], [8, BAL_F, BAL_Z - 0.3], 'wall', { finish: { py: PLANK } }),
     box([0, BAL + 0.004, BAL_Z - 0.15], [16, 0.008, 0.3], 'wall', { ...NC, finish: PLATE }),
-    // lids on the light under the edge and on the neon below it, for those who look down from here
+    // a lid on the light under the edge, for those who look down from here
     box([0, BAL - 0.29, BAL_Z + 0.063], [16, 0.008, 0.126], 'wall', { ...NC, finish: BLACK_SHEET }),
-    box([0, BAL - 0.44, BAL_Z + 0.055], [2.46, 0.012, 0.11], 'wall', { ...NC, finish: BLACK_SHEET }),
     // splice plates where the posts meet their beam
     ...[-5.2, 5.2].map((x) => box([x, H - 0.17, BAL_Z + 0.19], [0.74, 0.24, 0.016], 'wall', { ...NC, finish: BLACK_SHEET })),
     // flanks of the lift, from the wall to its portal
@@ -748,12 +825,8 @@ export const level: LevelDef = {
     ...hide(plant(-7.3, 0.6)),
 
     // ── Windows (look only: panes on the inner face of the brick) ──
-    pane(HALL, 'e', 2.65, 3.6, 1.1, 6.7),
-    pane(HALL, 'e', -2.2, 2.8, 1.1, 6.7),
-    pane(HALL, 'e', -6.6, 2.8, MEZ_F + 0.95, 4.63),
-    pane(HALL, 'e', -10.15, 1.5, MEZ_F + 0.95, 4.63),
-    pane(HALL, 'w', 2.2, 2.8, 1.1, 6.7),
-    pane(HALL, 's', 0, 8.4, 3.95, 4.25),
+    ...WINDOWS.map(([side, at, width, sill, height]) => pane(HALL, side, at, width, sill, height)),
+    ...WINDOW_BACKS,
     // Roof light over the lift: the top of the climb is the brightest place of the hall.
     box([0, H - 0.012, -12.75], [9.2, 0.02, 1.3], 'skyWindow', NC),
 
@@ -765,7 +838,7 @@ export const level: LevelDef = {
     //    box can be re-grabbed and re-placed as the high step. Plants here collide only as 0.4 m pots.
     ...hide(BAR),
     ...hide(FRIDGE),
-    // back plate between the two faces of the bar's neon
+    // back plate between the two faces of the bar's neon (the one towards the hall in its middle, the other over a line of text)
     box([4.6, MEZ_F + 2.13, -5.43], [2.3, 0.98, 0.016], 'wall', { ...NC, finish: BLACK_SHEET }),
     // tiled back of the bar (and of the fridge) towards the hall
     box([4.9, MEZ_F + 0.243, -5.345], [4.36, 0.486, 0.02], 'wall', { ...NC, finish: { name: 'zellige', tint: '#2f6b58' } }),
@@ -811,17 +884,16 @@ export const level: LevelDef = {
       ko: '비품실\n출입 리더기 고장.\n발판 위에\n서 주세요.',
     }, style: 'memo' },
     { type: 'sign', pos: [-7.98, MEZ + 2.95, -8.25], rotY: 90, size: [1.5, 0.34], text: { en: 'SUPPLIES', ko: '비품실' }, style: 'label', finish: 'enamel' },
-    { type: 'sign', pos: [4.6, MEZ_F + 2.3, -5.4], rotY: 0, size: [2.2, 0.62], text: { en: '[amber]THE BAR', ko: '[amber]THE BAR' }, style: 'neon' },
-    { type: 'sign', pos: [4.6, MEZ_F + 1.8, -5.4], rotY: 0, size: [2.0, 0.32], text: { en: 'Raised annually (by 1 cm).', ko: '매년 1cm씩 높아집니다.' }, style: 'label', finish: 'enamel' },
+    { type: 'sign', pos: [4.6, MEZ_F + 2.13, -5.4], rotY: 0, size: [2.2, 0.62], text: { en: '[amber]THE BAR', ko: '[amber]THE BAR' }, style: 'neon' },
     { type: 'sign', pos: [4.6, MEZ_F + 0.25, -5.332], rotY: 0, size: [2.5, 0.26], text: { en: 'LOW BAR. HIGH STANDARDS.', ko: '바는 낮게, 기준은 높게.' }, style: 'label', finish: 'brass', mount: 'screws', tint: '#c9a46c' },
     // … and for those who sit at it or look down from the balcony
     { type: 'sign', pos: [4.6, MEZ_F + 2.3, -5.46], rotY: 180, size: [2.2, 0.62], text: { en: '[amber]THE BAR', ko: '[amber]THE BAR' }, style: 'neon' },
-    { type: 'sign', pos: [4.6, MEZ_F + 1.8, -5.46], rotY: 180, size: [2.0, 0.32], text: { en: 'Please mind your knees.', ko: '무릎을 조심하세요.' }, style: 'label', finish: 'enamel' },
+    { type: 'sign', pos: [4.6, MEZ_F + 1.8, -5.46], rotY: 180, size: [2.0, 0.32], text: { en: 'Please mind your knees.', ko: '무릎을 조심하세요.' }, style: 'label', finish: 'painted', tint: '#d8ccb0' },
     { type: 'sign', pos: [1.95, MEZ + 1.5, BAL_Z + 0.025], rotY: 0, size: [2.2, 1.4], text: {
       en: 'EXECUTIVE LEVEL\n3.4 m up.\nOne box won’t do.\nBuild a staircase\nout of deliverables.',
       ko: '임원층\n3.4m 위.\n상자 하나로는 부족합니다.\n산출물로 계단을\n쌓아 올리세요.',
     }, style: 'memo', finish: 'letter', mount: 'tape' },
-    { type: 'sign', pos: [0, BAL - 0.72, BAL_Z + 0.03], rotY: 0, size: [2.4, 0.53], text: { en: '[teal]C-SUITE', ko: '[teal]임원실' }, style: 'neon' },
+    { type: 'sign', pos: [0, BAL - 0.72, BAL_Z + 0.03], rotY: 0, size: [2.2, 0.42], text: { en: 'C-SUITE', ko: '임원실' }, style: 'label', finish: 'enamel', mount: 'screws' },
     { type: 'hint', pos: [0, MEZ + 1, -6.2], size: [16, 2, 2.2], text: {
       en: 'Promoted to middle management! The balcony is 3.4 m up — you’ll need more than one box.',
       ko: '중간 관리자로 승진! 발코니는 3.4m 위예요. 상자 하나로는 안 됩니다.',

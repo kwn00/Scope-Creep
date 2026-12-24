@@ -1137,7 +1137,7 @@ def files(k: Kit) -> None:
             k.add('paint', plane(0.006, bd - 0.01, axis='y'), at=(-w / 2 + i * pw, h + 0.0012, zc), color='#2f281f', uv='box', cull=False, crevice=0)
         if h > 1.8:
             for s in (-1, 1):  # end panel with its index
-                with k.frame(at=(s * w / 2, 1.62, zc), rot=(0, 90 * s, 0)):
+                with k.frame(at=(s * w / 2, 1.33, zc), rot=(0, 90 * s, 0)):  # under the letter the level paints there
                     k.add('paper', box(0.26, 0.34, 0.004), at=(0, 0, 0.003), color='#ece2c6', uv='box')
                     text(k, 'MISC', 0.075, at=(0, 0.06, 0.0055), color=RUST, weight=0.21, fit=0.22)
                     text(k, 'TO MISC', 0.03, at=(0, -0.05, 0.0055), color=UMBER, fit=0.22)

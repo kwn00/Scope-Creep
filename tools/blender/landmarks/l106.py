@@ -37,7 +37,7 @@ from landmarks import landmark
 
 from kinds import dressing
 from kit.core import Part
-from kinds._lettering import lettering, text
+from kinds._lettering import lettering, text, width
 from kinds.machines import _inset, _bulb_board, _xray_items, dark, dense, gauge, lines, radiograph
 
 LAC = '#4a1218'        # oxblood lacquer
@@ -164,11 +164,11 @@ def _pier(k: Kit, s, xi, pw, pd) -> None:
     with k.frame(at=(s * xi, 1.0, 0), rot=(0, -90 * s, 0)):
         k.add('brass', frame_ring(pd - 2 * ch + 0.05, n1 - n0 + 0.05, 0.012, 0.03, 0.006), color=W, uv='box')
         dark(k, pd - 2 * ch, n1 - n0, (0, 0, -bk + 0.0015), color='#1a0709')
-        # a brass sill and a line of rivets above: somebody engineered this
-        for yy in (0.46, 0.92):
-            k.add('brass', frame_ring(pd - 0.10, 0.36, 0.02, 0.014, 0.005), at=(0, yy - 0.06, 0), color=W, uv='box')
-            k.add('perf', plane(pd - 0.13, 0.33).move(z=0.003), at=(0, yy - 0.06, 0), color='#b8924e', cull=False, crevice=0, uv='box')
-            dark(k, pd - 0.13, 0.33, (0, yy - 0.06, 0.0014), color='#12060a')
+        # above it two enamel cards in brass frames: everybody walks through here first, and slowly
+        for yy, card in zip((0.86, 0.40), HOUSE_CARDS[s]):
+            k.add('brass', frame_ring(pd - 0.10, 0.36, 0.02, 0.014, 0.007), at=(0, yy, 0), color=W, uv='box')
+            with k.frame(at=(0, yy, 0)):
+                _house_card(k, pd - 0.13, 0.33, card)
     ph, yc = top - 0.16 - 0.44, (top - 0.16 + 0.44) / 2 + 0.02
     for zs in (1, -1):
         with k.frame(at=(x, yc, zs * pd / 2), rot=(0, 0 if zs > 0 else 180, 0)):
@@ -189,6 +189,29 @@ def _pier(k: Kit, s, xi, pw, pd) -> None:
     # capital
     for y, g, t, c in ((top - 0.115, 0.02, 0.016, None), (top - 0.055, 0.05, 0.10, LAC_D), (top - 0.004, 0.07, 0.016, None)):
         k.add('gloss' if c else 'brass', box(pw + g / 2, t, pd + g, 0.004, 2), at=(x + s * g / 4, y, 0), color=c or W)
+
+
+# what the gate has to say, by side (-1 = left of the visitor), upper and lower card: (words, cap height at most, printed in red)
+HOUSE_CARDS = {
+    -1: ((('HOUSE RULES', 0.040, True), ('NO LIQUIDS', 0.044, False), ('NO OPINIONS', 0.044, False)),
+         (('PLEASE HOLD', 0.040, False), ('ON TO YOUR', 0.040, False), ('DIGNITY', 0.062, True))),
+    1: ((('STARRING', 0.036, False), ('YOU', 0.110, True), ('AS THE SUSPECT', 0.036, False)),
+        (('THIS SCREENING', 0.040, False), ('IS BEING', 0.040, False), ('SCREENED', 0.062, True))),
+}
+
+
+def _house_card(k: Kit, w, h, lines_) -> None:
+    """Cream enamel card, printed: a line round it, a few centred words that fill it. Lies 2 mm in front of the pier."""
+    k.add('gloss', dense(plane(w, h), 0.12, 'xy').move(z=0.002), color=CREAM, uv='box', cull=False, crevice=0)
+    k.add('paint', frame_ring(w - 0.022, h - 0.022, 0.006, 0.0040, 0.0006), at=(0, 0, 0.0022), color=WINE, uv='box', cull=False, crevice=0)
+    f = w - 0.062
+    hs = [min(t, t * f / width(s, t, 0.2, 0.2)) for s, t, _ in lines_]
+    gap = (h - 0.044 - sum(hs)) / (len(hs) + 1)
+    y = h / 2 - 0.022
+    for (s, _, red), t in zip(lines_, hs):
+        y -= gap + t / 2
+        text(k, s, t, at=(0, y, 0.0026), color=WINE if red else '#2a1a12', weight=0.2)
+        y -= t / 2
 
 
 def _marquee(k: Kit) -> None:

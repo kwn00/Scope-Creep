@@ -304,7 +304,7 @@ const BOARDROOM_ARCH: ArchDef[] = arch(
   ], { wear: 0 }),
 
   // ── ceiling: round coffer, dark ring around it
-  AR.top({ kind: 'coffers', mat: 'felt#5d4c3b', shape: 'round', grid: [1, 1], rib: 1.05, depth: 0.3, steps: 3, field: { name: 'limewash', tint: '#e6dcc8' }, bead: BRONZE, glow: { type: 'cove', color: WARM, flux: 11 } }),
+  AR.top({ kind: 'coffers', mat: 'felt#5d4c3b', shape: 'round', grid: [1, 1], rib: 1.05, depth: 0.3, steps: 3, field: { name: 'plaster', tint: '#e9dfcd' }, bead: BRONZE, glow: { type: 'cove', color: WARM, flux: 8 } }),
   // above the cornice the walls are pale, so that its light is white and not green, red and blue
   AR.wall('sew', { kind: 'field', finish: { name: 'plaster', tint: '#cfc4b0' }, y: [CORNICE + 0.03, 3.74] }),
   // the cornice is a trough of light for the veneer around the coffer (landmark 1097); it ends on the corbels of the safe
@@ -384,8 +384,13 @@ const sweep = (k: 1 | -1): ArchShape[] => {
 };
 const EDGE = { color: '#fff0dc', flux: 13, look: 6 };
 const NIGHT = '#313e57';
+/** Between the door and the belt the ceiling hangs lower: three round coffers, the small sisters of the one next door. */
+const PORCH = new ArchRoom([LOBBY.x0, 0, LOBBY.z0, 8.70, 3.24, LOBBY.z1]);
+/** Fluted above the belt; plain around the door, where there are words. */
+const FLUTES = { name: 'flutedPlaster', tint: '#3d4d6c', scale: 2 } as const;
 const LOBBY_ARCH: ArchDef[] = arch(
-  AL.skin({ floor: { name: 'limestone', tint: '#a89b84' }, walls: { name: 'limewash', tint: NIGHT }, ceiling: { name: 'limewash', tint: '#35435d' } }),
+  AL.skin({ floor: { name: 'limestone', tint: '#a89b84' }, walls: FLUTES, w: { name: 'limewash', tint: NIGHT }, ceiling: { name: 'limewash', tint: '#35435d' } }),
+  AL.part(LOBBY.x0, LOBBY.z0, 8.70, LOBBY.z1).top({ kind: 'coffers', mat: WALNUT, shape: 'round', grid: [1, 3], rib: 0.2, depth: 0.16, steps: 2, field: { name: 'plaster', tint: '#dcc394' }, bead: BRASS, glow: { type: 'cove', color: WARM, flux: 1.9, look: 4 } }),
   AL.paint('floor', [8.7, -2.5], [
     { t: 'rect', x: -1.5, y: -0.9, w: 4.6, h: 1.8, color: GOLD, mat: 'brass' },
     ...BANDS.map((_, i): ArchShape => ({ t: 'rect', x: -1.5, y: 0.88 - i * 0.44 - 0.42, w: 4.6, h: 0.4, ...stone(i) })),
@@ -405,8 +410,11 @@ const LOBBY_ARCH: ArchDef[] = arch(
   AL.wall('nesw', { kind: 'moulding', profile: 'skirtTall', mat: 'marbleDark' }),
   AL.wall('es', { kind: 'surround', style: 'bronze', to: 'windows' }),
   AL.wall('w', { kind: 'surround', style: 'bronze', to: 'doors' }),
-  AL.wall('ew', { kind: 'moulding', profile: 'corniceSmall', mat: WALNUT }),
-  AL.wall('ns', { kind: 'moulding', profile: 'corniceSmall', mat: WALNUT, s: [7.2, TURN - 0.12] }, { kind: 'moulding', profile: 'corniceSmall', mat: WALNUT, s: [TURN + 4 * BAND + 0.1, 11.6] }),
+  PORCH.wall('nsw', { kind: 'moulding', profile: 'corniceSmall', mat: WALNUT }),
+  AL.wall('e', { kind: 'moulding', profile: 'corniceSmall', mat: WALNUT }),
+  AL.wall('ns', { kind: 'moulding', profile: 'corniceSmall', mat: WALNUT, s: [TURN + 4 * BAND + 0.1, 11.6] }),
+  // the last line of the minutes is underlined
+  AL.add({ kind: 'strip', on: 'w', w: 0.016, mat: BRASS, lines: [[-3.42, 2.8, -1.58, 2.8]], glow: { color: '#ffc27e', flux: 1.6, look: 1.3 } }),
   // two lines of light along the edges of the frame
   ...([[TURN - 0.06, BELT + 4 * BAND + 0.03], [TURN + 4 * BAND + 0.045, BELT - GAP]] as Vec2[]).flatMap(([x, y]) => [
     AL.add({ kind: 'strip', on: 'n', w: 0.034, mat: BRONZE, lines: [[x, y, x, LOBBY_H]], glow: EDGE }),
@@ -449,7 +457,9 @@ const VISUAL: VisualDef = {
   lights: [
     // the chandelier
     ...pointRing(8, 1.36, 2.76, 11),
-    ...pointRing(4, 1.36, 3.62, 10),
+    ...pointRing(4, 1.36, 3.62, 20),
+    // the veneer over Sales: its wall has no cornice (the rays run up to the ceiling), the light comes up from the stage as if its floor threw it back
+    { kind: 'rect', pos: [0, 3.15, -11.2], dir: [0, 1, 0.1], right: [1, 0, 0], size: [13.2, 0.1], color: '#ffdcae', intensity: 18 },
     // each side: its plate and its name come first, everything else stays a stop below
     ...lamps(bankTrack, [[44, 26, 'flood'], [40, 24, 'scallop'], [18, 40, 'flood'], [40, 24, 'scallop'], [44, 26, 'flood']]),
     wash([5.75, 3.5, -2.5], [7, 2.3, -2.5], 1.3, 75),
@@ -478,7 +488,9 @@ const VISUAL: VisualDef = {
     ...[-2.2, -1.1, 0, 1.1, 2.2].flatMap((x) => [-0.7, 0.7].map((z) => ({ kind: 'point' as const, pos: [x, 0.62, -6 + z] as Vec3, color: WARM, intensity: 0.42 }))),
     // the lift: a pool on its threshold, a lamp for the picture and one for the note
     { kind: 'spot', pos: [9.2, 3.34, -2.5], dir: [0.06, -1, 0], color: '#ffeacb', intensity: 60, angle: 32, penumbra: 0.7, profile: 'spot', beam: 0.4 },
-    flood([8.1, 3.32, -3.1], [8.0, 2.45, -4.8], 18, 27), flood([8.1, 3.32, -1.9], [7.95, 2.4, -0.2], 9, 28),
+    // the bays beside it, from the lamps in them
+    ...[-4.52, -0.48].map((z) => ({ kind: 'point' as const, pos: [10.55, 2.36, z] as Vec3, color: '#ffe2b8', intensity: 3.4, radius: 0.12 })),
+    flood([8.1, 3.2, -3.1], [8.0, 2.45, -4.8], 18, 27), flood([8.1, 3.2, -1.9], [7.95, 2.4, -0.2], 9, 28),
   ],
 };
 
@@ -562,7 +574,7 @@ const DECOR: DecorDef[] = [
   fit(COOLER, 'waterCooler', { rotY: -90, variant: 1, color: '#26344e' }),
 
   // ── the board's side: cases under the windows, heavy curtains, two lamps for the meter
-  ...[-4.2, 4.2].map((x, i) => againstWall(R, 's', 'bookshelf', x, { size: [2.5, 0.84, 0.36], variant: i ? 5 : 1, blocksPlayer: true })),
+  ...[-4.0, 4.2].map((x, i) => againstWall(R, 's', 'bookshelf', x, { size: [2.5, 0.84, 0.36], variant: i ? 5 : 1, blocksPlayer: true })),
   onFloor('globe', -4.9, -0.2, 0.84, { size: [0.34, 0.42, 0.34], variant: 1 }),
   onFloor('plant', -3.4, -0.2, 0.84, { size: [0.4, 0.5, 0.4], variant: 1 }),
   onFloor('plant', 3.4, -0.2, 0.84, { size: [0.36, 0.55, 0.36], variant: 2 }),
@@ -570,7 +582,8 @@ const DECOR: DecorDef[] = [
   ...[-6.05, -2.38, 2.38, 6.05].map((x, i) => decor('curtain', [x, 0, -0.12], { size: [0.62, 3.36, 0.18], rotY: 180, variant: 0, color: i % 2 ? '#34486c' : '#2f4263' })),
   ...[-1.62, 1.62].map((x) => wallDecor(R, 's', 'wallSconce', x, 1.75, { size: [0.18, 0.4, 0.14], variant: 1 })),
   // the chair in the sun, for people who dial in from the same room
-  onFloor('armchair', -5.15, -1.3, 0, { rotY: 142, variant: 0, color: '#2b4266', blocksPlayer: true }),
+  // (a way of 0.8 m stays open to the corner behind it: nothing that rolls there may be lost)
+  onFloor('armchair', -4.85, -1.5, 0, { rotY: 142, variant: 0, color: '#2b4266', blocksPlayer: true }),
   onFloor('sideTable', -4.35, -0.8, 0, { variant: 0, blocksPlayer: true }),
   onFloor('laptop', -4.35, -0.8, 0.5, { rotY: 150, variant: 0 }),
 
@@ -581,6 +594,8 @@ const DECOR: DecorDef[] = [
   onFloor('plant', 11.15, -0.65, 0, { size: [0.75, 1.2, 0.75], variant: 1, color: '#2b2d30' }),
   onFloor('trashBin', 7.55, -4.5, 0, { variant: 3 }),
   ...[-4.1, -0.9].map((z) => wallDecor(LOBBY, 'w', 'wallSconce', z, 2.3, { size: [0.2, 0.36, 0.15], variant: 3 })),
+  // one more in each of the bays beside the lift
+  ...(['n', 's'] as const).map((side) => wallDecor(LOBBY, side, 'wallSconce', 10.55, 2.3, { size: [0.2, 0.36, 0.15], variant: 3 })),
   wallDecor(LOBBY, 'n', 'pictureFrame', 7.98, 2.47, { size: [1.12, 1.42, 0.05], variant: 5, label: { en: 'Equally unhappy', ko: '공평하게 불만족' } }),
 ];
 
@@ -594,7 +609,7 @@ const solids: SolidDef[] = [
   // the walls, with their reveals: brass-coloured lining in the mouth of the stage, steel in the mouth of the safe
   ...finishRoom(
     finishRoom(room(R), new ArchRoom([-2.6, 0, -12.2, 2.6, 3.35, -12]), { walls: { name: 'plaster', tint: '#b98f4a' }, ceiling: { name: 'plaster', tint: '#b98f4a' } }),
-    new ArchRoom([-7.2, 0.7, -7.2, -7, 2.0, -4.8]), { walls: 'blackSteel', ceiling: 'blackSteel', floor: 'blackSteel' },
+    new ArchRoom([-7.2, 0.7, -7.2, -7, 2.0, -4.8]), { walls: METAL, ceiling: METAL, floor: METAL },
   ),
   ...room(BAY),
   ...room(LOBBY),
@@ -607,6 +622,11 @@ const solids: SolidDef[] = [
     boxFromTo([SAFE.x0, SAFE.y0, SAFE.z0 - 0.2], [SAFE.x1, SAFE.y1, SAFE.z0], 'metal'),                  // side
     boxFromTo([SAFE.x0, SAFE.y0, SAFE.z1], [SAFE.x1, SAFE.y1, SAFE.z1 + 0.2], 'metal'),                  // side
   ].map((s): SolidDef => ({ ...s, finish: METAL })),
+  // its mouth: the plates run on to the brass frame, over the lining that every opening in a wall gets (blue-grey sheet)
+  ...[
+    boxFromTo([-7.2, SAFE.y0, SAFE.z0], [-7.0, SAFE.y1, SAFE.z0 + 0.016], 'metal'), boxFromTo([-7.2, SAFE.y0, SAFE.z1 - 0.016], [-7.0, SAFE.y1, SAFE.z1], 'metal'),
+    boxFromTo([-7.2, SAFE.y1 - 0.016, SAFE.z0], [-7.0, SAFE.y1, SAFE.z1], 'metal'),
+  ].map((s): SolidDef => ({ ...s, ...NC, finish: METAL })),
 
   // ── Sales bay: the stage (with an apron for the plate's readout), the glass ceiling, its bars (they follow the rays) and
   //    the city behind the back window

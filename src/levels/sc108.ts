@@ -19,9 +19,10 @@
  *               where the player arrives (EYE_IN), with its dimension line under it; a cobalt disc in a mint ring closes on the
  *               eye marker (V1), with the MVP in its centre. Where the two overlap on the floor they overprint. A drafting
  *               compass, taller than the door, leans where it stopped drawing.
- *   boardroom   burgundy, blush and walnut. The gap is a black cut through the whole building: floor, walls and ceiling,
- *               framed by lines of light that go on, quarter by quarter, down the shaft. The chandelier is six discs that
- *               close to a target from the platform. Contact sheets of one crate in three sizes hang beside it.
+ *   boardroom   burgundy, blush and walnut. The gap is a cut through the whole building: a plum portal with four frames of light
+ *               that shrink towards the lounge, and under it a black shaft where the lines go on, quarter by quarter. The
+ *               chandelier is six discs that close to a target from the platform. Contact sheets of one crate in three sizes
+ *               hang beside it.
  *   lounge      the rings close a third time around the lift, from the step in front of the bridge (EYE_OUT).
  *
  *   colliders   furniture boxes, unchanged and hidden (`hide`); a decor model fitted to their bounds draws them (`fit`)
@@ -208,7 +209,7 @@ const nearGlass = (): SolidDef[] => [
 // ───────────────────────────── palette ─────────────────────────────
 
 const PINK = '#ea64ad', COBALT = '#3054c6', ORANGE = '#f3943b', MINT = '#8fd6b8', VIOLET = '#5c2d96', WHITE = '#f3ede2', INK = '#22283f';
-const BURGUNDY = '#6d2342', PLUM = '#43203a', BLUSH = '#ecc6b8', CREAM = '#f1e0cd', NIGHT = '#07060a';
+const BURGUNDY = '#6d2342', PLUM = '#43203a', BLUSH = '#ecc6b8', CREAM = '#f1e0cd', NIGHT = '#4d2a48';
 const STEEL_COBALT = 'paint#2344b8' as const, BIRCH = 'birch' as const, WALNUT = 'walnut' as const, BRASS = 'brass' as const, BRONZE = 'paint#2a2024' as const;
 
 // ───────────────────────────── circles that close from one spot ─────────────────────────────
@@ -292,6 +293,8 @@ const mullion = (s: SolidDef): SolidDef => (s.material === 'metal' ? { ...s, fin
 
 /** Seamless paper behind the way in: centre, width, front face, radius of the sweep, top, front edge on the floor. */
 const PAPER = { x: -0.45, w: 2.7, z: -0.201, r: 0.16, top: 3.12, front: -1.98 };
+/** Measuring post at the north wall of the studio, up against the paper store. */
+const POST = { x: 6.115, w: 0.27, d: 0.22, h: 2.5 };
 /** Contact sheets on the south wall of the boardroom. */
 const PICTURES = [5.35, 4.1, 2.85], PICTURE_Y = 3.5;
 
@@ -329,6 +332,9 @@ const solids: SolidDef[] = [
   ...hide([PLAN_CHEST]),
   // board for the giant mood board (north)
   box([0.6, 1.6, -13.94], [2.6, 1.6, 0.08], 'whiteboard', { finish: { name: 'plywood', tint: '#f4e6cf' } }),
+  // measuring post beside the plate: how big it really is. It also stands in the glow of the second eye, which reaches through the
+  // wall at 1.8 m
+  box([POST.x, POST.h / 2, A.z0 + POST.d / 2], [POST.w, POST.h, POST.d], 'wall', { ...NC, finish: { name: 'plaster', tint: '#ecd5ae' } }),
   // paper background: the upright sheet (the one on the floor is a finish of the floor, the sweep between them belongs to the model)
   box([PAPER.x, (PAPER.r + PAPER.top) / 2, PAPER.z + 0.01], [PAPER.w, PAPER.top - PAPER.r, 0.02], 'wall', { ...NC, finish: { name: 'plaster', tint: ORANGE } }),
   // ── Boardroom + lounge
@@ -424,7 +430,7 @@ const STUDIO_DECOR: DecorDef[] = [
   againstWall(A, 's', 'plotter', 6.05, { size: [1.3, 1.1, 0.7], variant: 0, blocksPlayer: true }),
   // Behind the way in: a paper background and an umbrella. Everybody arrives in the picture.
   decor('landmark', [-0.45, 0, -1.02], { size: [3.0, 3.25, 2.0], variant: 1086, rotY: 180, color: ORANGE, onFloor: true }),
-  decor('landmark', [-2.42, 0, -0.72], { size: [0.94, 1.5, 0.8], variant: 1089, rotY: 118, color: COBALT, onFloor: true, blocksPlayer: true }),
+  decor('landmark', [-2.42, 0, -1.42], { size: [0.94, 1.5, 0.8], variant: 1089, rotY: 118, color: COBALT, onFloor: true, blocksPlayer: true }),
   // Sofa corner.
   fit(SOFA_A, 'sofa', { rotY: 180, variant: 1, color: MINT }),
   fit([COFFEE_A], 'coffeeTable', { variant: 4 }),
@@ -435,10 +441,10 @@ const STUDIO_DECOR: DecorDef[] = [
   onFloor('pouf', -5.55, -3.15, 0, { size: [0.55, 0.38, 0.55], variant: 2, color: '#e874b1', blocksPlayer: true }),
   againstWall(A, 'w', 'magazineRack', -0.0 - 1.02, { size: [0.7, 1.3, 0.32], variant: 3, blocksPlayer: true }),
   fit(POT_SW, 'plant', { variant: 5, grow: [0.35, 0.55, 0.35], color: '#f0ece2' }),
-  // paper store in the corner behind the plate, over the pot's collider; its closed top also hides the light of the second eye,
-  // which reaches through the wall at 1.8 m
-  decor('locker', [6.35, 0, -13.57], { size: [1.28, 2.12, 0.84], variant: 4, color: COBALT, onFloor: true, blocksPlayer: true }),
-  onFloor('plant', 6.62, -13.5, 2.12, { size: [0.62, 0.66, 0.62], variant: 4 }),
+  // paper store in the corner behind the plate, over the pot's collider, 0.7 m off the plate: nothing that misses it hides in here;
+  // its closed top also takes the glow of the second eye
+  decor('locker', [6.62, 0, -13.57], { size: [0.74, 2.12, 0.84], variant: 4, color: COBALT, onFloor: true, blocksPlayer: true }),
+  onFloor('plant', 6.64, -13.5, 2.12, { size: [0.58, 0.62, 0.58], variant: 4 }),
   fit(POT_W, 'plant', { variant: 3, grow: [0.3, 0.9, 0.3], color: COBALT }),
 ];
 
@@ -467,7 +473,7 @@ const BOARD_DECOR: DecorDef[] = [
 ];
 
 /**
- * What one sees of the glass lines: sheets of smoked glass (a decor slot) in place of the hidden colliders. The black cut
+ * What one sees of the glass lines: sheets of smoked glass (a decor slot) in place of the hidden colliders. The shaft
  * behind them has to be black, and `glass` lies over it like a veil when the rooms on both sides are bright. They end at the
  * transom: above it there is nothing to see but the ceiling, mirrored with torn edges.
  */
@@ -524,7 +530,7 @@ const southTrack = wallTrack(RA, 's', { from: 2.4, to: 6.0, n: 3, h: 2.2, off: 1
 
 const STUDIO_ARCH: ArchDef[] = arch(
   RA.skin({
-    floor: { name: 'polishedConcrete', tint: '#dce8fa', matte: 1.3 }, walls: { name: 'plaster', tint: WHITE }, ceiling: { name: 'paintedConcrete', tint: '#efe9df' },
+    floor: { name: 'polishedConcrete', tint: '#b0b4ba', matte: 1.9 }, walls: { name: 'plaster', tint: WHITE }, ceiling: { name: 'paintedConcrete', tint: '#efe9df' },
   }),
   // the south-east corner is a workshop lined with birch
   RA.wall('e', { kind: 'field', finish: 'plywood', s: [-6.5, 0] }),
@@ -578,6 +584,15 @@ const STUDIO_ARCH: ArchDef[] = arch(
     { t: 'line', pts: [[0.71, 0.66], [0.81, 0.66]], w: 0.014, color: COBALT }, { t: 'line', pts: [[0.71, 1.94], [0.81, 1.94]], w: 0.014, color: COBALT },
     lettering('ACTUAL SIZE. APPROX.', 0.085, COBALT, { align: 'c', y: 2.09, weight: 0.18 }),
   ], { wear: 0 }),
+  new ArchRoom([POST.x - POST.w / 2, 0, A.z0 + POST.d, POST.x + POST.w / 2, POST.h, A.z0 + POST.d + 1]).paint('n', [POST.x, 0], [
+    ...Array.from({ length: 24 }, (_, i): ArchShape => {
+      const y = r4((i + 1) * 0.1), l = (i + 1) % 10 === 0 ? 0.12 : (i + 1) % 5 === 0 ? 0.09 : 0.05;
+      return { t: 'rect', x: -0.135, y: y - 0.004, w: l, h: 0.008, color: COBALT };
+    }),
+    ...[1, 2].map((m) => lettering(String(m), 0.13, PINK, { align: 'c', x: 0.055, y: m - 0.065, weight: 0.21 })),
+    ...[0.5, 1.5].map((m) => lettering(m.toFixed(1), 0.055, COBALT, { align: 'c', x: 0.045, y: m - 0.0275, weight: 0.17 })),
+    lettering('METRES', 0.036, COBALT, { align: 'c', x: 0, y: 2.44, weight: 0.18 }),
+  ], { wear: 0 }),
   // the values of the brand, to scale
   RA.paint('s', [-4.45, 0], [lettering('BOLD', 1.35, COBALT, { align: 'c', y: 1.62, weight: 0.23 }), lettering('YET HUMBLE', 0.12, COBALT, { align: 'c', y: 1.36, weight: 0.17 })], { wear: 0 }),
   // everybody who arrives stands in the picture
@@ -592,14 +607,16 @@ const STUDIO_ARCH: ArchDef[] = arch(
 
 /** The rings around the lift, in the materials of the lounge. */
 const RINGS: Array<[number, number, string, ArchShape['mat']?]> = [
-  [2.95, 2.62, BURGUNDY], [2.6, 2.54, '#ffffff', BRASS], [2.52, 2.22, BLUSH], [2.2, 2.14, '#ffffff', BRASS], [2.12, 1.82, COBALT], [1.8, 1.74, '#ffffff', BRASS], [1.72, 0, CREAM],
+  [2.95, 2.62, BURGUNDY], [2.6, 2.54, '#ffffff', BRASS], [2.52, 2.22, '#bd8a7c'], [2.2, 2.14, '#ffffff', BRASS], [2.12, 1.82, COBALT], [1.8, 1.74, '#ffffff', BRASS], [1.72, 0, '#bba085'],
 ];
 const CUT: Vec2 = [GAP.z0, GAP.z1];
 const ringTrack = wallTrack(new ArchRoom([-8, 0, B.z0, 8, HB, GLASS_Z]), 'n', { from: -2.4, to: 2.4, n: 3, h: 2.2, off: 3.4, drop: 0.3, mat: BRONZE });
 const line = { color: '#ffd2b4', flux: 7, look: 5 };
 
 /** Blush flutes above the cornice: a finish, not slats, because only flat faces take the light of the coves without blotches. */
-const FLUTE = { name: 'flutedPlaster', tint: '#cf9f98', scale: 2 } as const;
+const FLUTE = { name: 'flutedPlaster', tint: '#c4a09c', scale: 2 } as const;
+/** The same flutes in the dark: walls of the cut. */
+const FLUTE_NIGHT = { name: 'flutedPlaster', tint: NIGHT, scale: 2 } as const;
 /** The burgundy field with the contact sheets, between the flutes. */
 const GALLERY: Vec2 = [2.1, 6.1];
 /** The same crate three times, and somebody beside it: small, medium, large. */
@@ -629,21 +646,36 @@ const ruler = (z0: number, dir: 1 | -1): ArchShape[] => [-1, 1].flatMap((q): Arc
   })),
 ]);
 
+/** Pale, so that the three lines of a frame read as one from afar. */
+const LINE_RIM = 'paint#f3cdbd' as const;
+/**
+ * A frame of light round walls and ceiling at `z`: a flat line on them and a narrow edge standing on either side of it. Seen along
+ * the wall the flat line is thinner than a pixel and falls apart into dashes; the edges face whoever looks through the cut.
+ */
+const portal = (z: number, w: number, glow: { color: string; flux: number; look: number }): ArchDef[] => {
+  const x = 7.978, y = HB - 0.022, q = r4(w * 0.75), edge = { ...glow, flux: r4(glow.flux * 0.35) };
+  const lines: Array<[number, number, number, number]> = [[-x, 0.02, -x, y], [x, 0.02, x, y], [-x, y, x, y]];
+  return [
+    ...(['w', 'e'] as const).flatMap((on) => RB.add({ kind: 'strip', on, w, mat: LINE_RIM, lines: [[z, 0.02, z, HB - 0.02]], glow: { ...glow, flux: r4(glow.flux * 0.5) } })),
+    ...RB.add({ kind: 'strip', on: 'ceiling', w, mat: LINE_RIM, lines: [[-7.98, z, 7.98, z]], glow: { ...glow, flux: r4(glow.flux * 0.5) } }),
+    ...new ArchRoom([-8, 0, z + q, 8, HB, z + q + 1]).add({ kind: 'strip', on: 'n', w: 0.026, mat: LINE_RIM, lines, glow: edge }),
+    ...new ArchRoom([-8, 0, z - q - 1, 8, HB, z - q]).add({ kind: 'strip', on: 's', w: 0.026, mat: LINE_RIM, lines, glow: edge }),
+  ];
+};
 const BOARD_ARCH: ArchDef[] = arch(
   RB.skin({ walls: { name: 'plaster', tint: BLUSH }, ceiling: { name: 'smoothCeiling', tint: '#e2c6bc' }, n: { name: 'woodPanel', tint: '#c9a48a' } }),
   RB.add({ kind: 'floor', finish: { name: 'carpetPlush', tint: PLUM }, rects: [[-8, GAP.z1, 8, B.z1]] }),
   RB.add({ kind: 'floor', finish: { name: 'herringbone', tint: '#9a6b4c' }, rects: [[-8, B.z0, 8, GAP.z0]] }),
-  // the cut: black round all four sides, and a line of light on each edge
-  RB.wall('ew', { kind: 'field', finish: { name: 'plaster', tint: NIGHT }, s: CUT }),
+  // the cut: the shaft below is black, the portal above it dark plum with four frames of light, smaller from one to the next
+  RB.wall('ew', { kind: 'field', finish: FLUTE_NIGHT, s: CUT }),
   RB.add({ kind: 'floor', on: 'ceiling', finish: { name: 'smoothCeiling', tint: NIGHT }, rects: [[-8, CUT[0], 8, CUT[1]]] }),
-  (['w', 'e'] as const).map((w) => RB.add({ kind: 'strip', on: w, w: 0.045, mat: BRONZE, lines: CUT.map((z, i): [number, number, number, number] => [z + (i ? -0.05 : 0.05), 0.02, z + (i ? -0.05 : 0.05), HB - 0.02]), glow: line })),
-  RB.add({ kind: 'strip', on: 'ceiling', w: 0.045, mat: BRONZE, lines: CUT.map((z, i): [number, number, number, number] => [-7.98, z + (i ? -0.05 : 0.05), 7.98, z + (i ? -0.05 : 0.05)]), glow: line }),
+  portal(CUT[1] - 0.05, 0.045, line), portal(-21.4, 0.03, { color: '#ff9c96', flux: 5, look: 2.6 }), portal(-23.2, 0.03, { color: '#ee5fa0', flux: 3.2, look: 1.7 }), portal(CUT[0] + 0.05, 0.045, line),
   // boardroom: channelled burgundy cloth between walnut posts to the height of the door, blush flutes above it
   (['s', 'e', 'w'] as const).map((w) => {
     const q = w === 's' ? {} : { s: [GAP.z1, B.z1] as Vec2 };
     return [
       RB.wall(w, { kind: 'piers', mat: WALNUT, style: 'flat', every: 2.4, w: 0.11, d: 0.03, y: [0, 2.5], base: false, capital: false, ...q }),
-      RB.wall(w, { kind: 'slats', mat: 'fabric#7c2a4a', shape: 'round', pitch: 0.16, width: 0.158, depth: 0.028, back: 'felt#2a1018', y: [0.16, 2.44], ...q }),
+      RB.wall(w, { kind: 'slats', mat: 'fabric#5e2840', shape: 'round', pitch: 0.16, width: 0.158, depth: 0.028, back: 'felt#2a1018', y: [0.16, 2.44], ...q }),
       RB.wall(w, { kind: 'moulding', profile: 'line', mat: BRASS, at: 2.44, ...q }, { kind: 'moulding', profile: 'cornice', mat: WALNUT, at: 2.5, ...q }),
     ];
   }),
@@ -672,7 +704,7 @@ const BOARD_ARCH: ArchDef[] = arch(
   RB.wall('ew', { kind: 'field', finish: { name: 'plaster', tint: '#8a3455' }, s: [B.z0, GAP.z0], y: [3.1, HB] }),
   RB.wall('esw', { kind: 'moulding', profile: 'skirtTall', mat: BRONZE }),
   RB.wall('n', { kind: 'moulding', profile: 'skirtTall', mat: BRONZE, s: [-8, -HALO_FOOT] }, { kind: 'moulding', profile: 'skirtTall', mat: BRONZE, s: [HALO_FOOT, 8] }),
-  RB.wall('n', { kind: 'cove', mat: BRONZE, up: false, drop: 0.24, out: 0.22, glow: { color: '#ffd9b0', flux: 11 } }),
+  RB.wall('n', { kind: 'cove', mat: BRONZE, up: false, drop: 0.24, out: 0.22, glow: { color: '#ffe9d2', flux: 10 } }),
   RB.wall('e', { kind: 'wallLight', type: 'updown', at: [-26.2, -30.55], h: 2.62, mat: BRASS, glow: { color: '#ffd3a0', flux: 14 } }),
   RB.wall('nw', { kind: 'surround', style: 'bronze', mat: BRONZE, to: 'windows' }),
   RB.wall('nw', { kind: 'glazing', mat: BRONZE, cols: 1, rows: 1 }),
@@ -709,11 +741,12 @@ const VISUAL: VisualDef = {
   grade: { contrast: 1.0, saturation: 1.0, adapt: 0.42, dust: 1, haze: { density: 0.3, color: '#a8a4a6' }, mist: { floor: -9, height: 3, density: 2, color: '#5a2a4a' } },
   arch: arch(STUDIO_ARCH, BOARD_ARCH),
   lights: [
-    // nearly white on the pigments, so that pink stays pink
-    ...spotLights(northTrack, { intensity: 38, angle: 34, color: '#ffffff', profile: 'flood' }),
-    ...spotLights(eastTrack, { intensity: 40, angle: 34, color: '#ffffff', profile: 'flood' }),
+    // nearly white on the pigments, so that pink stays pink; long washers, because cones draw clouds on a flat picture and hard
+    // shadows of whatever stands in front of it (the fittings on the tracks are for the eye)
+    { kind: 'rect', pos: [-0.4, 3.7, -11.7], dir: [0, -1.9, -2.3], right: [1, 0, 0], size: [11.6, 0.08], color: '#fff6ec', intensity: 42 },
+    { kind: 'rect', pos: [5.1, 3.7, -9.4], dir: [1.9, -1.8, 0], right: [0, 0, 1], size: [8, 0.08], color: '#fff6ec', intensity: 28 },
+    { kind: 'rect', pos: [-5.1, 3.7, -6.45], dir: [-1.9, -1.7, 0], right: [0, 0, 1], size: [2.8, 0.08], color: '#fff6ec', intensity: 24 },
     ...spotLights(southTrack, { intensity: 36, angle: 34, color: '#ffffff', profile: 'flood' }),
-    ...spotLights(westTrack, { intensity: 26, angle: 34, color: '#ffffff', profile: 'flood' }),
     // the plate
     { kind: 'spot', pos: [4.0, 3.85, -11.4], dir: [0, -1, -0.5], color: '#fff6ec', intensity: 90, angle: 34, penumbra: 0.7, profile: 'spot', beam: 0 },
     // what the coves throw across the ceiling: the last of it would be lost in their first metre
@@ -721,11 +754,13 @@ const VISUAL: VisualDef = {
       { kind: 'spot', pos: [x, 0.4, z], dir: [0, 1, 0], color: '#ffffff', intensity: 16, angle: 76, penumbra: 1, profile: 'flood', beam: 0, radius: 0.5 })),
     // the umbrella on the paper background, the film light on the lay figure
     { kind: 'spot', pos: [-0.45, 3.7, -3.0], dir: [0, -2.1, 2.8], color: '#fff6ea', intensity: 34, angle: 34, penumbra: 1, profile: 'flood', beam: 0, radius: 0.4 },
-    { kind: 'spot', pos: [-6.42, 1.9, -11.85], dir: [0.06, -0.42, -1], color: '#ffe0bc', intensity: 26, angle: 32, penumbra: 0.6, profile: 'spot', beam: 0.4 },
+    { kind: 'spot', pos: [-6.42, 1.9, -11.85], dir: [0.06, -0.42, -1], color: '#ffe0bc', intensity: 26, angle: 32, penumbra: 0.8, profile: 'spot', beam: 0.4, radius: 0.2 },
     // chandelier: the opal ring, and a pool on the table under it
     { kind: 'point', pos: [-4.2, 4.3, -16.7], color: '#ffcf9c', intensity: 26, radius: 0.35 },
     { kind: 'point', pos: [-2.4, 4.3, -17.1], color: '#ffcf9c', intensity: 26, radius: 0.35 },
     { kind: 'spot', pos: [-3.4, 5.5, -16.9], dir: [0, -1, 0], color: '#ffdcb0', intensity: 190, angle: 24, penumbra: 0.8, profile: 'spot', beam: 0 },
+    // what there is to mind
+    { kind: 'spot', pos: [-6.1, 3.9, -22.3], dir: [-1.9, -1.7, 0], color: '#ffe0bc', intensity: 30, angle: 24, penumbra: 0.8, profile: 'flood', beam: 0 },
     // the best angle in the building
     { kind: 'spot', pos: [6.4, 5.54, -16.6], dir: [0.28, -1, 0.42], color: '#ffe6c8', intensity: 260, angle: 17, penumbra: 0.35, profile: 'par', beam: 1 },
     { kind: 'spot', pos: [2.4, 5.54, -16.4], dir: [0, -1, 0], color: '#ffdcb0', intensity: 120, angle: 20, penumbra: 0.7, profile: 'spot', beam: 0.4 },
@@ -736,7 +771,7 @@ const VISUAL: VisualDef = {
       const a = ((-27 + i * 19.5) * Math.PI) / 180;
       return { kind: 'point', pos: [r4(HALO * Math.cos(a)), r4(1.77 + HALO * Math.sin(a)), B.z0 + 0.45], color: '#ffd9b0', intensity: 1.7, radius: 0.2 };
     }),
-    ...spotLights(ringTrack, { intensity: 150, angle: 26, color: '#ffe2c0', profile: 'flood' }),
+    ...spotLights(ringTrack, { intensity: 72, angle: 26, color: '#ffe2c0', profile: 'flood' }),
     { kind: 'spot', pos: [6.6, 5.54, -28.4], dir: [0.4, -1, 0], color: '#ffd9ac', intensity: 90, angle: 24, penumbra: 0.7, profile: 'spot', beam: 0 },
   ],
 };
@@ -768,7 +803,7 @@ export const level: LevelDef = {
     }, 'memo'), finish: 'letter', tint: '#f2dc8c' },
     { type: 'sign', pos: [0.6, 1.62, -13.88], rotY: 0, size: [2.3, 1.34], text: { en: 'MOOD BOARD\nQ3: "Bold, yet humble.\nBig, yet small.\nDepends where you stand."', ko: '무드보드\n3분기: "대담하지만 겸손하게.\n크지만 작게.\n어디서 보느냐에 따라."' }, style: 'memo', finish: 'form', tint: '#f6efde' },
     { ...wallSign(A, 'n', 4.02, 2.72, [1.8, 0.4], { en: 'BRAND APPROVAL', ko: '브랜드 승인' }, 'label'), finish: 'enamel', tint: COBALT },
-    { type: 'sign', pos: [6.92, 2.24, -3.14], rotY: -90, size: [0.9, 0.62], text: { en: 'SC-108\nAlign stakeholders', ko: 'SC-108\n이해관계자 정렬' }, style: 'ticket' },
+    { type: 'sign', pos: [6.92, 2.24, -3.14], rotY: -90, size: [0.9, 0.62], text: { en: 'SC-108\nPerspective Alignment', ko: 'SC-108\n관점 정렬' }, style: 'ticket' },
     { type: 'sign', pos: [6.92, 2.18, -4.1], rotY: -90, size: [0.9, 0.62], text: { en: '[green]SC-042\nMake logo bigger', ko: '[green]SC-042\n로고 더 크게' }, style: 'ticket' },
     { type: 'sign', pos: [6.92, 1.54, -3.55], rotY: -90, size: [0.8, 0.55], text: { en: '[amber]SC-043\nMake logo smaller', ko: '[amber]SC-043\n로고 더 작게' }, style: 'ticket' },
     { type: 'hint', pos: [0, 1, -1.6], size: [6, 2, 3], text: { en: 'Some things only add up from the right spot. Find the eye on the floor.', ko: '어떤 건 딱 맞는 자리에서만 맞아떨어져요. 바닥의 눈 표시를 찾아보세요.' } },

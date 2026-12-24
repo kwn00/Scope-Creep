@@ -27,6 +27,8 @@
  * rooflights of one design in four sizes, XXL to M, throw four patches of sun along the way from the MVP to the scale; the
  * bays painted under them, the stripes on the walls, the parcel carousel and the machine's own stages shrink the same way. The
  * scale stands on a pale mat in its own pool of light, a painted lane leads from it to the freight door.
+ * Mustard, orange and brown on the walls, white brick to the shoulder; all steel is petrol, the cool counterweight that lets the
+ * coral MVP stand out.
  *   colliders   the old furniture blocks, unchanged and hidden; models fitted to them draw them
  *   the rest    decor without colliders, `visual.arch`, `visual.lights`; the MVP's way, the west wall under the memo and the
  *               scale stay clear
@@ -65,6 +67,8 @@ const PLATE_POS: Vec3 = [5.4, 0, -13.4];
 // ───────────────────────────── palette ─────────────────────────────
 
 const BROWN = '#4a2413', DEEP = '#2c1a10', ORANGE = '#b84a12', MUSTARD = '#d4a446', CREAM = '#eadab4', AVOCADO = '#70733c', INK = '#33190d';
+/** What is steel is petrol: the one cool colour of the hall. Mustard, orange and brown need it, and the coral MVP stands out against it. */
+const PETROL = '#1f4a4c', DECK = '#dfe3dc';
 const DARKSTEEL = 'paint#2c1a10' as const;
 
 /** x, z of the closet's lamp; its rim hangs at 2.5 m, the bulb 8 cm higher. */
@@ -231,7 +235,7 @@ const mvp = prop('mvp', 'mvp', -4.6, -11.9, { scale: 10, rotY: 12 });
 
 // ───────────────────────────── solids ─────────────────────────────
 
-const PILASTER: Finish = { name: 'plaster', tint: '#7a3f1e' };
+const PILASTER: Finish = { name: 'plaster', tint: PETROL };
 
 const solids: SolidDef[] = [
   ...room(A),
@@ -264,7 +268,7 @@ const solids: SolidDef[] = [
   shelving(-2.2, -3.1, -1.75, -0.6, [0.12, 0.75, 1.4, 2.05], 90, 1),
   dressed(box([1.75, 0.3, -1.2], [0.7, 0.6, 0.6], 'cardboard'), 'boxStack', -90, { variant: 3 }),
   dressed(box([1.8, 0.85, -1.25], [0.55, 0.5, 0.5], 'cardboard'), 'boxStack', -84, { variant: 9 }),
-  dressed(box([1.7, 0.25, -0.45], [0.6, 0.5, 0.5], 'cardboard'), 'boxStack', -95, { variant: 4 }),
+  dressed(box([1.7, 0.25, -0.45], [0.6, 0.5, 0.5], 'cardboard'), 'paperStack', -95, { variant: 2 }),
   dressed(box([1.85, 0.18, -2.3], [0.4, 0.36, 0.4], 'hazard'), 'paintCans', -90, { variant: 1 }),
 
   // ── Shipping hall.
@@ -281,9 +285,9 @@ const solids: SolidDef[] = [
   dressed(box([7.575, 0.95, -7.55], [0.85, 1.9, 0.9], 'wallAccent'), 'vendingMachine', -90, { variant: 2, color: '#b84a12' }),
   // Platform trolley parked by the scale (handle towards the hall).
   block(2.3, -15.55, 2.9, -14.2, 0.6),
-  // Roller conveyor (east wall, north of the door) and the parcel that has been on it since 1974.
+  // Roller conveyor (east wall, north of the door). On it, a metre from the scale, stands something that cannot be mistaken for a parcel.
   dressed(block(7.15, -16, 8.0, -12.2, 0.88), 'conveyor', -90, { variant: 0 }),
-  dressed(box([7.4, 1.05, -14.9], [0.55, 0.45, 0.5], 'cardboard'), 'boxStack', -78, { variant: 2 }),
+  box([7.4, 1.05, -14.9], [0.55, 0.45, 0.5], 'cardboard', { visible: false }),
   // The scale's readout console (drawn by the plate element on its spawn-facing side, i.e. south,
   // 1.52 m from the centre) has no collider of its own: block it so the player can't stand inside it
   // and a prop can't be put down through it.
@@ -320,10 +324,11 @@ DECOR.push(
   decor('landmark', [A.x1 - 0.0805, 0, 0.15], { size: [2.9, 4.0, 0.16], rotY: -90, variant: 1033, onFloor: true }),
   // its lamp: a clear bulb under an enamel shade
   decor('landmark', [LAMP[0], A.height - 0.75, LAMP[1]], { size: [0.46, 1.5, 0.46], variant: 1039, color: '#6f7a35', onFloor: false }),
-  againstWall(A, 's', 'filingCabinet', -1.9, { size: [0.46, 1.32, 0.6], variant: 0, color: '#7c8a4a', gap: 0.04 }),
-  againstWall(A, 's', 'filingCabinet', 1.9, { size: [0.46, 1.32, 0.6], variant: 1, color: '#b9793a', gap: 0.04 }),
-  decor('boxStack', [-1.9, 1.32, 1.26], { size: [0.42, 0.62, 0.5], rotY: 176, variant: 3, onFloor: true }),
-  decor('boxStack', [1.9, 1.32, 1.26], { size: [0.42, 0.34, 0.46], rotY: 186, variant: 9, onFloor: true }),
+  // open shelves in the corners: a filing cabinet here would look like the one thing one is asked to pick up
+  againstWall(A, 's', 'bookshelf', -1.66, { size: [0.94, 1.32, 0.36], variant: 7, color: '#2f6a6c', gap: 0.04, blocksPlayer: true }),
+  againstWall(A, 's', 'bookshelf', 1.66, { size: [0.94, 1.32, 0.36], variant: 15, color: '#2f6a6c', gap: 0.04, blocksPlayer: true }),
+  decor('boxStack', [-1.78, 1.32, 1.37], { size: [0.6, 0.62, 0.34], rotY: 178, variant: 3, onFloor: true }),
+  decor('boxStack', [1.86, 1.32, 1.37], { size: [0.5, 0.34, 0.34], rotY: 183, variant: 9, onFloor: true }),
   decor('boxStack', [-1.97, 2.09, -2.55], { size: [0.95, 1.25, 0.4], rotY: 91, variant: 3, onFloor: true }),
   decor('boxStack', [-1.97, 2.09, -1.6], { size: [0.8, 0.85, 0.4], rotY: 88, variant: 9, onFloor: true }),
   decor('boxStack', [-1.96, 2.09, -0.92], { size: [0.55, 1.5, 0.4], rotY: 90, variant: 3, onFloor: true }),
@@ -355,6 +360,9 @@ DECOR.push(
   againstWall(B, 's', 'handTruck', -3.25, { size: [0.5, 1.25, 0.45], variant: 2, blocksPlayer: true }),
   wallDecor(B, 's', 'fireExtinguisher', -1.42, 0.5, { variant: 0 }),
   fit('trolley', [2.6, 0.55, -14.875], [0.6, 1.1, 1.35], 180, { variant: 0 }),
+
+  // the size checker on the conveyor: its case fills the block at (7.4, 1.05, -14.9), bars bridge the rollers to the far rail
+  fit('landmark', [7.56, 1.0125, -14.9], [0.88, 0.525, 0.5], -90, { variant: 1036, color: AVOCADO }),
 
   // ── Up there: the carousel, and the chute that brings its parcels down to the conveyor.
   decor('landmark', [-0.5, B.height - 0.29, -13.1], { size: [14.4, 0.58, 3.3], variant: 1031, onFloor: false }),
@@ -411,7 +419,7 @@ const climb = (xa: number, xb: number, door: { x: number; half: number; top: num
     };
   });
 
-/** Floor paint, cut along the tiles (15 cm, joints on multiples of that): no two of them wear the same, some have lost a corner. */
+/** Floor paint, cut along the tiles (15 cm, joints on multiples of that): no two of them wear quite the same. */
 const TILE = 0.15;
 const paintNoise = (i: number, j: number, k: number): number => { const v = Math.sin(i * 127.1 + j * 311.7 + k * 74.7) * 43758.5453; return v - Math.floor(v); };
 /** Part of a convex polygon with a·x + b·y ≤ c. */
@@ -425,19 +433,14 @@ const onTiles = (polys: Vec2[][], tones: string[]): ArchShape[] => {
   for (const p of polys) {
     const xs = p.map((q) => q[0]), ys = p.map((q) => q[1]);
     for (let i = Math.floor(Math.min(...xs) / TILE); i * TILE < Math.max(...xs); i++) for (let j = Math.floor(Math.min(...ys) / TILE); j * TILE < Math.max(...ys); j++) {
-      let q = cutBy(cutBy(cutBy(cutBy(p, -1, 0, -i * TILE), 1, 0, (i + 1) * TILE), 0, -1, -j * TILE), 0, 1, (j + 1) * TILE);
-      // a chipped corner here and there
-      if (paintNoise(i, j, 1) < 0.16) {
-        const sx = paintNoise(i, j, 2) < 0.5 ? -1 : 1, sy = paintNoise(i, j, 3) < 0.5 ? -1 : 1, d = 0.03 + 0.05 * paintNoise(i, j, 4);
-        q = cutBy(q, sx, sy * (0.6 + paintNoise(i, j, 5)), sx * (i + 0.5) * TILE + sy * (0.6 + paintNoise(i, j, 5)) * (j + 0.5) * TILE + TILE * (0.5 + 0.5 * (0.6 + paintNoise(i, j, 5))) - d);
-      }
+      const q = cutBy(cutBy(cutBy(cutBy(p, -1, 0, -i * TILE), 1, 0, (i + 1) * TILE), 0, -1, -j * TILE), 0, 1, (j + 1) * TILE);
       const area = q.reduce((n, a, k) => n + a[0] * q[(k + 1) % q.length][1] - q[(k + 1) % q.length][0] * a[1], 0) / 2;
       if (q.length > 2 && Math.abs(area) > 2e-5) by.get(tones[Math.floor(paintNoise(i, j, 0) * tones.length)])!.push({ t: 'poly', color: '', pts: q });
     }
   }
   return [...by].flatMap(([color, list]) => list.map((x) => ({ ...x, color })));
 };
-const WORN = [CREAM, '#e0d0a9', '#d3c198', '#e6d6af'];
+const WORN = [CREAM, '#e6d8b6', '#e0d0ab'];
 /** Band of width w along the edge of a rounded rectangle, as convex pieces. */
 const frameBand = (x0: number, y0: number, x1: number, y1: number, r: number, w: number): Vec2[][] => {
   const ring = (q: number): Vec2[] => ([[x1 - r, y1 - r, 0], [x0 + r, y1 - r, 90], [x0 + r, y0 + r, 180], [x1 - r, y0 + r, 270]] as const).flatMap(([cx, cy, a]) =>
@@ -541,15 +544,15 @@ const ruts = (tone: 0 | 1): Rect[] => [-12.3, -11.4].flatMap((z, k): Rect[] => A
   .filter((_, i) => (paintNoise(i, k, 9) < 0.45 ? 1 : 0) === tone));
 
 const HALL_ARCH: ArchDef[] = arch(
-  RB.skin({ floor: { name: 'quarry', tint: '#ffd6a0' }, walls: { name: 'plaster', tint: MUSTARD }, ceiling: { name: 'plaster', tint: '#d8c49a' } }),
+  RB.skin({ floor: { name: 'quarry', tint: '#e6c9a2' }, walls: { name: 'plaster', tint: MUSTARD }, ceiling: { name: 'plaster', tint: DECK } }),
   // white glazed brick to the shoulder, a brown course on top
   RB.wall('nesw', { kind: 'field', finish: { name: 'glazedBrick', tint: '#e9e2d0' }, y: [0, WHITE_H] }, { kind: 'field', finish: { name: 'glazedBrick', tint: '#5a2c16' }, y: [WHITE_H, DADO_H] }),
   RB.wall('nesw', { kind: 'moulding', profile: 'skirtTall', mat: 'gloss#3a1d10' }),
   // ── the stripes: a hand wide at the closet's door, a metre each in the corner behind the MVP, a hand again at the scale
   RB.paint('s', [0, 0], [...climb(-8, 1.75, { x: 0, half: 0.6, top: 2.3 }, 0.06), ...taper(1.75, BAND_Y, BAND_W, 8, WEST_Y, WEST_W)], { wear: 0.02 }),
   RB.paint('w', [0, 0], taper(4.8, WEST_Y, WEST_W, 16, WIDE_Y, WIDE_W), { wear: 0.02 }),
-  // (a lighter brown on the north wall, which has the windows and little light of its own)
-  RB.paint('n', [0, 0], taper(-8, WIDE_Y, WIDE_W, 8, BAND_Y, BAND_W, ['#6e3a1c', CREAM, ORANGE]), { wear: 0.02 }),
+  // (petrol for the brown one on the north wall: it lies behind the MVP and ties the pilasters together)
+  RB.paint('n', [0, 0], taper(-8, WIDE_Y, WIDE_W, 8, BAND_Y, BAND_W, [PETROL, CREAM, ORANGE]), { wear: 0.02 }),
   RB.paint('e', [0, 0], [...climb(-16, -4.8, { x: -10.4, half: 0.9, top: 2.8 }, 0.25), ...parade()], { wear: 0.02 }),
   // sizes along the west wall, growing the way the stripes do
   RB.paint('w', [0, 0], [['XS', 5.35], ['S', 6.35], ['M', 7.25], ['L', 8.15], ['XL', 11.25], ['XXL', 14.2]].map(([t, x]) => {
@@ -565,9 +568,9 @@ const HALL_ARCH: ArchDef[] = arch(
   RB.wall('se', { kind: 'surround', style: 'steel', mat: DARKSTEEL, to: 'doors', w: 0.08 }),
   RB.wall('n', { kind: 'surround', style: 'steel', mat: DARKSTEEL, to: 'windows', w: 0.06 }, { kind: 'glazing', mat: DARKSTEEL, cols: 4, rows: 2, bar: 0.045 }),
   // ── ceiling: ribbed deck round the rooflights, girders between them
-  deckParts(0.28).map(([x0, z0, x1, z1]) => RB.part(x0, z0, x1, z1).top({ kind: 'deck', mat: 'paint#d8c49a', along: 'x', pitch: 0.28, depth: 0.05 })),
-  RB.part(-8, -11.27, 8, -4.8).top({ kind: 'beams', type: 'steelI', mat: 'paint#6b3216', along: 'z', at: [-4.19, 1.97, 5.2], w: 0.14, h: 0.3, drop: 0.05 }),
-  RB.top({ kind: 'beams', type: 'steelI', mat: 'paint#6b3216', along: 'x', at: [-11.27], w: 0.16, h: 0.34, drop: 0.05 }),
+  deckParts(0.28).map(([x0, z0, x1, z1]) => RB.part(x0, z0, x1, z1).top({ kind: 'deck', mat: `paint${DECK}`, along: 'x', pitch: 0.28, depth: 0.05 })),
+  RB.part(-8, -11.27, 8, -4.8).top({ kind: 'beams', type: 'steelI', mat: `paint${PETROL}`, along: 'z', at: [-4.19, 1.97, 5.2], w: 0.14, h: 0.3, drop: 0.05 }),
+  RB.top({ kind: 'beams', type: 'steelI', mat: `paint${PETROL}`, along: 'x', at: [-11.27], w: 0.16, h: 0.34, drop: 0.05 }),
   // the machine breathes through a cream duct with the stripes round it
   run('duct', [[2.2, 2.32, -8.42], [2.2, 4.78, -8.42]], { r: 0.13, mat: 'paint#e6d6ae' }),
   ([['#4a2413', 2.98], ['#b84a12', 3.13]] as const).map(([c, y]) => run('duct', [[2.2, y, -8.42], [2.2, y + 0.15, -8.42]], { r: 0.1335, mat: `paint${c}` })),
@@ -576,8 +579,8 @@ const HALL_ARCH: ArchDef[] = arch(
   RB.add({ kind: 'corners', mat: DARKSTEEL, h: 1.5, at: [[-2.25, -15.7], [-1.75, -15.7], [2.75, -15.7], [3.25, -15.7]] }),
   RB.add({ kind: 'floorItem', type: 'drain', at: [[-1.2, -14.3, 0.3, 0.3], [5.7, -8.3, 0.3, 0.3]] }),
   // ── floor
-  RB.add({ kind: 'floor', finish: { name: 'quarry', tint: '#cfae84' }, rects: ruts(0) }, { kind: 'floor', finish: { name: 'quarry', tint: '#e2bf93' }, rects: ruts(1) }),
-  RB.paint('floor', [0, 0], floorPlan(), { wear: 0 }),
+  RB.add({ kind: 'floor', finish: { name: 'quarry', tint: '#bda488' }, rects: ruts(0) }, { kind: 'floor', finish: { name: 'quarry', tint: '#cfb698' }, rects: ruts(1) }),
+  RB.paint('floor', [0, 0], floorPlan(), { wear: 0.04 }),
   // ── lamps
   RB.wall('w', { kind: 'wallLight', type: 'batten', at: [-6.4, -9.2, -12, -14.8], h: 4.05, w: 1.5, mat: 'paint#e6d8b6', glow: { color: '#fff0d6', flux: 32 } }),
   RB.wall('n', { kind: 'wallLight', type: 'batten', at: [-4.6, 0.6, 5.4], h: 4.47, w: 1.5, mat: 'paint#e6d8b6', glow: { color: '#fff0d6', flux: 34 } }),
@@ -590,10 +593,11 @@ const HALL_ARCH: ArchDef[] = arch(
   track, wayOut,
 );
 
+/** White as the bricks of the hall, petrol above them, light without a colour of its own: through the window of the freight door shines the way out. */
 const ALCOVE_ARCH: ArchDef[] = arch(
-  RE.skin({ floor: { name: 'quarry', tint: '#8f7a70' }, walls: { name: 'plaster', tint: BROWN }, ceiling: { name: 'plaster', tint: DEEP } }),
-  RE.wall('nes', { kind: 'field', finish: { name: 'glazedBrick', tint: '#c98a2c' }, y: [0, 3.6] }),
-  RE.wall('ns', { kind: 'cove', mat: 'paint#2c1a10', up: false, drop: 0.12, out: 0.14, glow: { color: '#ffd29a', flux: 16 } }),
+  RE.skin({ floor: { name: 'quarry', tint: '#8f7a70' }, walls: { name: 'plaster', tint: PETROL }, ceiling: { name: 'plaster', tint: DEEP } }),
+  RE.wall('nes', { kind: 'field', finish: { name: 'glazedBrick', tint: '#e9e2d0' }, y: [0, 2.7] }, { kind: 'field', finish: { name: 'glazedBrick', tint: '#2a5f62' }, y: [2.7, 3.6] }),
+  RE.wall('ns', { kind: 'cove', mat: `paint${PETROL}`, up: false, drop: 0.12, out: 0.14, glow: { color: '#fff2e0', flux: 26 } }),
 );
 
 /** Sines differ in the last digit between the browser that bakes and the one that tests; the light is filed under a digest of the numbers. */
@@ -606,10 +610,10 @@ const VISUAL: VisualDef = {
   // high from the south-west: through the long rooflight onto the machine's mouth, through the four onto the way to the scale
   sun: { azimuth: -35, elevation: 50, intensity: 2.7, color: '#ffe8c6' },
   sky: 3.2,
-  exposure: 2.3,
+  exposure: 2.6,
   // little haze: it stands between the closet's door and the MVP
   volumetric: 0.15,
-  grade: { contrast: 0.86, saturation: 1.05, vignette: 0.4, adapt: 0.32, dust: 1 },
+  grade: { contrast: 0.75, saturation: 0.98, vignette: 0.4, adapt: 0.5, dust: 1 },
   arch: tidy(arch(CLOSET_ARCH, HALL_ARCH, ALCOVE_ARCH)),
   lights: [
     // the closet's lamp: the bulb inside its shade, a cone down onto the cabinet's feet
@@ -618,7 +622,9 @@ const VISUAL: VisualDef = {
     // what escapes through the vents of its shade, for the joists
     { kind: 'point', pos: [LAMP[0], 3.05, LAMP[1]], color: '#ffc58c', intensity: 3.6, radius: 0.05 },
     // two caged lamps beside the doorway: they outline the cabinet
-    ...[-1.72, 1.72].map((x) => ({ kind: 'spot' as const, pos: [x, 2.42, A.z0 + 0.2] as Vec3, dir: [0, -1, 0.12] as Vec3, color: '#ffc98c', intensity: 11, angle: 70, penumbra: 0.8, profile: 'flood' as const, beam: 0 })),
+    ...[-1.72, 1.72].map((x) => ({ kind: 'spot' as const, pos: [x, 2.42, A.z0 + 0.2] as Vec3, dir: [0, -1, 0.12] as Vec3, color: '#ffc98c', intensity: 7, angle: 70, penumbra: 0.8, profile: 'flood' as const, beam: 0 })),
+    // daylight that leaks out from behind the cabinet and grazes the drawers on both sides of the door
+    ...[-1, 1].map((s) => ({ kind: 'rect' as const, pos: [s * 0.86, 1.2, A.z0 + 0.3] as Vec3, dir: [s, 0, 0] as Vec3, size: [2.2, 0.05] as Vec2, right: [0, 1, 0] as Vec3, color: '#cfe0ff', intensity: 150 })),
     // a third one over the coats
     { kind: 'spot', pos: [A.x0 + 0.2, 2.38, -0.25], dir: [0.1, -1, 0.12], color: '#ffc98c', intensity: 9, angle: 68, penumbra: 0.8, profile: 'flood', beam: 0 },
     { kind: 'spot', pos: [0.7, 3.5, -1.9], dir: [1.46, -1.75, -0.62], color: '#ffe0b8', intensity: 14, angle: 24, penumbra: 0.7, profile: 'spot', beam: 0 },
@@ -633,9 +639,11 @@ const VISUAL: VisualDef = {
     ...[-8.1, -11.7].map((z) => ({ kind: 'spot' as const, pos: [-7.05, 4.3, z] as Vec3, dir: [-0.24, -1, 0] as Vec3, color: '#fff0d6', intensity: 16, angle: 30, penumbra: 0.8, profile: 'flood' as const, beam: 0 })),
     // the carousel, from the girder
     ...[-5.6, -2.4, 0.8, 4.0].map((x) => ({ kind: 'spot' as const, pos: [x, 3.9, -10.25] as Vec3, dir: [0, 0.42, -1] as Vec3, color: '#ffe6c4', intensity: 7, angle: 50, penumbra: 0.8, profile: 'flood' as const, beam: 0 })),
+    // the size checker on the conveyor
+    { kind: 'spot', pos: [6.2, 3.3, -14.0], dir: [1.2, -2.25, -0.9], color: '#ffe6c4', intensity: 16, angle: 20, penumbra: 0.8, profile: 'flood', beam: 0 },
     // the reading lamp on the desk
     { kind: 'spot', pos: [5.72, 1.12, -5.94], dir: [0.1, -1, -0.1], color: '#ffd49a', intensity: 5, angle: 58, penumbra: 0.8, profile: 'flood', beam: 0 },
-    ...spotLights(track, { intensity: 105, angle: 25, color: '#ffe0b4' }).map((l, i) => (i ? l : { ...l, intensity: 10 })),
+    ...spotLights(track, { intensity: 92, angle: 25, color: '#ffe0b4' }).map((l, i) => (i ? l : { ...l, intensity: 10 })),
     ...spotLights(wayOut, { intensity: 80, angle: 29, penumbra: 0.7, color: '#ffdcaa' }),
   ],
 };

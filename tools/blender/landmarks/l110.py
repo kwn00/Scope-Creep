@@ -122,8 +122,9 @@ EYE = V(0, 1.6, -13.0)          # eyes of somebody who has just walked through t
 PITCH, RING, APP = 44 * DEG, 16 * DEG, 0.118
 AXIS = V(0, math.sin(PITCH), -math.cos(PITCH))
 RIGHT, UP = V(1, 0, 0), V(0, math.cos(PITCH), math.sin(PITCH))
-#: thing (see _prop_shapes), degrees clockwise from the top, distance from the eye
-THINGS = ((9, 18, 16.5, 18), (3, 54, 23.5, -34), (7, 90, 12.6, 0), (0, 126, 21.2, -24), (8, 162, 17.1, 10),
+#: thing (see _prop_shapes), degrees clockwise from the top, distance from the eye. (The crate keeps its distance from the deck: at the
+#: height of the eyes up there it looked like the answer to the plate)
+THINGS = ((9, 18, 16.5, 18), (3, 54, 23.5, -34), (7, 90, 12.6, 0), (0, 126, 17.0, -24), (8, 162, 17.1, 10),
           (5, 198, 19.2, 14), (6, 234, 17.0, 26), (1, 270, 22.8, -30), (2, 306, 12.9, 12), (4, 342, 9.9, -12))
 WITH_MARK = (0, 4, 6, 9)
 MOBILE_C = V(0, 18.3, -24.4)    # centre of the box, 16 × 19.4 × 14.4
@@ -134,7 +135,7 @@ ROOF = 27.99
 def to_scale(k: Kit) -> None:
     """In two halves, because a model may have 25 000 triangles: the box of 14.4 m depth holds the house mark and four things, the one
     of 14.5 m (same centre) the other six."""
-    k.gap = 2.0
+    k.gap = 3.6
     mark = k.d < 14.45
     with k.frame(at=tuple(-MOBILE_C)):
         for i, th, t, yaw in THINGS:
@@ -773,7 +774,7 @@ def atrium_tree(k: Kit) -> None:
 
 
 #: pressed cork is the only bark among the textures of the level
-BARK = ('cork', (0.52, 0.71, 0.98))
+BARK = ('cork', (0.46, 0.61, 0.82))
 LEAF_TRIS = 18500
 
 

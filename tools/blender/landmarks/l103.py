@@ -8,7 +8,8 @@
     1032  spiral chute for the parcels, wall side +X, exit +Z
     1033  index wall: card drawers that shrink with height (3 cm of cladding, open drawers above 2.45 m) · 1034 the same around
           a doorway
-    1036  mail cart without its canvas, which is made of solids in the level
+    1036  mail cart without its canvas, which is made of solids in the level · lower than 0.6 m: the size checker that is bolted on the
+          roller conveyor, 0.5 × 0.525 × 0.88 (front +Z = the near rail, whose top is 13 cm above the bottom of the box; two bars reach the far one)
     1038  rug of the dispatch desk: 1970s stripes with a bound edge and a fringe
     1039  small things, told apart by the size of the box: below 0.3 m wide the typewriter's sheet, about 0.5 m the closet's
           lamp (hangs), wider the tracking terminal (`color` = case); flatter than 5 cm the print on a pallet
@@ -770,6 +771,74 @@ def index_wall_door(k: Kit) -> None:
 # ═════════════════════════════ 1036 the mail cart ═════════════════════════════
 
 @landmark(1036, budget=16000)
+def on_the_way(k: Kit) -> None:
+    (size_checker if k.h < 0.6 else mail_cart)(k)
+
+
+def size_checker(k: Kit) -> None:
+    """Stands across the rollers since 1974 and prints a label for whatever is too big. So far everything was. `color` = enamel."""
+    w, h, d = k.w, 0.45, 0.55                            # the case itself; below it hang the labels, behind it the bars reach the far rail
+    en = k.accent('#83903f')
+    k.gap = 0.03
+    rail = 0.055
+    bw = w - 0.07
+    with k.frame(at=(0, k.y0 + k.h - h, (k.d - d) / 2)):
+        # two flat bars from rail to rail, clamped at the near one; the bed plate on them
+        for s in (-1, 1):
+            x = s * (w / 2 - 0.05)
+            k.add('metal', box(0.045, 0.008, d / 2 + 0.25 + 0.33, 0.0015, 1), at=(x, rail + 0.004, (0.25 - d / 2 - 0.33) / 2), color='#a9afb5', grain='z')
+            k.add('metal', box(0.045, 0.075, 0.006, 0.0015, 1), at=(x, rail - 0.030, 0.256), color='#a9afb5')
+            for y in (rail - 0.012, rail - 0.048):
+                bolts(k, [(x, y, 0.259)], 0.0075)
+        k.add('paint', box(w, 0.012, 0.44, 0.003, 1), at=(0, rail + 0.014, 0.0), color=BROWN)
+        y0, y1 = rail + 0.020, 0.335
+        # enamel case with a sloping face, cream band below it
+        side = round_poly([(-0.205, y0), (0.205, y0), (0.205, y0 + 0.105), (0.115, y1), (-0.205, y1)], [0.012, 0.012, 0.03, 0.05, 0.05], 6)
+        k.add('gloss', dense(prism(side, bw, 0.010, 3).rot(y=-90), 0.12, 'xy'), at=(0, 0, 0), color=en)
+        for s in (-1, 1):                                # cooling slots in the cheeks
+            for i in range(5):
+                k.add('plastic', prism(rrect(0.13, 0.008, 0.004, 3), 0.001).drop('nz').rot(y=90 * s), at=(s * (bw / 2 + 0.0006), y0 + 0.055 + i * 0.020, -0.075), color=DARK, uv='box', cull=False, crevice=0)
+        zf = 0.2055
+        k.add('gloss', prism(rrect(bw - 0.05, 0.072, 0.012, 4), 0.006, 0.002, 1), at=(0, y0 + 0.052, zf + 0.002), color=CREAM)
+        text(k, 'NOTHING', 0.021, at=(-bw / 2 + 0.042, y0 + 0.061, zf + 0.005), color=INK, align='left', weight=0.21)
+        text(k, 'OVER M', 0.021, at=(-bw / 2 + 0.042, y0 + 0.032, zf + 0.005), color=ORANGE, align='left', weight=0.21)
+        # the slot and what hangs out of it: three labels, longer every time
+        sx, sw = bw / 2 - 0.095, 0.092
+        k.add('chrome', prism(rrect(sw + 0.030, 0.026, 0.008, 3), 0.007, 0.002, 1), at=(sx, y0 + 0.062, zf + 0.007), color=STEEL)
+        flat(k, 'plastic', sw + 0.012, 0.009, (sx, y0 + 0.062, zf + 0.0108), DARK)
+        path = [(y0 + 0.062, zf + 0.004), (y0 + 0.063, zf + 0.030), (y0 + 0.054, zf + 0.052), (y0 + 0.034, zf + 0.062), (0.040, zf + 0.0645), (-0.012, zf + 0.0640), (-0.052, zf + 0.0600), (-0.066, zf + 0.0560)]
+        P = catmull([(0, y, z) for y, z in path], 5)
+        k.add('paper', up(sheet(np.array([[(sx + a * sw / 2, y, z) for a in (-1, 1)] for _, y, z in P]), sharp=80, soft=True)), color='#efe6cf', uv='box', cull=False, crevice=0)
+        for y in (0.047, -0.010):
+            flat(k, 'paint', sw, 0.0022, (sx, y, zf + 0.0650), '#c9bd9c', lift=0.0004)
+        text(k, 'XL', 0.034, at=(sx, 0.012, zf + 0.0652), color='#b8371a', weight=0.24, lift=0.0004)
+        text(k, 'XXL', 0.026, at=(sx, -0.036, zf + 0.0637), rot=(4, 0, 0), color='#b8371a', weight=0.24, fit=sw * 0.8, lift=0.0008)
+        # on the slope: the dial, its lamps, a selector nobody turns
+        a = math.degrees(math.atan2(0.09, y1 - y0 - 0.105))
+        with k.frame(at=(0, y0 + 0.105 + (y1 - y0 - 0.105) * 0.50, 0.160 + 0.0006), rot=(-a, 0, 0)):
+            gauge(k, 0.058, (-bw * 0.24, 0, 0), ('XS', 'S', 'M', 'L', 'XL'), '', needle=128, red=0.4)
+            text(k, 'SIZE CHECK', 0.019, at=(bw * 0.20, 0.040, 0), color=CREAM, weight=0.2)
+            for i, (c_, on) in enumerate((((0.05, 0.22, 0.03), False), ((0.5, 0.2, 0.012), False), ((0.62, 0.035, 0.012), True))):
+                lamp(k, 0.0105, (bw * (0.09 + 0.11 * i), 0.004, 0), c_, on)
+            for i, t in enumerate(('YES', 'NO', 'NO')):
+                text(k, t, 0.0085, at=(bw * (0.09 + 0.11 * i), -0.021, 0), color=CREAM, weight=0.2, seg=2)
+            text(k, 'NEXT SERVICE: 1975', 0.0085, at=(bw * 0.20, -0.044, 0), color=CREAM, weight=0.18, seg=2)
+        # a reel of blank labels on top, between two brackets
+        R, yr = 0.072, h - 0.0745
+        for s in (-1, 1):
+            o = round_poly([(-0.045, y1 - 0.006), (0.045, y1 - 0.006), (0.016, yr + 0.018), (-0.016, yr + 0.018)], [0.002, 0.002, 0.014, 0.014], 4)
+            k.add('metal', prism(o, 0.004, 0.001, 1).rot(y=-90), at=(sx - 0.004 + s * 0.066, 0, -0.055), color='#a9afb5')
+            k.add('metal', lathe([(0.013, 0), (0.013, 0.006), (0.006, 0.010), (0, 0.011)], 12, sharp=40).rot(z=-90 * s), at=(sx - 0.004 + s * 0.068, yr, -0.055), color=STEEL)
+        k.add('paper', lathe([(0.020, -sw / 2), (R, -sw / 2), (R, sw / 2), (0.020, sw / 2)], 36, sharp=40).rot(z=90), at=(sx - 0.004, yr, -0.055), color='#efe6cf', uv='box')
+        k.add('cardboard', lathe([(0.021, -sw / 2 - 0.001), (0.021, sw / 2 + 0.001)], 20).rot(z=90), at=(sx - 0.004, yr, -0.055), color='#b98f5c', cull=False)
+        k.add('metal', cyl(0.0075, 0.15, seg=10, axis='x'), at=(sx - 0.004, yr, -0.055), color='#8f9498')
+        # hood where the tape goes in, a carrying handle, the cable
+        k.add('gloss', dense(box(0.135, 0.022, 0.040, 0.007, 2), 0.1, 'x'), at=(sx - 0.004, y1 + 0.006, 0.035), color=en.shade(0.9))
+        k.add('paper', plane(sw, 0.066).move(y=0.033).rot(x=-38), at=(sx - 0.004, y1 + 0.012, 0.030), color='#efe6cf', uv='box', cull=False, crevice=0)
+        k.add('chrome', tube(fillet([(-0.165, y1 - 0.002, -0.09), (-0.165, y1 + 0.040, -0.09), (-0.045, y1 + 0.040, -0.09), (-0.045, y1 - 0.002, -0.09)], 0.016, 4), 0.0065, 10, smooth=0), color=STEEL)
+        k.add('rubber', tube(catmull([(-0.13, y0 + 0.035, -0.20), (-0.13, y0 + 0.030, -0.27), (-0.15, rail + 0.018, -0.36), (-0.17, rail + 0.016, -0.50), (-0.17, rail + 0.016, -0.598)], 6), 0.006, 8, smooth=0), color='#1d1a17')
+
+
 def mail_cart(k: Kit) -> None:
     """What holds the canvas of the mail cart: tray, castors, leather corners, hem, print and post. The four cloth panels themselves are
     solids of the level (CART in sc103.ts): large pale faces look clean only with a light map, light per vertex leaves them mottled.
