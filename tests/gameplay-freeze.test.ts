@@ -2,6 +2,8 @@
  * Graphics work must never change gameplay. This compares everything that affects play in every level
  * (colliders, props, interactive elements, spawn, solutions) with the frozen fixture. If a gameplay
  * change is intended, regenerate it: `npx vitest run tests/gameplay-freeze.test.ts -u`.
+ * Furniture that stops the player (`blocksPlayer`) may move and is not part of it: walkable.test.ts checks that it does
+ * not touch a solution, block a way or put anything out of reach.
  */
 import { describe, expect, it } from 'vitest';
 import { DEV_LEVELS, LEVELS } from '../src/levels';
