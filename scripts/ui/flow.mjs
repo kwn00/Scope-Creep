@@ -59,7 +59,12 @@ const { base, stop } = await serve(opt('--dist', 'dist'));
 const browser = await launch();
 const ctx = await browser.newContext({ viewport: { width: W, height: H }, locale: lang === 'ko' ? 'ko-KR' : 'en-US', reducedMotion: flag('--reduced') ? 'reduce' : 'no-preference' });
 // software rendering: a few frames a second are enough to see every state, more would only starve the machine
-await ctx.addInitScript((gap) => {
+await ctx.addInitScript(([gap, slow]) => {
+  // `slow`: more than a second between two frames until __pace(). The title takes those for a tab in the background; at two frames a second
+  // it would rightly decide that this machine is too slow for the live scene and show its picture again.
+  const usual = gap;
+  if (slow) gap = 1100;
+  window.__pace = () => { gap = usual; };
   const raf = window.requestAnimationFrame.bind(window);
   let next = 0;
   let parked = [];
@@ -72,7 +77,7 @@ await ctx.addInitScript((gap) => {
     return window.setTimeout(() => go(fn), next - now);
   };
   window.cancelAnimationFrame = (id) => window.clearTimeout(id);
-}, 1000 / Number(opt('--fps', '2')));
+}, [1000 / Number(opt('--fps', '2')), flag('--full')]);
 // a locked pointer floods a headless browser with events until it runs out of memory; the game handles a refusal
 await ctx.addInitScript(() => { Element.prototype.requestPointerLock = () => Promise.reject(new DOMException('no pointer here', 'NotSupportedError')); });
 await ctx.addInitScript(([lang, q, unlocked]) => {
@@ -304,7 +309,9 @@ await page.keyboard.press('Escape');
 await screen('title');
 // (without a GPU the live scene gives up after a few seconds and the picture comes back: only then it may be there)
 if (live) check(await isLive(), 'the title scene is still alive after a look at the directory');
+else if (flag('--full')) check(false, 'the title scene was alive before the directory');
 else log('not checked: the title scene after a look at the directory (it was the still picture before)');
+await page.evaluate(() => window.__pace());
 await page.locator('[data-fk="title-settings"]').focus();
 await page.keyboard.press('Enter');
 await page.waitForTimeout(700);

@@ -88,6 +88,7 @@ export function install() {
     if (p.screen) cam.setViewOffset(p.screen[0], p.screen[1], p.at[0] + (1280 - innerWidth) / 2, p.at[1] + (720 - innerHeight) / 2, innerWidth, innerHeight);
     g.debugGrade({ grain: 0, ...grade });
     g.pipeline.setScale(scale);
+    g.renderClock = 20; // everything animated (barriers, plates) is at the same point in every run, however long loading took
     // optional motion blur (settings): it takes its time step from the clock
     dev.fx.blur.enable(g.scene, !!p.blur);
     M.clock = p.blur ? performance.now() : null;

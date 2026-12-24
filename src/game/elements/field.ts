@@ -234,15 +234,12 @@ export class FieldElement implements GameElement {
     mesh.renderOrder = 5;
     mesh.castShadow = false;
     mesh.receiveShadow = false;
-    // the lines (both layers of them) belong to the sheet, not to the wall behind it; a pixel more on either side, so that nothing of
-    // them stays there
+    // The lines of the front layer belong to the sheet, not to the wall behind it. Only they, and no more of them than one sees: what is
+    // claimed around them takes the print of a sign behind along and tears its letters
     mesh.userData.motion = ctx.bin.add(sheetMotion(`uniform vec3 uHalf;\nuniform vec3 uThin;\n${GRID}`, /* glsl */ `
-      vec3 D = normalize( vWorld - cameraPosition );
-      vec2 p = inPlane( vLocal ), slant = inPlane( D ) / max( abs( dot( D, uThin ) ), 0.12 );
-      float a = hexGrid( p * 3.3 ).x, b = hexGrid( ( p + slant * dot( uHalf, uThin ) * 2.0 ) * 3.3 + 0.5 ).x;
-      float wa = fwidth( a ), wb = fwidth( b );
+      float d = hexGrid( inPlane( vLocal ) * 3.3 ).x, w = fwidth( d );
       if ( abs( dot( vLocal, uThin ) ) < dot( uHalf, uThin ) - 1e-4 ) discard;
-      if ( wa < 0.24 && ( a < 0.016 + wa * 2.6 || b < 0.02 + wb * 2.0 ) ) own = 1.0;`, { uHalf: this.mat.uniforms.uHalf, uThin: this.mat.uniforms.uThin }));
+      if ( w < 0.24 && d < 0.016 + w * 1.5 ) own = 1.0;`, { uHalf: this.mat.uniforms.uHalf, uThin: this.mat.uniforms.uThin }));
     ctx.root.add(mesh);
     this.buildEmitters();
   }

@@ -58,6 +58,8 @@ export function sheetMotion(pars: string, mask: string, uniforms: Record<string,
           float own = 0.0;
           ${mask}
           moved();
+          // Standing still (a fifth of a pixel at most): nothing is out of place, and the filter needs its patience to keep thin things calm
+          if (max(abs(oVel.x), abs(oVel.y)) < 1.0e-4) discard;
           if (own < 0.5) oVel = vec4(${THROUGH.toFixed(1)}, ${THROUGH.toFixed(1)}, 0.0, 1.0);
         }`,
     // the smaller value stays: what is seen through one sheet may belong to another one

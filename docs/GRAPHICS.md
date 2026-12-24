@@ -319,16 +319,16 @@ All ten levels in their redesigned form, one generation of bakes (`BAKE_REVISION
 
 | Level | Draw calls, worst fixed view | Triangles, worst fixed view | GPU memory at 1080p | Level download | of which decor | of which bake |
 |---|---|---|---|---|---|---|
-| sc-101 | 253 (o-south) | 0.59 M (o-north) | 605 MB | 23.4 MB | 4.4 MB | 3.0 MB |
-| sc-102 | 237 (hero-loft) | 0.74 M (hero-cleared) | 496 MB | 22.1 MB | 3.5 MB | 2.2 MB |
-| sc-103 | 182 (hall-sw) | 0.39 M (hall-n2s) | 475 MB | 17.3 MB | 2.5 MB | 1.8 MB |
-| sc-104 | 161 (trench-back) | 0.47 M (trench-back) | 416 MB | 18.3 MB | 2.8 MB | 2.5 MB |
-| sc-105 | 274 (hero-hall) | 1.09 M (hero-hall) | 557 MB | 23.5 MB | 3.9 MB | 3.3 MB |
-| sc-106 | 255 (lobby-east) | 0.75 M (hero-vaulting) | 583 MB | 22.3 MB | 2.9 MB | 3.2 MB |
-| sc-107 | 260 (bay-sw) | 0.83 M (bay-sw) | 557 MB | 20.8 MB | 3.4 MB | 2.6 MB |
-| sc-108 | 334 (hero-studio) | 0.80 M (hero-studio) | 555 MB | 22.3 MB | 2.7 MB | 2.1 MB |
-| sc-109 | 231 (hero-from-stage) | 0.52 M (ne) | 508 MB | 20.0 MB | 2.2 MB | 1.7 MB |
-| sc-110 | 315 (spawn) | 0.76 M (spawn) | 634 MB | 22.5 MB | 4.0 MB | 4.1 MB |
+| sc-101 | 257 (o-south) | 0.60 M (o-north) | 610 MB | 23.8 MB | 4.5 MB | 3.2 MB |
+| sc-102 | 241 (hero-loft) | 0.77 M (hero-cleared) | 505 MB | 23.1 MB | 3.7 MB | 2.5 MB |
+| sc-103 | 181 (hall-sw) | 0.40 M (hall-n2s) | 479 MB | 17.7 MB | 2.6 MB | 1.8 MB |
+| sc-104 | 164 (trench-back) | 0.47 M (trench-back) | 416 MB | 18.3 MB | 2.8 MB | 2.5 MB |
+| sc-105 | 276 (hero-hall) | 1.10 M (hero-hall) | 558 MB | 23.6 MB | 4 MB | 3.3 MB |
+| sc-106 | 255 (lobby-east) | 0.77 M (hero-vaulting) | 585 MB | 22.4 MB | 2.9 MB | 3.3 MB |
+| sc-107 | 260 (bay-sw) | 0.84 M (bay-sw) | 555 MB | 20.4 MB | 3.4 MB | 2.6 MB |
+| sc-108 | 335 (hero-studio) | 0.81 M (hero-studio) | 555 MB | 22.3 MB | 2.7 MB | 2.1 MB |
+| sc-109 | 231 (hero-from-stage) | 0.53 M (ne) | 505 MB | 19.7 MB | 2.2 MB | 1.8 MB |
+| sc-110 | 323 (spawn) | 0.79 M (spawn) | 639 MB | 23 MB | 4 MB | 4.2 MB |
 
 Fixed views are those of `views.json` at 1280×720; at most 14 samplers in any shader. The engine round on speed had taken 24 to 78 MB of
 memory and 0.7 to 3 MB of download off every level before the redesigns filled part of that again. What it did to single views, measured with the
@@ -353,7 +353,7 @@ levels as they were then:
 | sc-110 deck | 247 → 197 | 524 k → 184 k | 0.14 | 0.06 → 0.15 |
 
 GPU memory is every texture, render target and buffer allocated at 1920×1080. Downloads are cold-cache; levels share most
-textures and props. The app itself adds 2.9 MB. (1 MB = 2^20 bytes.) Memory that a level
+textures and props. The app itself adds 2.7 MB. (1 MB = 2^20 bytes.) Memory that a level
 leaves behind when the next one comes: none (buffers grew by 3 MB per level before).
 
 1280×720, everything drawn in a frame counted; opened side by side the pictures cannot be told apart, except that small print the old levels of
